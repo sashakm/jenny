@@ -8,11 +8,10 @@ use opentelemetry::KeyValue;
 use opentelemetry::metrics::Histogram;
 
 /// Bucket boundaries in seconds — the ones OpenTelemetry's HTTP conventions recommend,
-/// since a use case is usually most of a request. The SDK default is scaled for
-/// milliseconds and would put almost every call in its first bucket.
-const BOUNDARIES: [f64; 14] = [
-    0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
-];
+/// since a use case is usually most of a request, and the ones every other duration
+/// jenny measures uses. The SDK default is scaled for milliseconds and would put almost
+/// every call in its first bucket.
+const BOUNDARIES: [f64; 14] = jenny_core::metrics::SECONDS_BOUNDARIES;
 
 /// Records one histogram point per finished use case, labelled `use_case` and
 /// `outcome`. Counts and error rates fall out of the histogram's count, so there is no

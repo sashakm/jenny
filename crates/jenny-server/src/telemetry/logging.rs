@@ -120,12 +120,18 @@ pub(super) fn init_logging(config: TelemetryConfig) -> anyhow::Result<TelemetryH
         }
     }
 
-    // --- Use-case metrics, once a meter provider is in place ---
+    // --- Use-case metrics and `jenny::metrics`, once a meter provider is in place ---
     // `#[jenny::use_cases]` reports through a process-wide observer, so jenny-core needs
     // no metrics dependency of its own. Installing it before the provider would bind
     // the histogram to the no-op meter for good.
     #[cfg(any(feature = "telemetry-otlp", feature = "telemetry-prometheus"))]
     jenny_core::port::observe_use_cases(super::use_cases::UseCaseMetrics::from_global());
+    // `jenny::metrics` the same way: handles made before this bind on their next
+    // recording, so services and adapters may make theirs whenever they like.
+    #[cfg(any(feature = "telemetry-otlp", feature = "telemetry-prometheus"))]
+    let metrics_installed = jenny_core::metrics::install_metrics_recorder(
+        super::metrics::OtelRecorder::from_global(&service_name),
+    );
 
     // --- Direct Loki layer (telemetry-loki feature) ---
     #[cfg(feature = "telemetry-loki")]
@@ -159,6 +165,14 @@ pub(super) fn init_logging(config: TelemetryConfig) -> anyhow::Result<TelemetryH
     global_registry
         .try_init()
         .context("failed to install global tracing subscriber")?;
+    // Said once the subscriber is up, so it is seen.
+    #[cfg(any(feature = "telemetry-otlp", feature = "telemetry-prometheus"))]
+    if !metrics_installed {
+        tracing::warn!(
+            "a metrics recorder was installed before telemetry started; \
+             `jenny::metrics` records to it, not to OpenTelemetry"
+        );
+    }
 
     Ok(TelemetryHandle {
         tracer_provider,
