@@ -1,5 +1,6 @@
 //! HTTP metrics and request spans through the runtime: the REST adapters and the API's
-//! 404s are measured, by route template; the framework's own groups are not.
+//! 404s are measured, by route template; the framework's own groups are not. And the
+//! build info a bound server reports.
 //!
 //! A binary of its own, because it installs the process's global subscriber and the
 //! metrics recorder.
@@ -127,6 +128,11 @@ async fn the_api_is_measured_by_route_template_and_its_spans_named_after_it() {
             "http.route"
         ]
     );
+
+    let build = recording.points("jenny.build.info");
+    assert_eq!(build.len(), 1, "{build:?}");
+    assert_eq!(build[0].keys(), ["jenny.version", "service.version"]);
+    assert_eq!(build[0].attribute("service.version"), Some("1.0.0"));
 
     let spans = spans.0.lock().unwrap().clone();
     let api = spans

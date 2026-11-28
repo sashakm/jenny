@@ -1302,6 +1302,20 @@ impl JennyServer {
             None => info!(address = %listener.local_addr()?, "jenny server bound"),
         }
         health.mark_started();
+        // Constant 1, so a dashboard can join on which versions are running.
+        jenny_core::metrics::framework::gauge("jenny.build.info", "{build}")
+            .description("The running service's and framework's versions")
+            .build()
+            .record(
+                1.0,
+                &[
+                    ("service.version", service.version.clone()),
+                    (
+                        "jenny.version",
+                        crate::health::FRAMEWORK_VERSION.to_string(),
+                    ),
+                ],
+            );
 
         Ok(ServerParts {
             listener,

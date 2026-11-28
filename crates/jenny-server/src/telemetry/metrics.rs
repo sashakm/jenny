@@ -158,6 +158,10 @@ mod tests {
         recorder
             .instrument(lag.descriptor())
             .record(Value::F64(0.5), &[]);
+        let build = metrics::framework::gauge("jenny.build.info", "{build}").build();
+        recorder
+            .instrument(build.descriptor())
+            .record(Value::F64(1.0), &[("service.version", "1.2.3".into())]);
         let duration = metrics::framework::duration("jenny.task.duration", "How long");
         recorder
             .instrument(duration.descriptor())
@@ -200,6 +204,12 @@ mod tests {
             "{text}"
         );
         assert!(line("jenny_outbox_lag_seconds{", &["} 0.5"]), "{text}");
+        // An annotation unit adds no suffix: `jenny_build_info`, as dashboards expect,
+        // where the unit `1` would have made it `jenny_build_info_ratio`.
+        assert!(
+            line("jenny_build_info{", &[r#"service_version="1.2.3""#, "} 1"]),
+            "{text}"
+        );
         assert!(
             line(
                 "jenny_task_duration_seconds_bucket{",
