@@ -413,3 +413,48 @@ async fn without_create_tables_a_missing_graph_stops_the_service() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_query_is_measured_by_graph_name_never_by_its_values() {
+    let recording = jenny_core::testing::metrics::recording();
+    let Some(db) = Fixture::seeded().await else {
+        return;
+    };
+    let name = db.graph.name().to_string();
+    let _: Vec<Value> = db
+        .graph
+        .cypher("MATCH (p:Person {name: $name}) RETURN p.name")
+        .bind("name", "Ada")
+        .fetch_all()
+        .await
+        .unwrap();
+
+    let store: Vec<_> = recording
+        .points("jenny.store.operation.duration")
+        .into_iter()
+        .filter(|p| p.attribute("jenny.store") == Some(name.as_str()))
+        .collect();
+    assert!(!store.is_empty());
+    for point in &store {
+        assert_eq!(point.keys(), ["jenny.operation", "jenny.store", "outcome"]);
+        assert_eq!(point.attribute("jenny.operation"), Some("query"));
+    }
+    let statements: Vec<_> = recording
+        .points("db.client.operation.duration")
+        .into_iter()
+        .filter(|p| p.attribute("db.collection.name") == Some(name.as_str()))
+        .collect();
+    assert!(!statements.is_empty());
+    for point in store.iter().chain(&statements) {
+        assert!(
+            point.attributes.values().all(|v| !v.contains("Ada")),
+            "{point:?}"
+        );
+    }
+    assert!(
+        statements
+            .iter()
+            .all(|p| p.attribute("db.operation.name") == Some("graph.cypher"))
+    );
+    db.drop().await;
+}

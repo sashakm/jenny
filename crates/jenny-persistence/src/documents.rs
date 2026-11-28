@@ -120,6 +120,11 @@ impl<A: Aggregate> PgDocuments<A> {
         )
     }
 
+    /// The table's name, unquoted, as metrics and spans label it.
+    fn name(&self) -> &str {
+        self.table.trim_matches('"')
+    }
+
     /// The version currently stored under `key`, if anything is.
     async fn current_version(&self, key: &str) -> DomainResult<Option<Version>> {
         let mut connection = self.pool.acquire().await.map_err(database)?;
@@ -132,11 +137,15 @@ impl<A: Aggregate> PgDocuments<A> {
         key: &str,
     ) -> DomainResult<Option<Version>> {
         let statement = format!("SELECT version FROM {} WHERE id = $1", self.table);
-        let version: Option<i64> = sqlx::query_scalar(AssertSqlSafe(statement))
-            .bind(key)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(database)?;
+        let version: Option<i64> =
+            crate::metrics::statement("documents.version", self.name(), async {
+                sqlx::query_scalar(AssertSqlSafe(statement))
+                    .bind(key)
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(database)
+            })
+            .await?;
         Ok(version.map(stored_version))
     }
 
@@ -154,12 +163,15 @@ impl<A: Aggregate> PgDocuments<A> {
              ON CONFLICT (id) DO NOTHING",
             self.table
         );
-        let inserted = sqlx::query(AssertSqlSafe(statement))
-            .bind(&key)
-            .bind(encode(aggregate)?)
-            .execute(&mut *connection)
-            .await
-            .map_err(database)?;
+        let inserted = crate::metrics::statement("documents.insert", self.name(), async {
+            sqlx::query(AssertSqlSafe(statement))
+                .bind(&key)
+                .bind(encode(aggregate)?)
+                .execute(&mut *connection)
+                .await
+                .map_err(database)
+        })
+        .await?;
         if inserted.rows_affected() == 0 {
             return Err(DomainError::conflict(format!(
                 "{} {key} already exists",
@@ -183,13 +195,16 @@ impl<A: Aggregate> PgDocuments<A> {
              WHERE id = $1 AND version = $2 RETURNING version",
             self.table
         );
-        let saved: Option<i64> = sqlx::query_scalar(AssertSqlSafe(statement))
-            .bind(&key)
-            .bind(database_version(read_at))
-            .bind(aggregate.document()?)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(database)?;
+        let saved: Option<i64> = crate::metrics::statement("documents.save", self.name(), async {
+            sqlx::query_scalar(AssertSqlSafe(statement))
+                .bind(&key)
+                .bind(database_version(read_at))
+                .bind(aggregate.document()?)
+                .fetch_optional(&mut *connection)
+                .await
+                .map_err(database)
+        })
+        .await?;
         match saved {
             Some(version) => Ok(stored_version(version)),
             // Nothing matched: either it is gone, or someone saved since it was read.
@@ -208,26 +223,39 @@ impl<A: Aggregate> PgDocuments<A> {
 #[async_trait]
 impl<A: Aggregate> Store<A> for PgDocuments<A> {
     async fn find(&self, id: &A::Id) -> DomainResult<Option<Loaded<A>>> {
-        let statement = format!("SELECT version, document FROM {} WHERE id = $1", self.table);
-        let row: Option<(i64, Value)> = sqlx::query_as(AssertSqlSafe(statement))
-            .bind(id.to_string())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(database)?;
-        row.map(|(version, document)| Loaded::decode(document, stored_version(version)))
-            .transpose()
+        jenny_core::metrics::framework::store_operation(self.name(), "load", async move {
+            let statement = format!("SELECT version, document FROM {} WHERE id = $1", self.table);
+            let row: Option<(i64, Value)> =
+                crate::metrics::statement("documents.load", self.name(), async {
+                    sqlx::query_as(AssertSqlSafe(statement))
+                        .bind(id.to_string())
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(database)
+                })
+                .await?;
+            row.map(|(version, document)| Loaded::decode(document, stored_version(version)))
+                .transpose()
+        })
+        .await
     }
 
     async fn insert(&self, aggregate: A) -> DomainResult<Loaded<A>> {
-        let mut connection = self.pool.acquire().await.map_err(database)?;
-        self.insert_on(&mut connection, &aggregate).await?;
-        Loaded::written(aggregate, Version::FIRST)
+        jenny_core::metrics::framework::store_operation(self.name(), "insert", async move {
+            let mut connection = self.pool.acquire().await.map_err(database)?;
+            self.insert_on(&mut connection, &aggregate).await?;
+            Loaded::written(aggregate, Version::FIRST)
+        })
+        .await
     }
 
     async fn save(&self, aggregate: Loaded<A>) -> DomainResult<Loaded<A>> {
-        let mut connection = self.pool.acquire().await.map_err(database)?;
-        let version = self.save_on(&mut connection, &aggregate).await?;
-        Loaded::written(aggregate.into_inner(), version)
+        jenny_core::metrics::framework::store_operation(self.name(), "save", async move {
+            let mut connection = self.pool.acquire().await.map_err(database)?;
+            let version = self.save_on(&mut connection, &aggregate).await?;
+            Loaded::written(aggregate.into_inner(), version)
+        })
+        .await
     }
 
     async fn insert_raising(
@@ -238,12 +266,15 @@ impl<A: Aggregate> Store<A> for PgDocuments<A> {
         let Some(outbox) = self.recording(&events) else {
             return Ok((self.insert(aggregate).await?, events));
         };
-        let mut transaction = self.pool.begin().await.map_err(database)?;
-        self.insert_on(&mut transaction, &aggregate).await?;
-        outbox::record(&mut transaction, &events).await?;
-        transaction.commit().await.map_err(database)?;
-        outbox.wake();
-        Ok((Loaded::written(aggregate, Version::FIRST)?, Vec::new()))
+        jenny_core::metrics::framework::store_operation(self.name(), "insert", async move {
+            let mut transaction = self.pool.begin().await.map_err(database)?;
+            self.insert_on(&mut transaction, &aggregate).await?;
+            outbox::record(&mut transaction, &events).await?;
+            transaction.commit().await.map_err(database)?;
+            outbox.wake();
+            Ok((Loaded::written(aggregate, Version::FIRST)?, Vec::new()))
+        })
+        .await
     }
 
     async fn save_raising(
@@ -254,64 +285,80 @@ impl<A: Aggregate> Store<A> for PgDocuments<A> {
         let Some(outbox) = self.recording(&events) else {
             return Ok((self.save(aggregate).await?, events));
         };
-        let mut transaction = self.pool.begin().await.map_err(database)?;
-        let version = self.save_on(&mut transaction, &aggregate).await?;
-        outbox::record(&mut transaction, &events).await?;
-        transaction.commit().await.map_err(database)?;
-        outbox.wake();
-        Ok((
-            Loaded::written(aggregate.into_inner(), version)?,
-            Vec::new(),
-        ))
+        jenny_core::metrics::framework::store_operation(self.name(), "save", async move {
+            let mut transaction = self.pool.begin().await.map_err(database)?;
+            let version = self.save_on(&mut transaction, &aggregate).await?;
+            outbox::record(&mut transaction, &events).await?;
+            transaction.commit().await.map_err(database)?;
+            outbox.wake();
+            Ok((
+                Loaded::written(aggregate.into_inner(), version)?,
+                Vec::new(),
+            ))
+        })
+        .await
     }
 
     async fn remove(&self, id: &A::Id, expected: Option<Version>) -> DomainResult<A> {
-        let key = id.to_string();
-        let statement = format!(
-            "DELETE FROM {} WHERE id = $1 AND ($2::bigint IS NULL OR version = $2) \
+        jenny_core::metrics::framework::store_operation(self.name(), "remove", async move {
+            let key = id.to_string();
+            let statement = format!(
+                "DELETE FROM {} WHERE id = $1 AND ($2::bigint IS NULL OR version = $2) \
              RETURNING version, document",
-            self.table
-        );
-        let removed: Option<(i64, Value)> = sqlx::query_as(AssertSqlSafe(statement))
-            .bind(&key)
-            .bind(expected.map(database_version))
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(database)?;
-        match removed {
-            Some((version, document)) => {
-                Ok(Loaded::<A>::decode(document, stored_version(version))?.into_inner())
-            }
-            None => match self.current_version(&key).await? {
-                None => Err(DomainError::not_found()),
-                Some(current) => {
-                    expect_version::<A>(id, expected, current)?;
-                    // Matched neither way, yet present at the expected version: it was
-                    // put back in between. Report what the caller can act on.
-                    Err(DomainError::conflict(format!(
-                        "{} {key} changed while it was being removed",
-                        A::KIND
-                    )))
+                self.table
+            );
+            let removed: Option<(i64, Value)> =
+                crate::metrics::statement("documents.remove", self.name(), async {
+                    sqlx::query_as(AssertSqlSafe(statement))
+                        .bind(&key)
+                        .bind(expected.map(database_version))
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(database)
+                })
+                .await?;
+            match removed {
+                Some((version, document)) => {
+                    Ok(Loaded::<A>::decode(document, stored_version(version))?.into_inner())
                 }
-            },
-        }
+                None => match self.current_version(&key).await? {
+                    None => Err(DomainError::not_found()),
+                    Some(current) => {
+                        expect_version::<A>(id, expected, current)?;
+                        // Matched neither way, yet present at the expected version: it was
+                        // put back in between. Report what the caller can act on.
+                        Err(DomainError::conflict(format!(
+                            "{} {key} changed while it was being removed",
+                            A::KIND
+                        )))
+                    }
+                },
+            }
+        })
+        .await
     }
 
     async fn list(&self, criteria: &Criteria) -> DomainResult<Vec<A>> {
-        // Identifiers come from `queryable` and the table name; every value the client
-        // sent is one of `sql.bindings()`.
-        let sql = SqlCriteria::build(criteria, &self.columns)?;
-        let statement = format!("SELECT version, document FROM {}{}", self.table, sql.tail());
-        let mut query = sqlx::query_as::<_, (i64, Value)>(AssertSqlSafe(statement));
-        for binding in sql.bindings() {
-            query = query.bind(binding);
-        }
-        let rows = query.fetch_all(&self.pool).await.map_err(database)?;
-        rows.into_iter()
-            .map(|(version, document)| {
-                Ok(Loaded::<A>::decode(document, stored_version(version))?.into_inner())
+        jenny_core::metrics::framework::store_operation(self.name(), "list", async move {
+            // Identifiers come from `queryable` and the table name; every value the client
+            // sent is one of `sql.bindings()`.
+            let sql = SqlCriteria::build(criteria, &self.columns)?;
+            let statement = format!("SELECT version, document FROM {}{}", self.table, sql.tail());
+            let mut query = sqlx::query_as::<_, (i64, Value)>(AssertSqlSafe(statement));
+            for binding in sql.bindings() {
+                query = query.bind(binding);
+            }
+            let rows = crate::metrics::statement("documents.list", self.name(), async {
+                query.fetch_all(&self.pool).await.map_err(database)
             })
-            .collect()
+            .await?;
+            rows.into_iter()
+                .map(|(version, document)| {
+                    Ok(Loaded::<A>::decode(document, stored_version(version))?.into_inner())
+                })
+                .collect()
+        })
+        .await
     }
 }
 

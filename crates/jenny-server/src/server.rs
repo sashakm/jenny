@@ -1034,6 +1034,20 @@ impl JennyServer {
         // Created before serving, so a missing stream or a refused consumer stops the
         // service now; they consume from here on, and stop as soon as shutdown begins.
         let (shutdown, _) = watch::channel(false);
+        // `db.client.connection.count`, sampled while the API serves.
+        #[cfg(feature = "persistence")]
+        if let Some(postgres) = postgres.clone() {
+            let mut requested = shutdown.subscribe();
+            tokio::spawn(async move {
+                let mut every = tokio::time::interval(POOL_SAMPLE_INTERVAL);
+                loop {
+                    tokio::select! {
+                        _ = requested.wait_for(|stopping| *stopping) => break,
+                        _ = every.tick() => postgres.record_pool_metrics(),
+                    }
+                }
+            });
+        }
         #[cfg(feature = "messaging")]
         let mut consumer_status = Vec::new();
         #[cfg(feature = "messaging")]
@@ -1323,6 +1337,10 @@ impl JennyServer {
         parts.serve().await
     }
 }
+
+/// How often the Postgres pool's connections are counted.
+#[cfg(feature = "persistence")]
+const POOL_SAMPLE_INTERVAL: Duration = Duration::from_secs(10);
 
 /// The request span and access log, for the REST adapters and every group whose
 /// `log_requests` is on.

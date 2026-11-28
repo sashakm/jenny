@@ -297,19 +297,30 @@ impl Cypher<'_> {
         mut self,
         transaction: &mut Transaction<'_, Postgres>,
     ) -> DomainResult<Vec<T>> {
-        let statement = self.statement()?;
-        self.graph.enter(transaction).await.map_err(failure)?;
-        let rows: Vec<Agtype> = sqlx::query_scalar(AssertSqlSafe(statement))
-            .bind(Agtype(Value::Object(self.parameters)))
-            .fetch_all(&mut **transaction)
-            .await
-            .map_err(failure)?;
-        rows.into_iter()
-            .map(|Agtype(value)| {
-                serde_json::from_value(value)
-                    .map_err(|e| DomainError::internal(format!("a graph row does not decode: {e}")))
-            })
-            .collect()
+        // Both a store operation of the graph and a statement of the database; the
+        // query's text and its bound values are on neither span.
+        let graph = self.graph.name.clone();
+        jenny_core::metrics::framework::store_operation(&graph, "query", async move {
+            let statement = self.statement()?;
+            self.graph.enter(transaction).await.map_err(failure)?;
+            let rows: Vec<Agtype> =
+                crate::metrics::statement("graph.cypher", &self.graph.name, async {
+                    sqlx::query_scalar(AssertSqlSafe(statement))
+                        .bind(Agtype(Value::Object(self.parameters)))
+                        .fetch_all(&mut **transaction)
+                        .await
+                        .map_err(failure)
+                })
+                .await?;
+            rows.into_iter()
+                .map(|Agtype(value)| {
+                    serde_json::from_value(value).map_err(|e| {
+                        DomainError::internal(format!("a graph row does not decode: {e}"))
+                    })
+                })
+                .collect()
+        })
+        .await
     }
 
     /// The SQL around the query, with the placeholders filled.

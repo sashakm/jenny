@@ -48,6 +48,7 @@ mod error;
 #[cfg(feature = "graph")]
 pub mod graph;
 pub mod health;
+mod metrics;
 mod outbox;
 mod postgres;
 mod query_format;

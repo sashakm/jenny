@@ -459,3 +459,72 @@ async fn a_running_relay_is_woken_by_a_commit_and_drains_on_stop() {
     assert_eq!(relayed.names(), ["note.created", "note.archived"]);
     db.drop_schema().await;
 }
+
+#[tokio::test]
+async fn the_relay_reports_its_lag_deliveries_and_failures_without_labels() {
+    let recording = jenny_core::testing::metrics::recording();
+    let flaky = Arc::new(Flaky {
+        failures: std::sync::Mutex::new(1),
+        ..Default::default()
+    });
+    let Some(db) = Fixture::with(flaky.clone()).await else {
+        return;
+    };
+    let events = db.events();
+    let cx = Context::new();
+    db.notes
+        .add(
+            Note {
+                id: 4711,
+                archived: false,
+            },
+            NoteCreated { id: 4711 },
+        )
+        .raising(&events, &cx)
+        .await
+        .unwrap();
+    let relay = db.postgres.relay().unwrap();
+    assert_eq!(relay.drain().await, 0);
+    assert_eq!(relay.drain().await, 1);
+
+    let count = |name: &str| {
+        recording
+            .points(name)
+            .iter()
+            .map(|p| {
+                assert!(p.keys().is_empty(), "{p:?}");
+                match p.value {
+                    jenny_core::metrics::Value::U64(n) => n,
+                    other => panic!("{other:?}"),
+                }
+            })
+            .sum::<u64>()
+    };
+    assert!(count("jenny.outbox.failed") >= 1);
+    assert!(count("jenny.outbox.delivered") >= 1);
+    let lag = recording.points("jenny.outbox.lag");
+    assert!(lag.len() >= 2, "sampled on each pass: {lag:?}");
+    assert!(lag.iter().all(|p| p.keys().is_empty() && p.unit == "s"));
+
+    let statements: std::collections::BTreeSet<_> = recording
+        .points("db.client.operation.duration")
+        .into_iter()
+        .filter(|p| p.attribute("db.collection.name") == Some("jenny_outbox"))
+        .map(|p| {
+            assert_eq!(
+                p.keys(),
+                ["db.collection.name", "db.operation.name", "outcome"]
+            );
+            p.attribute("db.operation.name").unwrap().to_string()
+        })
+        .collect();
+    for name in [
+        "outbox.insert",
+        "outbox.lock",
+        "outbox.delete",
+        "outbox.lag",
+    ] {
+        assert!(statements.contains(name), "{statements:?}");
+    }
+    db.drop_schema().await;
+}

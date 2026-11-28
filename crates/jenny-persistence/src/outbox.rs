@@ -2,15 +2,17 @@
 //! relay that forwards them to the bus.
 
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use jenny_core::domain::{DomainError, DomainResult};
+use jenny_core::metrics::{self, Counter, Gauge, framework};
 use jenny_core::port::outbound::{EventEnvelope, EventPublisher};
 use serde_json::Value;
 use sqlx::types::chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::Notify;
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::error::RepositoryError;
@@ -33,6 +35,24 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How many rows one relay transaction locks and forwards.
 const BATCH: i64 = 100;
+
+static LAG: LazyLock<Gauge> = LazyLock::new(|| {
+    framework::gauge("jenny.outbox.lag", "s")
+        .description(
+            "How long the oldest undelivered outbox row has waited, sampled each relay pass",
+        )
+        .build()
+});
+static DELIVERED: LazyLock<Counter> = LazyLock::new(|| {
+    framework::counter("jenny.outbox.delivered", "{event}")
+        .description("Outbox rows the relay published")
+        .build()
+});
+static FAILED: LazyLock<Counter> = LazyLock::new(|| {
+    framework::counter("jenny.outbox.failed", "{event}")
+        .description("Outbox rows the relay failed to publish; each is retried")
+        .build()
+});
 
 /// Shared by a [`Postgres`](crate::Postgres) handle, its stores and its relay.
 #[derive(Default)]
@@ -66,19 +86,22 @@ pub(crate) async fn record(
     for event in events {
         let headers = serde_json::to_value(event.headers())
             .map_err(|e| DomainError::internal(format!("could not encode event headers: {e}")))?;
-        sqlx::query(
-            "INSERT INTO jenny_outbox (id, name, occurred_at, correlation_id, headers, payload) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(event.id())
-        .bind(event.name())
-        .bind(event.timestamp())
-        .bind(event.correlation_id())
-        .bind(headers)
-        .bind(event.payload())
-        .execute(&mut *connection)
-        .await
-        .map_err(database)?;
+        crate::metrics::statement("outbox.insert", "jenny_outbox", async {
+            sqlx::query(
+                "INSERT INTO jenny_outbox (id, name, occurred_at, correlation_id, headers, payload) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(event.id())
+            .bind(event.name())
+            .bind(event.timestamp())
+            .bind(event.correlation_id())
+            .bind(headers)
+            .bind(event.payload())
+            .execute(&mut *connection)
+            .await
+            .map_err(database)
+        })
+        .await?;
     }
     Ok(())
 }
@@ -124,22 +147,59 @@ impl OutboxRelay {
 
     /// Forward everything recorded so far, batch by batch. Returns how many events were
     /// published; a failure is logged and left for the next pass.
+    ///
+    /// Each pass is a span, `outbox.relay`, and first samples `jenny.outbox.lag`: how
+    /// long the oldest row still waiting has waited, `0` when none is.
     pub async fn drain(&self) -> usize {
-        let mut forwarded = 0;
-        loop {
-            match self.forward_batch().await {
-                Ok(count) => {
-                    forwarded += count;
-                    if (count as i64) < BATCH {
-                        return forwarded;
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!("outbox relay will retry: {e}");
-                    return forwarded;
+        let span = tracing::debug_span!(
+            "outbox.relay",
+            otel.name = "outbox.relay",
+            delivered = tracing::field::Empty,
+        );
+        async {
+            if self.state.is_enabled() {
+                match self.lag().await {
+                    Ok(lag) => LAG.record(lag, metrics::NONE),
+                    Err(e) => tracing::debug!("could not sample the outbox lag: {e}"),
                 }
             }
+            let mut forwarded = 0;
+            loop {
+                match self.forward_batch().await {
+                    Ok(count) => {
+                        forwarded += count;
+                        if (count as i64) < BATCH {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("outbox relay will retry: {e}");
+                        break;
+                    }
+                }
+            }
+            tracing::Span::current().record("delivered", forwarded);
+            forwarded
         }
+        .instrument(span)
+        .await
+    }
+
+    /// Seconds since the oldest row still waiting was recorded.
+    async fn lag(&self) -> DomainResult<f64> {
+        crate::metrics::statement("outbox.lag", "jenny_outbox", async {
+            // The first row by position, through the primary key rather than a scan of
+            // every row: positions follow commit order closely enough for a lag.
+            sqlx::query_scalar::<_, f64>(
+                "SELECT EXTRACT(EPOCH FROM now() - recorded_at)::float8 FROM jenny_outbox \
+                 ORDER BY position LIMIT 1",
+            )
+            .fetch_optional(&self.pool)
+            .await
+            .map(|lag| lag.unwrap_or(0.0).max(0.0))
+            .map_err(database)
+        })
+        .await
     }
 
     /// Lock a batch, publish it in order, delete what was published. A publish that
@@ -158,14 +218,17 @@ impl OutboxRelay {
             Option<Uuid>,
             Value,
             Vec<u8>,
-        )> = sqlx::query_as(
-            "SELECT position, id, name, occurred_at, correlation_id, headers, payload \
-                 FROM jenny_outbox ORDER BY position LIMIT $1 FOR UPDATE SKIP LOCKED",
-        )
-        .bind(BATCH)
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(database)?;
+        )> = crate::metrics::statement("outbox.lock", "jenny_outbox", async {
+            sqlx::query_as(
+                "SELECT position, id, name, occurred_at, correlation_id, headers, payload \
+                     FROM jenny_outbox ORDER BY position LIMIT $1 FOR UPDATE SKIP LOCKED",
+            )
+            .bind(BATCH)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(database)
+        })
+        .await?;
 
         let mut published = Vec::with_capacity(rows.len());
         let mut failure = None;
@@ -184,8 +247,12 @@ impl OutboxRelay {
                 }
             }
             match publisher.publish(envelope).await {
-                Ok(()) => published.push(position),
+                Ok(()) => {
+                    DELIVERED.add(1, metrics::NONE);
+                    published.push(position);
+                }
                 Err(e) => {
+                    FAILED.add(1, metrics::NONE);
                     failure = Some(e);
                     break;
                 }
@@ -193,11 +260,14 @@ impl OutboxRelay {
         }
 
         if !published.is_empty() {
-            sqlx::query("DELETE FROM jenny_outbox WHERE position = ANY($1)")
-                .bind(&published)
-                .execute(&mut *transaction)
-                .await
-                .map_err(database)?;
+            crate::metrics::statement("outbox.delete", "jenny_outbox", async {
+                sqlx::query("DELETE FROM jenny_outbox WHERE position = ANY($1)")
+                    .bind(&published)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(database)
+            })
+            .await?;
         }
         transaction.commit().await.map_err(database)?;
         match failure {
