@@ -6,7 +6,7 @@ use topmesys::{EventEmitter, EventMessage, EventSubmission};
 
 use jenny_core::port::outbound::{EventEnvelope, EventPublisher, PublishError};
 
-use crate::headers;
+use crate::{headers, metrics};
 
 /// Publishes domain events onto a [`topmesys`] broker.
 ///
@@ -105,21 +105,29 @@ impl EventEmitter for EventBus {
 #[async_trait]
 impl EventPublisher for EventBus {
     async fn publish(&self, event: EventEnvelope) -> Result<(), PublishError> {
+        let name = event.name().to_string();
         self.submit_event(EventSubmission::Single(self.message(event)?))
             .await
-            .map_err(PublishError::transport)
+            .map_err(PublishError::transport)?;
+        metrics::published(metrics::BUS, &name);
+        Ok(())
     }
 
     /// Reserves all the channel permits up front so a batch cannot be torn in half by
     /// a full channel.
     async fn publish_all(&self, events: Vec<EventEnvelope>) -> Result<(), PublishError> {
+        let names: Vec<String> = events.iter().map(|e| e.name().to_string()).collect();
         let messages = events
             .into_iter()
             .map(|event| self.message(event))
             .collect::<Result<Vec<_>, _>>()?;
         self.submit_event(EventSubmission::from_iter(messages))
             .await
-            .map_err(PublishError::transport)
+            .map_err(PublishError::transport)?;
+        for name in names {
+            metrics::published(metrics::BUS, &name);
+        }
+        Ok(())
     }
 }
 

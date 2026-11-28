@@ -54,6 +54,7 @@ pub mod eventbus;
 pub mod health;
 pub mod inbound;
 pub mod kv;
+mod metrics;
 pub mod nats;
 mod rotation;
 

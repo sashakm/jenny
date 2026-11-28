@@ -1,0 +1,136 @@
+//! Event metrics: what was published and delivered, and which handlers failed.
+//!
+//! Labelled `jenny.event.name` and `jenny.events.source` (`bus` or `jetstream`). An
+//! event's name is a constant of the code that raised it; on JetStream, where another
+//! service's publisher wrote the headers, a delivery is labelled with the subject the
+//! handler was bound to instead, which configuration fixes.
+
+use std::borrow::Cow;
+use std::future::Future;
+use std::sync::LazyLock;
+
+use jenny_core::metrics::{Counter, framework};
+use tracing::Instrument as _;
+
+use crate::inbound::Outcome;
+
+pub(crate) const BUS: &str = "bus";
+pub(crate) const JETSTREAM: &str = "jetstream";
+
+static PUBLISHED: LazyLock<Counter> = LazyLock::new(|| {
+    framework::counter("jenny.events.published", "{event}")
+        .description("Events published, by name and where to")
+        .build()
+});
+static DELIVERED: LazyLock<Counter> = LazyLock::new(|| {
+    framework::counter("jenny.events.delivered", "{event}")
+        .description("Events handed to a handler, retries included, by name and source")
+        .build()
+});
+static FAILURES: LazyLock<Counter> = LazyLock::new(|| {
+    framework::counter("jenny.events.handler_failures", "{event}")
+        .description("Deliveries whose handler failed or could not decode the event")
+        .build()
+});
+
+fn labels(source: &'static str, event: &str) -> [(&'static str, Cow<'static, str>); 2] {
+    [
+        ("jenny.event.name", Cow::Owned(event.to_string())),
+        ("jenny.events.source", Cow::Borrowed(source)),
+    ]
+}
+
+pub(crate) fn published(source: &'static str, event: &str) {
+    PUBLISHED.add(1, &labels(source, event));
+}
+
+/// Run one delivery inside its span, and count it and, if it failed, its failure.
+pub(crate) async fn delivery(
+    source: &'static str,
+    event: &str,
+    handling: impl Future<Output = Outcome>,
+) -> Outcome {
+    let span = tracing::debug_span!(
+        "event.delivery",
+        otel.name = %format_args!("process {event}"),
+        jenny.event.name = event,
+        jenny.events.source = source,
+        outcome = tracing::field::Empty,
+    );
+    let outcome = handling.instrument(span.clone()).await;
+    let labels = labels(source, event);
+    DELIVERED.add(1, &labels);
+    span.record(
+        "outcome",
+        match &outcome {
+            Outcome::Handled => "ok",
+            Outcome::Undecodable(_) => "undecodable",
+            Outcome::Failed(error) => error.kind(),
+        },
+    );
+    if !matches!(outcome, Outcome::Handled) {
+        FAILURES.add(1, &labels);
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jenny_core::domain::DomainError;
+    use jenny_core::port::outbound::{EventEnvelope, EventPublisher};
+    use jenny_core::testing::metrics::recording;
+
+    #[tokio::test]
+    async fn the_bus_counts_what_it_published_by_name() {
+        let recording = recording();
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let bus = crate::EventBus::new(tx, "metrics-test");
+        bus.publish(EventEnvelope::new("metrics.one", b"{}".to_vec()))
+            .await
+            .unwrap();
+        bus.publish_all(vec![
+            EventEnvelope::new("metrics.two", b"{}".to_vec()),
+            EventEnvelope::new("metrics.two", b"{}".to_vec()),
+        ])
+        .await
+        .unwrap();
+        let points: Vec<_> = recording
+            .points("jenny.events.published")
+            .into_iter()
+            .filter(|p| {
+                p.attribute("jenny.event.name")
+                    .is_some_and(|n| n.starts_with("metrics."))
+            })
+            .collect();
+        assert_eq!(points.len(), 3);
+        for point in &points {
+            assert_eq!(point.keys(), ["jenny.event.name", "jenny.events.source"]);
+            assert_eq!(point.attribute("jenny.events.source"), Some("bus"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delivery_counts_and_so_does_its_failure() {
+        let recording = recording();
+        delivery(BUS, "metrics.delivered", async { Outcome::Handled }).await;
+        delivery(BUS, "metrics.delivered", async {
+            Outcome::Failed(DomainError::internal("no"))
+        })
+        .await;
+        delivery(BUS, "metrics.delivered", async {
+            Outcome::Undecodable("garbage".into())
+        })
+        .await;
+        let ours = |name: &str| {
+            recording
+                .points(name)
+                .into_iter()
+                .filter(|p| p.attribute("jenny.event.name") == Some("metrics.delivered"))
+                .inspect(|p| assert_eq!(p.keys(), ["jenny.event.name", "jenny.events.source"]))
+                .count()
+        };
+        assert_eq!(ours("jenny.events.delivered"), 3);
+        assert_eq!(ours("jenny.events.handler_failures"), 2);
+    }
+}
