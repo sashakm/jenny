@@ -75,9 +75,9 @@ attacker inside an instance.
 1. **Leases over the stores that exist** (built). A `Lease` port in `jenny-core`
    (`acquire`, `renew`, `release`) with three adapters: `MemoryLease` (one process),
    `PgLease` (a `jenny_leases` table, tokens from the sequence `jenny_lease_tokens`, every
-   time the database's `now()`) and `NatsLease` (a `jenny_leases` key-value bucket whose
-   `max_age` is the lease's `ttl`, so per-key TTL was not needed; shared by every service
-   on the NATS account, which must therefore agree on the `ttl`). Every acquisition
+   time the database's `now()`) and `NatsLease` (a key-value bucket, `<namespace>-leases`
+   like the stores' buckets, whose `max_age` is the lease's `ttl`, so per-key TTL was not
+   needed). Every acquisition
    carries a **fencing token**, strictly increasing across all keys of a backend, for
    whatever the holder writes to. Session advisory locks were rejected: they tie the
    lease to one pooled connection, break under PgBouncer's transaction pooling, give no

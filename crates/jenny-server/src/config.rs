@@ -488,7 +488,8 @@ pub enum LeaseBackend {
     /// The table `jenny_leases` in `persistence.postgres`. Needs the `persistence`
     /// feature.
     Postgres,
-    /// The bucket `jenny_leases` over `messaging.nats`. Needs the `messaging` feature.
+    /// The bucket `<namespace>-leases` over `messaging.nats`, `messaging.namespace`
+    /// defaulting to the service name. Needs the `messaging` feature.
     Nats,
 }
 

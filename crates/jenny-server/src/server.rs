@@ -894,7 +894,7 @@ impl JennyServer {
     ///
     /// `memory` is a [`MemoryLease`](jenny_core::memory::MemoryLease); `postgres` the
     /// table `jenny_leases` through [`postgres`](Self::postgres); `nats` the bucket
-    /// `jenny_leases` through [`nats`](Self::nats), its `max_age` the `ttl`. `None`
+    /// `<namespace>-leases` through [`nats`](Self::nats), its `max_age` the `ttl`. `None`
     /// without `tasks.lease`. Fails, naming the key, when `ttl` is 0 or the backend is
     /// not available: its feature is off, or its connection is not configured. `bind`
     /// calls it too, so a misconfigured lease stops the service at startup.
@@ -3323,13 +3323,17 @@ mod tests {
         .unwrap();
     }
 
-    /// Needs `JENNY_TEST_NATS_URL`. Uses the runtime's bucket, `jenny_leases`, and
+    /// Needs `JENNY_TEST_NATS_URL`. Uses the runtime's bucket, `<namespace>-leases`, in a
+    /// namespace of its own, and
     /// deletes it.
     #[cfg(feature = "messaging")]
     #[tokio::test]
     async fn a_nats_lease_bucket_is_created_at_bind_with_the_ttl_as_max_age() {
         let Some(url) = nats_url() else { return };
+        let namespace = format!("servertest-{}", uuid::Uuid::new_v4().simple());
+        let name = format!("{namespace}-leases");
         let mut server = leasing(crate::config::LeaseBackend::Nats, 7);
+        server.config.messaging.namespace = Some(namespace);
         server.config.messaging.nats.url = Some(url.clone());
         let runs = leased_runs(server).await;
         assert!(!runs.is_empty());
@@ -3337,14 +3341,11 @@ mod tests {
 
         let jetstream = async_nats::jetstream::new(async_nats::connect(&url).await.unwrap());
         let bucket = jetstream
-            .get_key_value(jenny_messaging::lease::LEASE_BUCKET)
+            .get_key_value(&name)
             .await
             .expect("bind created the bucket");
         let status = bucket.status().await.unwrap();
         assert_eq!(status.info.config.max_age, Duration::from_secs(7));
-        jetstream
-            .delete_key_value(jenny_messaging::lease::LEASE_BUCKET)
-            .await
-            .unwrap();
+        jetstream.delete_key_value(&name).await.unwrap();
     }
 }

@@ -12,9 +12,6 @@ use tokio::sync::OnceCell;
 
 use crate::kv::Inner;
 
-/// The bucket the runtime's leases live in.
-pub const LEASE_BUCKET: &str = "jenny_leases";
-
 /// Leases in a JetStream key-value bucket, from [`Nats::lease`](crate::kv::Nats::lease).
 ///
 /// The bucket keeps one revision per key and expires entries after its `max_age`, which
@@ -27,8 +24,9 @@ pub const LEASE_BUCKET: &str = "jenny_leases";
 ///
 /// A lease lasts the bucket's `max_age`, whatever `ttl` a call passes: a longer `ttl` is
 /// refused, because the lease would expire before its holder expects. The bucket is
-/// created when missing and its `max_age` set to this lease's `ttl` when it differs, so
-/// services sharing a NATS account and this bucket must agree on `tasks.lease.ttl`.
+/// created when missing and its `max_age` set to this lease's `ttl` when it differs. It
+/// is namespaced like the key-value buckets (`<namespace>-leases`), so services sharing
+/// a NATS account each have their own and need not agree on `tasks.lease.ttl`.
 ///
 /// Keys are free strings: letters, digits, `-`, `_` and `/` are stored as they are, and
 /// every other byte as `=XX`, which no stored character can be mistaken for.
@@ -224,6 +222,18 @@ impl Lease for NatsLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lease_bucket_is_namespaced_like_the_stores() {
+        let nats = crate::kv::Nats::new(
+            crate::NatsConnectionConfig::new("nats://127.0.0.1:1"),
+            "my-notes",
+        );
+        assert_eq!(nats.lease_bucket(), "my-notes-leases");
+        let lease = nats.lease(Duration::from_secs(30));
+        assert_eq!(lease.bucket(), "my-notes-leases");
+        assert_eq!(lease.ttl(), Duration::from_secs(30));
+    }
 
     #[test]
     fn task_keys_stay_readable() {

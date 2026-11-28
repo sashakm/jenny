@@ -151,12 +151,22 @@ impl Nats {
         }
     }
 
-    /// Leases in the bucket [`LEASE_BUCKET`](crate::lease::LEASE_BUCKET), `jenny_leases`,
-    /// each lasting `ttl`, the bucket's `max_age`. The runtime uses it for
+    /// Leases in the bucket [`lease_bucket`](Self::lease_bucket), `<prefix>-leases`, each
+    /// lasting `ttl`, the bucket's `max_age`. The runtime uses it for
     /// `tasks.lease.backend: nats`; a service may use it for leader election of its own.
     /// See [`NatsLease`](crate::lease::NatsLease).
+    ///
+    /// Panics when that is not a valid bucket name, like [`kv`](Self::kv). An aggregate
+    /// whose kind is `leases` would share the bucket: use [`lease_in`](Self::lease_in) or
+    /// [`kv_in`](Self::kv_in) to keep them apart.
     pub fn lease(&self, ttl: Duration) -> crate::lease::NatsLease {
-        self.lease_in(crate::lease::LEASE_BUCKET, ttl)
+        self.lease_in(&self.lease_bucket(), ttl)
+    }
+
+    /// The bucket [`lease`](Self::lease) uses: `<prefix>-leases`, namespaced like the
+    /// stores' buckets, so services sharing a NATS account do not share leases.
+    pub fn lease_bucket(&self) -> String {
+        format!("{}-leases", self.inner.prefix)
     }
 
     /// [`lease`](Self::lease) in a bucket of your choosing. Panics when `bucket` is not a
