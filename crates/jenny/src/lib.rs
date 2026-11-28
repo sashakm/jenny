@@ -112,6 +112,7 @@ pub use jenny_core::{Service, service};
 // The rings, as modules.
 pub use jenny_core::domain;
 pub use jenny_core::memory;
+pub use jenny_core::metrics;
 pub use jenny_core::port;
 pub use jenny_core::task;
 pub use jenny_core::testing;
