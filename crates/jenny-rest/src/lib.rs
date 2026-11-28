@@ -97,6 +97,7 @@
 mod adapter;
 mod conditional;
 mod extract;
+pub mod metrics;
 pub mod patch;
 mod problem;
 mod request_id;
@@ -117,6 +118,8 @@ pub use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 pub use adapter::{DEFAULT_API_PATH, MountedResource, RestAdapter};
 #[doc(inline)]
 pub use conditional::{IfMatch, Versioned};
+pub use metrics::HttpMetrics;
+
 #[doc(inline)]
 pub use extract::{Ctx, Json, Listing, REQUEST_ID_HEADER, RouteId};
 #[doc(inline)]

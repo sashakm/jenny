@@ -1124,14 +1124,17 @@ impl JennyServer {
             },
         };
 
-        // The REST adapters, traced, with the problem documents for a wrong method.
+        // The REST adapters, traced and measured, with the problem documents for a
+        // wrong method. The framework's groups below are neither measured nor, unless
+        // their `log_requests` says so, traced.
         let mut api = Router::new();
         for adapter in rest_adapters {
             api = api.merge(adapter.into_router());
         }
         let mut api = api
             .method_not_allowed_fallback(jenny_rest::method_not_allowed)
-            .layer(trace_layer());
+            .layer(trace_layer())
+            .layer(jenny_rest::HttpMetrics);
         let mut management = config.server.management.as_ref().map(|_| Router::new());
 
         // Each of the framework's groups is a router of its own, traced only when its
@@ -1207,19 +1210,28 @@ impl JennyServer {
         // fallback, so that a 404 looks like every other failure rather than like a
         // hole in the API.
         let body_limit = config.server.body_limit;
-        let finish = |router: Router| {
-            router
-                .fallback(axum::handler::Handler::layer(
+        let finish = |router: Router, measured: bool| {
+            // On the API's listener a 404 is measured too, as `http.route="unmatched"`:
+            // that is where scanners and broken clients show up.
+            let router = if measured {
+                router.fallback(axum::handler::Handler::layer(
+                    jenny_rest::not_found,
+                    (jenny_rest::HttpMetrics, trace_layer()),
+                ))
+            } else {
+                router.fallback(axum::handler::Handler::layer(
                     jenny_rest::not_found,
                     trace_layer(),
                 ))
+            };
+            router
                 .layer(DefaultBodyLimit::max(body_limit))
                 // Outermost, so the trace span, every layer and every problem document
                 // see the same id, traced or not.
                 .layer(RequestIdLayer)
         };
-        let router = finish(api);
-        let management = management.map(finish);
+        let router = finish(api, true);
+        let management = management.map(|router| finish(router, false));
 
         // Both sockets before the server counts as started; if either cannot be bound,
         // neither serves.
@@ -1323,18 +1335,34 @@ fn trace_layer() -> tower_http::trace::TraceLayer<
 }
 
 /// The span every request is traced in, carrying the id [`RequestIdLayer`] assigned.
+///
+/// Named `<METHOD> <route template>` (`GET /api/notes/{id}`), as OpenTelemetry's HTTP
+/// conventions name server spans, or just the method when no route matched; the
+/// template is `http.route`.
 fn request_span(request: &axum::extract::Request) -> tracing::Span {
     let request_id = request
         .extensions()
         .get::<RequestId>()
         .map(ToString::to_string)
         .unwrap_or_default();
-    tracing::debug_span!(
-        "request",
-        method = %request.method(),
-        uri = %request.uri(),
-        request_id,
-    )
+    let method = jenny_rest::metrics::method_label(request.method());
+    match jenny_rest::metrics::route_template(request) {
+        Some(route) => tracing::debug_span!(
+            "request",
+            otel.name = %format_args!("{method} {route}"),
+            http.route = route,
+            method = %request.method(),
+            uri = %request.uri(),
+            request_id,
+        ),
+        None => tracing::debug_span!(
+            "request",
+            otel.name = method,
+            method = %request.method(),
+            uri = %request.uri(),
+            request_id,
+        ),
+    }
 }
 
 #[cfg(test)]
