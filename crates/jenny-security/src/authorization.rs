@@ -135,6 +135,8 @@ pub enum PolicyError {
 #[derive(Debug)]
 pub struct CedarAuthorizer {
     policies: cedar::PolicySet,
+    /// The action ids the policies name: what a denial may be labelled with.
+    actions: std::collections::BTreeSet<String>,
     schema: Option<Schema>,
     /// Kept as JSON so that a schema added afterwards can re-parse it.
     entities_json: Option<Value>,
@@ -195,8 +197,18 @@ impl CedarAuthorizer {
     }
 
     fn from_policy_set(policies: cedar::PolicySet) -> Self {
+        let actions = policies
+            .policies()
+            .flat_map(|policy| match policy.action_constraint() {
+                cedar::ActionConstraint::Any => Vec::new(),
+                cedar::ActionConstraint::Eq(action) => vec![action],
+                cedar::ActionConstraint::In(actions) => actions,
+            })
+            .map(|action| action.id().unescaped().to_string())
+            .collect();
         Self {
             policies,
+            actions,
             schema: None,
             entities_json: None,
             entities: cedar::Entities::empty(),
@@ -484,11 +496,13 @@ impl Authorizer for CedarAuthorizer {
                 resource = %request.resource(),
                 "authorization request could not be evaluated, denying: {reason}"
             );
+            self.count_denial(DEFAULT_DENY, request);
             denied()
         })?;
 
         let response = self.engine.is_authorized(&query, &self.policies, &entities);
         let mut forbid_failed = false;
+        let mut failed_forbid = None;
         for failure in response.diagnostics().errors() {
             let cedar::AuthorizationError::PolicyEvaluationError(failure) = failure;
             let forbids = self
@@ -496,6 +510,9 @@ impl Authorizer for CedarAuthorizer {
                 .policy(failure.policy_id())
                 .is_some_and(|policy| policy.effect() == cedar::Effect::Forbid);
             forbid_failed |= forbids;
+            if forbids && failed_forbid.is_none() {
+                failed_forbid = Some(failure.policy_id().to_string());
+            }
             warn!(policy = %failure.policy_id(), "skipped a policy that failed to evaluate: {failure}");
         }
 
@@ -511,9 +528,43 @@ impl Authorizer for CedarAuthorizer {
             }
             _ => {
                 debug!(principal = principal.id(), action = request.action(), resource = %request.resource(), forbidden_by = ?reasons, forbid_failed, "denied");
+                // A forbid that held, else one that failed to evaluate, else nothing
+                // permitted it.
+                let determining = reasons
+                    .iter()
+                    .min()
+                    .cloned()
+                    .or(failed_forbid)
+                    .unwrap_or_else(|| DEFAULT_DENY.to_string());
+                self.count_denial(&determining, request);
                 Err(denied())
             }
         }
+    }
+}
+
+/// The `policy` label of a denial no policy determined: nothing permitted the request,
+/// or it could not be evaluated.
+pub const DEFAULT_DENY: &str = "default";
+
+static DENIALS: std::sync::LazyLock<jenny_core::metrics::Counter> =
+    std::sync::LazyLock::new(|| {
+        jenny_core::metrics::framework::counter("jenny.authz.denials", "{request}")
+            .description("Requests the policies denied, by determining policy and action")
+            .build()
+    });
+
+impl CedarAuthorizer {
+    /// Count a denial, by policy id and action. An action the policies never name, an
+    /// HTTP method a client made up among them, is `other`, so a client cannot add
+    /// time series.
+    fn count_denial(&self, policy: &str, request: &AccessRequest) {
+        let action = if self.actions.contains(request.action()) {
+            request.action().to_string()
+        } else {
+            "other".to_string()
+        };
+        DENIALS.add(1, &[("policy", policy.to_string()), ("action", action)]);
     }
 }
 
@@ -623,6 +674,63 @@ mod tests {
         action "GET", "DELETE" appliesTo { principal: [User], resource: [Route], context: Http };
         action archive appliesTo { principal: [User], resource: [Note] };
     "#;
+
+    #[tokio::test]
+    async fn denials_are_counted_by_determining_policy_and_a_known_action() {
+        let recording = jenny_core::testing::metrics::recording();
+        let authorizer = CedarAuthorizer::new(
+            r#"@id("metrics-staff-read")
+               permit (principal in Role::"MetricsStaff", action == Action::"GET", resource);
+               @id("metrics-no-delete")
+               forbid (principal, action == Action::"DELETE", resource);"#,
+        )
+        .unwrap();
+        let staff = Principal::builder("metrics-u-4711")
+            .with_attribute("roles", ["MetricsStaff"])
+            .build();
+        let stranger = Principal::builder("metrics-u-4712").build();
+        let request = |action: &str| AccessRequest::new(action, route("/api/orders/{id}"));
+
+        assert!(allows(&authorizer, &staff, request("GET")).await);
+        assert!(!allows(&authorizer, &staff, request("DELETE")).await);
+        assert!(!allows(&authorizer, &stranger, request("GET")).await);
+        assert!(!allows(&authorizer, &stranger, request("BREW-4711")).await);
+
+        let ours: Vec<_> = recording
+            .points("jenny.authz.denials")
+            .into_iter()
+            .filter(|p| {
+                p.attribute("policy")
+                    .is_some_and(|policy| policy.starts_with("metrics-") || policy == DEFAULT_DENY)
+            })
+            .map(|p| {
+                assert_eq!(p.keys(), ["action", "policy"]);
+                (
+                    p.attribute("policy").unwrap().to_string(),
+                    p.attribute("action").unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert!(
+            ours.contains(&("metrics-no-delete".into(), "DELETE".into())),
+            "{ours:?}"
+        );
+        assert!(
+            ours.contains(&(DEFAULT_DENY.into(), "GET".into())),
+            "{ours:?}"
+        );
+        assert!(
+            ours.contains(&(DEFAULT_DENY.into(), "other".into())),
+            "{ours:?}"
+        );
+        assert!(
+            recording
+                .points("jenny.authz.denials")
+                .iter()
+                .all(|p| p.attributes.values().all(|v| !v.contains("4711"))),
+            "no principal id, no made-up action"
+        );
+    }
 
     #[tokio::test]
     async fn a_system_principal_is_a_system_entity_that_no_user_id_can_forge() {

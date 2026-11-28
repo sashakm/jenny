@@ -351,6 +351,19 @@ pub mod framework {
         }
     }
 
+    static AUTH_FAILURES: std::sync::LazyLock<Counter> = std::sync::LazyLock::new(|| {
+        counter("jenny.auth.failures", "{request}")
+            .description("Credentials refused, by reason")
+            .build()
+    });
+
+    /// Count one refused credential, `jenny.auth.failures`. `reason` is one of
+    /// `missing`, `malformed`, `expired`, `bad_signature`, `unknown_key`, `other`; each
+    /// refusal is counted once, by whichever adapter refused it.
+    pub fn auth_failure(reason: &'static str) {
+        AUTH_FAILURES.add(1, &[("reason", reason)]);
+    }
+
     static STORE_DURATION: std::sync::LazyLock<Histogram> = std::sync::LazyLock::new(|| {
         duration(
             "jenny.store.operation.duration",
