@@ -1,6 +1,6 @@
 # ADR-008: Observability
 
-**Status:** Accepted — use-case metrics built (ADR-012); HTTP metrics and trace propagation not implemented; where the scrape is served is ADR-020's
+**Status:** Accepted — use-case and framework metrics built (ADR-012, ADR-026); trace propagation not implemented; where the scrape is served is ADR-020's
 **Date:** 2026-08-24
 
 ## Context
@@ -75,16 +75,18 @@ message is quoting something greppable in the logs.
 
 Recorded here rather than left as a surprise:
 
-- **Framework metrics.** `jenny.usecase.duration`, `jenny.usecase.total`,
-  `jenny.usecase.errors`, and per-adapter HTTP metrics (`http.server.request.duration`,
-  `http.server.active_requests`) are designed but not built.
 - **W3C trace-context propagation.** Extracting `traceparent` from inbound requests and
   injecting it into outbound ones is not wired. `tower_http`'s tracing layer gives
   per-request spans today, but they are not linked into a distributed trace across
   service boundaries.
 
-Both are adapter-level concerns that can be added without touching `jenny-core`, which is
-why neither blocks the layering work.
+It is an adapter-level concern that can be added without touching `jenny-core`, which is
+why it does not block the layering work; ADR-026 decides how.
+
+Framework metrics, once listed here, are built: services and the framework record
+through `jenny::metrics`, a recorder hook in `jenny-core` that `jenny-server` backs with
+OpenTelemetry, and HTTP, store, outbox, event, security and task metrics are listed in
+ADR-026.
 
 ## Consequences
 

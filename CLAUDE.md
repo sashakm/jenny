@@ -9,13 +9,13 @@ changes are fine, and removing a low-value feature beats adapting it.
 | Crate | Ring | Holds |
 |---|---|---|
 | `crates/jenny` | facade | feature-gated re-exports; the only crate services depend on |
-| `crates/jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Changes`, `Criteria`, `Context`, `Principal` + `PrincipalKind` (users and `System[…]`), `Store`/`StoreExt`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`), the inbound extensions `InboundEvent`/`EventCaller`/`RestoredCaller`, outbound ports, `Memory` + `Queryable`, `MemoryBlobs`, tasks, `service!()` |
-| `crates/jenny-rest` | driving adapter | axum/tower: `RestAdapter` (plain or JSON Patch mode), `Routes`, `Problem`, `Ctx`, `Listing`, `Versioned`/`IfMatch`, auth/CORS layers |
+| `crates/jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Changes`, `Criteria`, `Context`, `Principal` + `PrincipalKind` (users and `System[…]`), `Store`/`StoreExt`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`), the inbound extensions `InboundEvent`/`EventCaller`/`RestoredCaller`, outbound ports, `Memory` + `Queryable`, `MemoryBlobs`, tasks, `metrics` (`jenny::metrics`: counters, histograms, up-down counters, gauges; the `MetricsRecorder` hook; the hidden `metrics::framework` the adapters record through), `testing::metrics` (a recording recorder), `service!()` |
+| `crates/jenny-rest` | driving adapter | axum/tower: `RestAdapter` (plain or JSON Patch mode), `Routes`, `Problem`, `Ctx`, `Listing`, `Versioned`/`IfMatch`, auth/CORS layers, `HttpMetrics` |
 | `crates/jenny-messaging` | both | `EventBus` (driven, on topmesys), `NatsConnectionConfig` (`messaging.nats`: TLS, credentials), `Nats` (the one connection, its credential-file watcher) + `NatsKv` key-value store, `NatsGateway` (from `Nats::gateway` or a client of your own), `MessagingAdapter` (`.stream`, `.on`), the inbound dispatch core (`inbound::Handler`, `Dispatcher`, `BusHandler`) and `consumer::JetStreamConsumer` (ack/nak/term, dead letters, `InboundConfig`) |
 | `crates/jenny-persistence` | driven adapter | sqlx/Postgres: `Postgres` pool + `PostgresConfig`, `PgDocuments` and `PgTable` stores, the outbox + `OutboxRelay`, `SqlCriteria` + `Columns` allowlist, `QueryFormat`, `DatabaseCheck`; Apache AGE `Graph` + `Cypher` (feature `graph`) |
 | `crates/jenny-objects` | driven adapter | `object_store`: `ObjectBlobs` (the `Blobs` port over S3 and compatibles, files, memory), `ObjectsConfig`, `ObjectsCheck` |
 | `crates/jenny-security` | driven adapter | JWT/JWKS + hashed API keys (`AuthenticationConfig`), Cedar policies (`CedarAuthorizer`; system principals are `System::"…"`) |
-| `crates/jenny-server` | composition root | `JennyServer`: the service identity (`service_name`), config, telemetry, `events()` with the configured headers, bus handlers (`handle`), JetStream consumers, tasks as `System[…/tasks]`, `with_authorizer`, the framework's endpoint groups (health, public status, metrics, OpenAPI, Swagger: `server.endpoints`) on the API or a management listener (`server.management`), request ids, the Postgres pool (`persistence`), the NATS connection and its `nats_options` hook (`messaging`), the object store (`objects`), hosting, graceful shutdown |
+| `crates/jenny-server` | composition root | `JennyServer`: the service identity (`service_name`), config, telemetry (and the OpenTelemetry recorder behind `jenny::metrics`), `events()` with the configured headers, bus handlers (`handle`), JetStream consumers, tasks as `System[…/tasks]`, `with_authorizer`, the framework's endpoint groups (health, public status, metrics, OpenAPI, Swagger: `server.endpoints`) on the API or a management listener (`server.management`), request ids, the Postgres pool (`persistence`), the NATS connection and its `nats_options` hook (`messaging`), the object store (`objects`), hosting, graceful shutdown |
 | `crates/jenny-macros` | — | `#[derive(Dto)]`, `#[derive(QueryFormat)]`, `#[derive(Aggregate)]`, `#[derive(DomainEvent)]`, `#[use_cases]` |
 | `crates/cargo-jenny` | — | `cargo jenny new` / `add resource`; text templates in `templates/` |
 
@@ -105,6 +105,15 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   Metrics reach OTel through `observe_use_cases`, a process-wide hook installed by
   jenny-server's telemetry *after* the meter provider: an instrument made from the no-op
   provider stays a no-op.
+- **`jenny::metrics` is the only way to record a metric**, in services and adapters
+  alike; no crate but `jenny-server` names OpenTelemetry. Its handles bind lazily to the
+  process-wide `MetricsRecorder`, so a `static` made before telemetry still records.
+  Every label value comes from a bounded set (a template, a name in code, a fixed
+  enum), and a new metric needs a test that asserts its attribute keys and a row in
+  ADR-026's table. Tests record into `testing::metrics::recording()`, one per test
+  binary and shared by its tests, so filter on a value only your test uses; a test that
+  needs no recorder installed yet (`tests/metrics_test.rs` in core) lives alone in its
+  binary. A binary that also initialises telemetry cannot use the recording.
 - **`Memory<A>` stores JSON documents, not aggregates**, so a value object that cannot
   round-trip fails in unit tests. Nothing is queryable until `.queryable([...])`.
 - **A derived `PATCH` calls the GET/PUT `MethodRouter`s, never the `Router`.** Routing a
@@ -181,7 +190,7 @@ check publishability. Details: `RELEASING.md`.
 Planned features are ADR stubs with status `Proposed` (ADR-021 to ADR-030), indexed in
 the README's Roadmap with the order agreed. Gaps in what is built:
 
-HTTP metrics, W3C trace-context propagation (event headers can now carry it), JSON Merge Patch and PATCH in
+W3C trace-context propagation (event headers can now carry it), JSON Merge Patch and PATCH in
 the OpenAPI document (ADR-014), events raised with a `remove` and `LISTEN/NOTIFY` for relays (ADR-016), a `migrations/`
 directory in the scaffold (ADR-015), MongoDB (deferred, ADR-013), graph writes committed with the outbox (ADR-019), Azure/GCS, streaming and multipart blobs, signed URLs with conditions, conditional blob writes jenny provides itself whatever the backend (ADR-018), watching a NATS bucket and per-key time-to-live (ADR-017), rotating NATS secrets set as values and files a `nats_options` hook reads (ADR-031), `cargo jenny new --manifest`,
-reloading Cedar policies without a restart, cursor pagination.
+reloading Cedar policies without a restart, cursor pagination, log modes per sink (ADR-026), metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none).
