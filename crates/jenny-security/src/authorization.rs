@@ -60,6 +60,43 @@
 //! `Role::"Support"` declared as a member of `Role::"Dispatch"` keeps that membership
 //! whoever holds it.
 //!
+//! ### Scoped credentials
+//!
+//! A principal whose [credential](Principal::credential) is restricted, as a scoped
+//! [signed API key](crate::authentication::signed_key) is, can do what its owner can
+//! and no more than that credential allows. On top of the service's policies, every
+//! such request has to pass jenny's own, which no policy of the service's can override
+//! (ADR-023):
+//!
+//! ```cedar
+//! @id("jenny::credential-scopes")
+//! forbid (principal, action, resource)
+//! when { context.credential has scopes }
+//! unless { resource in context.credential.scopes };
+//!
+//! @id("jenny::credential-actions")
+//! forbid (principal, action, resource)
+//! when { context.credential has actions }
+//! unless { action in context.credential.actions };
+//! ```
+//!
+//! `context.credential.scopes` holds `Scope::"<id>"` for each of the credential's
+//! scopes (in the [namespace](CedarAuthorizer::in_namespace), if there is one), and
+//! `actions` the `Action` entities. `in` follows the resource's parents, so a resource
+//! is in a scope when the request, or a [static entity](CedarAuthorizer::with_entities),
+//! puts it there:
+//!
+//! ```json
+//! [{ "uid": { "type": "Resource", "id": "urn:shop:orders" }, "attrs": {},
+//!    "parents": [{ "type": "Adapter", "id": "urn:shop" }, { "type": "Scope", "id": "orders" }] }]
+//! ```
+//!
+//! These policies are a set of their own, evaluated without the schema, over the
+//! request's entities, with a context that holds `credential` only. So a service with a
+//! schema declares neither `context.credential` nor its type, though it does declare
+//! `Scope` if its entities name one as a parent. Requests without a restricted
+//! credential (system principals, tasks, JWTs, hashed keys) are not affected.
+//!
 //! ### Denials fail closed
 //!
 //! Anything that keeps a request from being evaluated (an id Cedar cannot represent, a
@@ -89,6 +126,25 @@ pub const SYSTEM_TYPE: &str = "System";
 pub const ROLE_TYPE: &str = "Role";
 /// The entity type of actions. Cedar requires actions to be of a type named `Action`.
 pub const ACTION_TYPE: &str = "Action";
+/// The entity type of a credential's scopes.
+pub const SCOPE_TYPE: &str = "Scope";
+
+/// The policies that hold a restricted credential to its scopes and actions. See
+/// [Scoped credentials](self#scoped-credentials).
+const CREDENTIAL_POLICIES: &str = r#"
+@id("jenny::credential-scopes")
+forbid (principal, action, resource)
+when { context.credential has scopes }
+unless { resource in context.credential.scopes };
+
+@id("jenny::credential-actions")
+forbid (principal, action, resource)
+when { context.credential has actions }
+unless { action in context.credential.actions };
+
+@id("jenny::credential")
+permit (principal, action, resource);
+"#;
 
 /// The policies, schema or entities could not be loaded.
 #[derive(Debug, Error)]
@@ -143,6 +199,8 @@ pub struct CedarAuthorizer {
     entities: cedar::Entities,
     namespace: Option<String>,
     engine: cedar::Authorizer,
+    /// [`CREDENTIAL_POLICIES`].
+    credential_policies: cedar::PolicySet,
 }
 
 #[derive(Debug)]
@@ -214,6 +272,8 @@ impl CedarAuthorizer {
             entities: cedar::Entities::empty(),
             namespace: None,
             engine: cedar::Authorizer::new(),
+            credential_policies: parse_policies(CREDENTIAL_POLICIES, "jenny")
+                .expect("jenny's credential policies parse"),
         }
     }
 
@@ -474,6 +534,86 @@ impl CedarAuthorizer {
     }
 }
 
+/// What the credential policies decided.
+enum CredentialDecision {
+    /// No restricted credential, or a request inside its scopes and actions.
+    Allowed,
+    /// Outside them: the policy that forbade it.
+    Forbidden(String),
+    /// Could not be evaluated, which denies.
+    Failed(String),
+}
+
+impl CedarAuthorizer {
+    /// Hold a restricted credential to its scopes and actions: [`CREDENTIAL_POLICIES`],
+    /// without the schema, over the entities `query` was built with.
+    fn check_credential(
+        &self,
+        principal: &Principal,
+        query: &cedar::Request,
+        entities: &cedar::Entities,
+    ) -> CredentialDecision {
+        let Some(credential) = principal.credential().filter(|c| c.is_restricted()) else {
+            return CredentialDecision::Allowed;
+        };
+        let restriction =
+            |kind: &str, ids: &[String]| -> Result<cedar::RestrictedExpression, String> {
+                Ok(cedar::RestrictedExpression::new_set(
+                    ids.iter()
+                        .map(|id| {
+                            self.uid(kind, id)
+                                .map(cedar::RestrictedExpression::new_entity_uid)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                ))
+            };
+        let request = (|| -> Result<cedar::Request, String> {
+            let mut fields = Vec::new();
+            if let Some(scopes) = credential.scopes() {
+                fields.push(("scopes".to_string(), restriction(SCOPE_TYPE, scopes)?));
+            }
+            if let Some(actions) = credential.actions() {
+                fields.push(("actions".to_string(), restriction(ACTION_TYPE, actions)?));
+            }
+            let record =
+                cedar::RestrictedExpression::new_record(fields).map_err(|e| e.to_string())?;
+            let context = cedar::Context::from_pairs([("credential".to_string(), record)])
+                .map_err(|e| e.to_string())?;
+            let missing =
+                || "the request has no concrete principal, action or resource".to_string();
+            cedar::Request::new(
+                query.principal().ok_or_else(missing)?.clone(),
+                query.action().ok_or_else(missing)?.clone(),
+                query.resource().ok_or_else(missing)?.clone(),
+                context,
+                None,
+            )
+            .map_err(|e| e.to_string())
+        })();
+        let request = match request {
+            Ok(request) => request,
+            Err(reason) => return CredentialDecision::Failed(reason),
+        };
+        let response = self
+            .engine
+            .is_authorized(&request, &self.credential_policies, entities);
+        if let Some(failure) = response.diagnostics().errors().next() {
+            return CredentialDecision::Failed(failure.to_string());
+        }
+        match response.decision() {
+            cedar::Decision::Allow => CredentialDecision::Allowed,
+            cedar::Decision::Deny => CredentialDecision::Forbidden(
+                response
+                    .diagnostics()
+                    .reason()
+                    .map(ToString::to_string)
+                    .min()
+                    .unwrap_or_else(|| DEFAULT_DENY.to_string()),
+            ),
+        }
+    }
+}
+
 #[async_trait]
 impl Authorizer for CedarAuthorizer {
     async fn authorize(
@@ -499,6 +639,27 @@ impl Authorizer for CedarAuthorizer {
             self.count_denial(DEFAULT_DENY, request);
             denied()
         })?;
+
+        // The credential's own limits first: whatever the service's policies say, a
+        // request outside them is denied.
+        match self.check_credential(principal, &query, &entities) {
+            CredentialDecision::Allowed => {}
+            CredentialDecision::Forbidden(policy) => {
+                debug!(principal = principal.id(), action = request.action(), resource = %request.resource(), forbidden_by = %policy, "denied: outside the credential's scopes or actions");
+                self.count_denial(&policy, request);
+                return Err(denied());
+            }
+            CredentialDecision::Failed(reason) => {
+                error!(
+                    principal = principal.id(),
+                    action = request.action(),
+                    resource = %request.resource(),
+                    "the credential's scopes could not be evaluated, denying: {reason}"
+                );
+                self.count_denial("jenny::credential-scopes", request);
+                return Err(denied());
+            }
+        }
 
         let response = self.engine.is_authorized(&query, &self.policies, &entities);
         let mut forbid_failed = false;
@@ -909,6 +1070,209 @@ mod tests {
                 &authorizer,
                 &principal("u-2", &["Suspended"]),
                 AccessRequest::new("GET", route("/x"))
+            )
+            .await
+        );
+    }
+
+    fn scoped(id: &str, scopes: Option<&[&str]>, actions: Option<&[&str]>) -> Principal {
+        use jenny_core::domain::{CredentialDescriptor, CredentialKind};
+        let mut credential = CredentialDescriptor::new(CredentialKind::SignedKey).with_id("k");
+        if let Some(scopes) = scopes {
+            credential = credential.with_scopes(scopes.iter().copied());
+        }
+        if let Some(actions) = actions {
+            credential = credential.with_actions(actions.iter().copied());
+        }
+        principal(id, &["Admin"]).with_credential(credential)
+    }
+
+    fn note_in(id: i64, scope: &str) -> Resource {
+        Resource::new("Note", id).within(Resource::new(SCOPE_TYPE, scope))
+    }
+
+    #[tokio::test]
+    async fn a_credentials_scopes_override_a_permit() {
+        let recording = jenny_core::testing::metrics::recording();
+        let authorizer =
+            CedarAuthorizer::new(r#"permit (principal in Role::"Admin", action, resource);"#)
+                .unwrap();
+        let key = scoped("u-scoped-4711", Some(&["p-1"]), None);
+        assert!(
+            allows(
+                &authorizer,
+                &key,
+                AccessRequest::new("archive", note_in(1, "p-1"))
+            )
+            .await
+        );
+        assert!(
+            !allows(
+                &authorizer,
+                &key,
+                AccessRequest::new("archive", note_in(2, "p-2"))
+            )
+            .await
+        );
+        // A resource with no scope at all is outside every one.
+        assert!(!allows(&authorizer, &key, AccessRequest::new("GET", route("/x"))).await);
+        // The scope itself is in scope.
+        assert!(
+            allows(
+                &authorizer,
+                &key,
+                AccessRequest::new("GET", Resource::new(SCOPE_TYPE, "p-1"))
+            )
+            .await
+        );
+        // An empty list allows nothing.
+        let nothing = scoped("u-2", Some(&[]), None);
+        assert!(
+            !allows(
+                &authorizer,
+                &nothing,
+                AccessRequest::new("archive", note_in(1, "p-1"))
+            )
+            .await
+        );
+
+        assert!(
+            recording
+                .points("jenny.authz.denials")
+                .iter()
+                .any(|p| { p.attribute("policy") == Some("jenny::credential-scopes") })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_credentials_actions_override_a_permit() {
+        let authorizer =
+            CedarAuthorizer::new(r#"permit (principal in Role::"Admin", action, resource);"#)
+                .unwrap();
+        let reader = scoped("u-1", None, Some(&["GET"]));
+        assert!(allows(&authorizer, &reader, AccessRequest::new("GET", route("/x"))).await);
+        assert!(
+            !allows(
+                &authorizer,
+                &reader,
+                AccessRequest::new("DELETE", route("/x"))
+            )
+            .await
+        );
+
+        let both = scoped("u-1", Some(&["p-1"]), Some(&["archive"]));
+        assert!(
+            allows(
+                &authorizer,
+                &both,
+                AccessRequest::new("archive", note_in(1, "p-1"))
+            )
+            .await
+        );
+        assert!(
+            !allows(
+                &authorizer,
+                &both,
+                AccessRequest::new("delete", note_in(1, "p-1"))
+            )
+            .await
+        );
+        assert!(
+            !allows(
+                &authorizer,
+                &both,
+                AccessRequest::new("archive", note_in(1, "p-2"))
+            )
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_credential_never_grants_what_the_policies_do_not() {
+        let authorizer = CedarAuthorizer::new(
+            r#"permit (principal in Role::"Admin", action == Action::"GET", resource);"#,
+        )
+        .unwrap();
+        let key = scoped("u-1", Some(&["p-1"]), Some(&["GET", "archive"]));
+        assert!(
+            !allows(
+                &authorizer,
+                &key,
+                AccessRequest::new("archive", note_in(1, "p-1"))
+            )
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn principals_without_a_restricted_credential_are_unaffected() {
+        use jenny_core::domain::{CredentialDescriptor, CredentialKind};
+        let authorizer = CedarAuthorizer::new(
+            r#"permit (principal in Role::"Admin", action, resource);
+               permit (principal is System, action, resource);"#,
+        )
+        .unwrap();
+        let request = || AccessRequest::new("archive", note_in(1, "p-1"));
+        let plain = principal("u-1", &["Admin"]);
+        let unrestricted = principal("u-1", &["Admin"])
+            .with_credential(CredentialDescriptor::new(CredentialKind::SignedKey));
+        let jwt = principal("u-1", &["Admin"])
+            .with_credential(CredentialDescriptor::new(CredentialKind::JsonWebToken).with_id("t"));
+        for who in [plain, unrestricted, jwt, Principal::system("svc", "tasks")] {
+            assert!(allows(&authorizer, &who, request()).await, "{who}");
+            assert!(
+                allows(&authorizer, &who, AccessRequest::new("GET", route("/x"))).await,
+                "{who}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_service_with_a_schema_works_with_scoped_credentials() {
+        // The schema declares `Scope` as a parent, and nothing about `context.credential`.
+        let schema = format!("{SCHEMA}\nentity Scope;\n").replace(
+            "entity Resource in [Adapter];",
+            "entity Resource in [Adapter, Scope];",
+        );
+        let authorizer = CedarAuthorizer::new(
+            r#"permit (principal in Role::"Admin", action == Action::"GET", resource in Adapter::"urn:shop");"#,
+        )
+        .unwrap()
+        .with_schema(&schema)
+        .unwrap()
+        .with_entities(
+            r#"[{ "uid": { "type": "Resource", "id": "urn:shop:orders" }, "attrs": {},
+                  "parents": [{ "type": "Adapter", "id": "urn:shop" }, { "type": "Scope", "id": "orders" }] }]"#,
+        )
+        .unwrap();
+        let get =
+            || AccessRequest::new("GET", route("/api/orders")).with_context("path", "/api/orders");
+        assert!(allows(&authorizer, &principal("u-1", &["Admin"]), get()).await);
+        assert!(allows(&authorizer, &scoped("u-1", Some(&["orders"]), None), get()).await);
+        assert!(!allows(&authorizer, &scoped("u-1", Some(&["billing"]), None), get()).await);
+        assert!(allows(&authorizer, &scoped("u-1", None, Some(&["GET"])), get()).await);
+        assert!(!allows(&authorizer, &scoped("u-1", None, Some(&["DELETE"])), get()).await);
+    }
+
+    #[tokio::test]
+    async fn scopes_follow_the_namespace() {
+        let authorizer = CedarAuthorizer::new(r#"permit (principal, action, resource);"#)
+            .unwrap()
+            .in_namespace("Shop");
+        let key = scoped("u-1", Some(&["p-1"]), Some(&["archive"]));
+        assert!(
+            allows(
+                &authorizer,
+                &key,
+                AccessRequest::new("archive", note_in(1, "p-1"))
+            )
+            .await
+        );
+        assert!(
+            !allows(
+                &authorizer,
+                &key,
+                AccessRequest::new("archive", note_in(1, "p-2"))
             )
             .await
         );
