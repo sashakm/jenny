@@ -296,7 +296,12 @@ mod tests {
             .with_ansi(false)
             .with_writer(move || writer.clone())
             .finish();
-        let out = tracing::subscriber::with_default(subscriber, f);
+        // Another test may have registered the same callsites while no subscriber was
+        // listening; without a rebuild they could stay disabled here.
+        let out = tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            f()
+        });
         let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
         (out, text)
     }
@@ -354,6 +359,10 @@ mod tests {
             serde_json::from_str(include_str!("../../../../docs/data/jwk_rsa.json")).unwrap();
         let set: RawKeySet = serde_json::from_value(json!({ "keys": [good] })).unwrap();
         let policy = KeyPolicy::default().with_min_rsa_bits(3072).unwrap();
-        assert!(filter(set, &policy).keys.is_empty());
+        // Under a listening subscriber too, so it cannot leave the warning's callsite
+        // disabled for the test above.
+        let (kept, logged) = logs(|| filter(set, &policy));
+        assert!(kept.keys.is_empty());
+        assert!(logged.contains("3072 bits"), "{logged}");
     }
 }
