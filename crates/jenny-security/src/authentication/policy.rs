@@ -35,7 +35,7 @@
 use std::fmt;
 
 use jsonwebtoken::Algorithm;
-use jsonwebtoken::jwk::{AlgorithmParameters, EllipticCurve, Jwk, KeyAlgorithm};
+use jsonwebtoken::jwk::{AlgorithmParameters, EllipticCurve, Jwk, KeyAlgorithm, PublicKeyUse};
 use thiserror::Error;
 
 /// The shortest RSA modulus the policy accepts, and the default.
@@ -108,6 +108,10 @@ impl fmt::Display for KeyFamily {
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Refusal {
+    /// A key published for encryption (`use: enc`), as Keycloak's realms publish one
+    /// beside their signing keys. Not a mistake in the key set, so not worth a warning.
+    #[error("an encryption key (`use: enc`) does not verify signatures")]
+    NotForSigning,
     /// An `oct` key. In a fetched key set it is a shared secret anyone can read.
     #[error(
         "symmetric (`oct`) keys are refused: a published key set would make it a shared secret"
@@ -163,6 +167,9 @@ impl KeyPolicy {
     /// A key that declares an `alg` is refused unless the policy accepts that algorithm
     /// for the key.
     pub fn check_key(&self, jwk: &Jwk) -> Result<KeyFamily, Refusal> {
+        if jwk.common.public_key_use == Some(PublicKeyUse::Encryption) {
+            return Err(Refusal::NotForSigning);
+        }
         let family = self.family(jwk)?;
         if let Some(declared) = jwk.common.key_algorithm {
             let declared = signing_algorithm(declared)?;
@@ -319,6 +326,9 @@ fn modulus_bits(n: &[u8]) -> u32 {
 }
 
 /// Decode base64url, with or without padding.
+///
+/// Lenient about trailing `=` and the unused bits of the last character: it only has to
+/// measure keys, and `jsonwebtoken` decodes them strictly before any is used.
 fn base64url(text: &str) -> Option<Vec<u8>> {
     let text = text.trim_end_matches('=');
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
@@ -519,6 +529,24 @@ mod tests {
             policy.check_key(&short),
             Err(Refusal::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn encryption_keys_are_not_for_signing() {
+        let mut enc = rsa(2048);
+        enc.common.public_key_use = Some(PublicKeyUse::Encryption);
+        assert_eq!(
+            KeyPolicy::default().check_key(&enc),
+            Err(Refusal::NotForSigning)
+        );
+        let keycloak = with_alg(enc, "RSA-OAEP");
+        assert_eq!(
+            KeyPolicy::default().check_key(&keycloak),
+            Err(Refusal::NotForSigning)
+        );
+        let mut sig = rsa(2048);
+        sig.common.public_key_use = Some(PublicKeyUse::Signature);
+        assert!(KeyPolicy::default().check_key(&sig).is_ok());
     }
 
     #[test]

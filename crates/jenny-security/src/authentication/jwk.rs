@@ -7,9 +7,9 @@ use arc_swap::ArcSwap;
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use serde::Deserialize;
 use thiserror::Error;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
-use super::policy::KeyPolicy;
+use super::policy::{KeyPolicy, Refusal};
 
 static HTTP_CLIENT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 static HTTP_CLIENT_USER_AGENT: &str =
@@ -230,26 +230,40 @@ struct RawKeySet {
 }
 
 /// The keys of `set` that parse and that `policy` accepts. Each other key is dropped
-/// with one warning naming its `kid` and the reason.
+/// with one warning naming its `kid`, its declared `alg` and the reason; an encryption
+/// key, which belongs in a key set but not in verifying, only at debug level.
 fn filter(set: RawKeySet, policy: &KeyPolicy) -> JwkSet {
     let keys = set
         .keys
         .into_iter()
         .filter_map(|raw| {
-            let kid = raw
-                .get("kid")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("<none>")
-                .to_string();
-            let checked = serde_json::from_value::<Jwk>(raw)
-                .map_err(|e| format!("the key does not parse: {e}"))
-                .and_then(|jwk| match policy.check_key(&jwk) {
-                    Ok(_) => Ok(jwk),
-                    Err(refusal) => Err(refusal.to_string()),
-                });
-            checked
-                .inspect_err(|reason| warn!(kid, reason, "dropping a key from the JWKS"))
-                .ok()
+            let field = |name: &str| {
+                raw.get(name)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("<none>")
+                    .to_string()
+            };
+            let (kid, alg) = (field("kid"), field("alg"));
+            let jwk = match serde_json::from_value::<Jwk>(raw) {
+                Ok(jwk) => jwk,
+                Err(e) => {
+                    let reason = format!("the key does not parse: {e}");
+                    warn!(kid, alg, reason, "dropping a key from the JWKS");
+                    return None;
+                }
+            };
+            match policy.check_key(&jwk) {
+                Ok(_) => Some(jwk),
+                Err(Refusal::NotForSigning) => {
+                    debug!(kid, alg, "skipping an encryption key in the JWKS");
+                    None
+                }
+                Err(refusal) => {
+                    let reason = refusal.to_string();
+                    warn!(kid, alg, reason, "dropping a key from the JWKS");
+                    None
+                }
+            }
         })
         .collect();
     JwkSet { keys }
@@ -261,6 +275,32 @@ mod tests {
 
     use super::*;
 
+    /// What `f` logs at debug and above, without ANSI colours.
+    fn logs<T>(f: impl FnOnce() -> T) -> (T, String) {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let out = tracing::subscriber::with_default(subscriber, f);
+        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        (out, text)
+    }
+
     #[test]
     fn refused_and_unreadable_keys_are_dropped_and_the_rest_kept() {
         let good: serde_json::Value =
@@ -271,10 +311,35 @@ mod tests {
             { "kty": "EC", "kid": "k1", "crv": "secp256k1", "x": "AA", "y": "AA" },
             { "kty": "RSA", "kid": "broken", "n": 7, "e": "AQAB" },
             "not even an object",
+            // Keycloak publishes one beside its signing keys.
+            { "kty": "RSA", "kid": "enc01", "use": "enc", "alg": "RSA-OAEP",
+              "n": good["n"], "e": "AQAB" },
+            { "kty": "RSA", "kid": "enc-declared-hs", "alg": "HS256", "n": good["n"], "e": "AQAB" },
         ]}))
         .unwrap();
 
-        let kept = filter(set, &KeyPolicy::default());
+        let (kept, logged) = logs(|| filter(set, &KeyPolicy::default()));
+        let warnings: Vec<_> = logged.lines().filter(|l| l.contains("WARN")).collect();
+        assert_eq!(warnings.len(), 5, "one warning per dropped key:\n{logged}");
+        for (kid, reason) in [
+            ("shared", "symmetric"),
+            ("k1", "secp256k1"),
+            ("broken", "malformed key"),
+            ("<none>", "does not parse"),
+            ("enc-declared-hs", "HS256"),
+        ] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains(&format!("kid=\"{kid}\"")) && w.contains(reason)),
+                "no warning for {kid} ({reason}):\n{logged}"
+            );
+        }
+        assert!(
+            !warnings.iter().any(|w| w.contains("enc01")),
+            "an encryption key is not worth a warning:\n{logged}"
+        );
+        assert!(logged.contains("skipping an encryption key"), "{logged}");
         let kids: Vec<_> = kept
             .keys
             .iter()

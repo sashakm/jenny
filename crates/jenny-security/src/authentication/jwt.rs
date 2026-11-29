@@ -213,8 +213,8 @@ impl JwtAuthContextConfig {
 
     /// Create [jsonwebtoken::DecodingKey] from signing [Jwk]
     pub fn create_token_decoder(&self, signer: &Jwk) -> anyhow::Result<jsonwebtoken::DecodingKey> {
-        // `from_jwk` base64url-decodes symmetric keys, which the JWK format requires and
-        // using the encoded text as the secret got wrong.
+        // Only keys the cache's `KeyPolicy` accepted get here through `verify_token`:
+        // never a symmetric one. A caller of this method checks its own keys.
         Ok(jsonwebtoken::DecodingKey::from_jwk(signer)?)
     }
 }

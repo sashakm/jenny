@@ -490,7 +490,19 @@ async fn an_unsigned_token_is_refused() {
         encode(json!({ "alg": "none", "kid": "rsa01" })),
         encode(claims())
     );
-    assert!(verifier(&provider).verify_token(&unsigned).await.is_err());
+    let err = verifier(&provider)
+        .verify_token(&unsigned)
+        .await
+        .unwrap_err();
+    // `jsonwebtoken` has no `none`: the header does not even parse, so no key is looked
+    // up and no signature check is skipped.
+    let kind = err
+        .downcast_ref::<jsonwebtoken::errors::Error>()
+        .map(|e| e.kind().clone());
+    assert!(
+        matches!(kind, Some(jsonwebtoken::errors::ErrorKind::Json(ref e)) if e.to_string().contains("none")),
+        "{err:?}"
+    );
 }
 
 #[test]
