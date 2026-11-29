@@ -1,7 +1,7 @@
 # Configuration for {{project_kebab}}.
 #
 # The runtime reads `service_name`, `service_version`, `system`, `tasks`, `server`, `telemetry`,
-# `messaging`, `persistence` and `objects`.
+# `messaging`, `persistence`, `objects` and `security`.
 # Everything under `applications.<name>` is yours, passed through untouched.
 #
 # Any value can be overridden by an environment variable
@@ -124,6 +124,26 @@ persistence:
     # forward them to the event bus from there, so a crash cannot lose one.
     outbox: true
 {{/if}}
+{{/if}}
+{{#if security}}
+
+# Signed API keys (ADR-023): keys this service mints and verifies with no lookup, each
+# possibly restricted to scopes and actions. Signing keys come from PEMs, mounted
+# secrets, and are never generated: `openssl genpkey -algorithm ed25519 -out key.pem`.
+# Exactly one key signs; the others, `verify_only`, are what a rotation leaves behind.
+# Once set, `server.signed_keys()` goes to your AuthenticationConfig, the public keys
+# are served at <framework_path>/jwks.json, `POST <framework_path>/keys` mints (with
+# `server.with_authenticator` and `server.with_authorizer`, so `build` takes a
+# `mut server`), and `{{project_kebab}} keys mint --owner … --expires 7d` mints offline.
+# security:
+#   signed_keys:
+#     max_ttl: 30d                    # the longest a key may live
+#     keys:
+#       - kid: "2026-11"
+#         path: /etc/{{project_kebab}}/keys/2026-11.pem
+#       # - kid: "2026-08"
+#       #   path: /etc/{{project_kebab}}/keys/2026-08.pem
+#       #   verify_only: true
 {{/if}}
 
 applications:
