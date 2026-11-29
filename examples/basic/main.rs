@@ -60,7 +60,23 @@
 //! Health, metrics and OpenAPI share the API's port here. With
 //! `JENNY__SERVER__MANAGEMENT__ADDRESS=[::]:8081` they move to a port of their own, at
 //! the same paths, and port 8000 answers `/j/…` with 404
-//! (`the_management_listener_takes_the_framework_endpoints` in the test).
+//! (`the_management_listener_takes_the_framework_endpoints` in the test); with
+//! `security`, `/j/jwks.json` and `/j/keys` stay on 8000.
+//!
+//! With the `security` feature and `security.signed_keys` set, the notes API wants a
+//! key. The service mints them itself, offline with its own binary or over HTTP, and
+//! verifies them with no lookup; Cedar (`POLICIES` below) decides what they may do, and
+//! a key restricted to scopes or actions can do no more than those allow:
+//!
+//! ```sh
+//! KEY=$(cargo run -q --example basic --features server,security -- \
+//!   --config-path examples/basic/config.yaml keys mint --owner me \
+//!   --scope notes --expires 1h --attr 'roles=["Writer"]')
+//! curl localhost:8000/api/notes -H "authorization: ApiKey $KEY"   # 200
+//! curl localhost:8000/j/jwks.json                                  # the public keys
+//! ```
+//!
+//! (uncomment `security` in `config.yaml` first; its key is a throwaway test key).
 //!
 //! Then poke at it:
 //!
@@ -120,6 +136,10 @@ struct NotesConfig {
     /// the request handler is only registered when one is named (and NATS configured).
     #[cfg_attr(not(feature = "messaging"), allow(dead_code))]
     requests_stream: Option<String>,
+    /// A store of hashed API keys, for callers who mint signed ones over HTTP: a signed
+    /// key cannot mint another.
+    #[cfg(feature = "security")]
+    api_keys: Option<jenny::security::authentication::api_key::ApiKeyConfig>,
 }
 
 impl Default for NotesConfig {
@@ -127,6 +147,8 @@ impl Default for NotesConfig {
         Self {
             greeting: "hello from the built-in default".to_string(),
             requests_stream: None,
+            #[cfg(feature = "security")]
+            api_keys: None,
         }
     }
 }
@@ -187,6 +209,55 @@ fn note_links(server: &mut JennyServer) -> anyhow::Result<Arc<dyn NoteLinks>> {
     Ok(Arc::new(MemoryLinks::default()))
 }
 
+/// Who may do what, once keys are required. A `Writer` may use the notes API, an
+/// `Admin` may mint keys (`POST /j/keys`).
+#[cfg(feature = "security")]
+const POLICIES: &str = r#"
+@id("writers")
+permit (principal in Role::"Writer", action, resource in Adapter::"urn:my-notes");
+
+@id("minting")
+permit (principal in Role::"Admin", action == Action::"mint-key", resource);
+"#;
+
+/// The notes resource is in `Scope::"notes"`, so a key scoped to `notes` reaches it and
+/// a key scoped to anything else does not. Declared here, it replaces the entity the
+/// request would bring, so it names the adapter as a parent too.
+#[cfg(feature = "security")]
+const ENTITIES: &str = r#"[
+  { "uid": { "type": "Resource", "id": "urn:my-notes:notes" }, "attrs": {},
+    "parents": [{ "type": "Adapter", "id": "urn:my-notes" }, { "type": "Scope", "id": "notes" }] }
+]"#;
+
+/// What the notes API is gated with, when keys are required.
+#[cfg(feature = "security")]
+type Gate = (Arc<dyn jenny::Authenticator>, Arc<dyn jenny::Authorizer>);
+
+/// With `security.signed_keys` configured, every request needs a key: a signed one, or
+/// a hashed one from `applications.my-notes.api_keys`. Cedar decides what it may do.
+/// Without, the API stays open, as in the rest of this example.
+///
+/// The authenticator also gates `POST /j/keys`, and the authorizer reaches tasks and
+/// event handlers too, so this runs before any of them is registered.
+#[cfg(feature = "security")]
+fn security(server: &mut JennyServer, config: &NotesConfig) -> anyhow::Result<Option<Gate>> {
+    use jenny::security::{AuthenticationConfig, CedarAuthorizer};
+
+    let Some(keys) = server.signed_keys() else {
+        return Ok(None);
+    };
+    let mut authentication = AuthenticationConfig::default().with_signed_keys_enabled(keys);
+    if let Some(api_keys) = &config.api_keys {
+        authentication = authentication.with_api_key_enabled(api_keys.auth_context_config()?);
+    }
+    let authenticator: Arc<dyn jenny::Authenticator> = Arc::new(authentication);
+    let authorizer: Arc<dyn jenny::Authorizer> =
+        Arc::new(CedarAuthorizer::new(POLICIES)?.with_entities(ENTITIES)?);
+    server.with_authenticator(authenticator.clone());
+    server.with_authorizer(authorizer.clone())?;
+    Ok(Some((authenticator, authorizer)))
+}
+
 /// Wire the service together.
 ///
 /// Read it top to bottom and you have the entire dependency graph: driven adapters
@@ -198,6 +269,8 @@ fn note_links(server: &mut JennyServer) -> anyhow::Result<Arc<dyn NoteLinks>> {
 fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
     let config: NotesConfig = server.context().app_section("my-notes").unwrap_or_default();
     tracing::info!("my-notes says: {}", config.greeting);
+    #[cfg(feature = "security")]
+    let security = security(&mut server, &config)?;
 
     // --- driven adapters: the outside world, as the domain's ports see it ----------
     let store = note_store(&mut server)?;
@@ -257,6 +330,17 @@ fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
         .describe("Note taking")
         .accept_json_patch()?
         .mount(adapter::inbound::rest::routes(notes))?;
+    // Layered after mounting, and the authorization layer first, so it runs inside
+    // authentication and sees the principal.
+    #[cfg(feature = "security")]
+    let rest = match security {
+        Some((authenticator, authorizer)) => rest
+            .layer(jenny::rest::security::Authorization::new(authorizer))
+            .layer(jenny::rest::security::Authentication::required(
+                authenticator,
+            )),
+        None => rest,
+    };
 
     server.register(rest)
 }

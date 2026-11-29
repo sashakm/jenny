@@ -1,7 +1,7 @@
 # Configuration for the `basic` example.
 #
 # `service_name`, `service_version`, `system`, `tasks`, `server`, `telemetry` and (with their features) `messaging`,
-# `persistence` and `objects` are the only sections the jenny runtime interprets. Notes are kept in memory unless
+# `persistence`, `objects` and `security` are the only sections the jenny runtime interprets. Notes are kept in memory unless
 # `persistence.postgres.url` is set — best through JENNY__PERSISTENCE__POSTGRES__URL,
 # since it carries the password — or `messaging.nats.url` (JENNY__MESSAGING__NATS__URL;
 # `messaging.nats.tls` and `.auth` secure that connection, see ADR-031).
@@ -41,9 +41,20 @@ messaging:
   #   max_deliver: 5
   #   backoff: [1, 5, 30]
   #   dead_letter: NOTES.dead
+# With the `security` feature: signed API keys (ADR-023). Once set, the notes API wants a
+# key (see main.rs). The key below is a throwaway test key; in a deployment the PEM is a
+# mounted secret, and a second key with `verify_only: true` is how a rotation starts.
+# security:
+#   signed_keys:
+#     max_ttl: 30d
+#     keys:
+#       - kid: example-1
+#         path: docs/data/test-keys/ed25519.pem
 applications:
   my-notes:
     greeting: "hello from config.yaml"
     # With `messaging` and a NATS, consume archive requests from this JetStream stream,
     # which must exist and capture `notes.requests.>`.
     # requests_stream: NOTES
+    # With `security`: hashed API keys, for minting signed ones over HTTP.
+    # api_keys: { path: /etc/notes/api-keys.json, static_load: true }

@@ -675,3 +675,144 @@ async fn an_archive_request_on_jetstream_archives_the_note() {
     jetstream.delete_stream(&stream).await.unwrap();
     let _ = std::fs::remove_file(&config);
 }
+
+/// With `security.signed_keys` set, the notes API wants a key, and a key restricted to a
+/// scope reaches what is in that scope and nothing else (ADR-023). One key is minted
+/// offline, as `basic keys mint` would, the others over `POST /j/keys` by an operator
+/// with a hashed API key.
+#[cfg(feature = "security")]
+#[tokio::test]
+async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
+    use jenny::server::keys::{Command, KeysCommand, MintArgs};
+    use sha2::Digest;
+
+    let dir = std::env::temp_dir().join(format!("basic-example-keys-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let hashed: String = sha2::Sha256::digest(b"operator-secret")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let store = dir.join("api-keys.json");
+    std::fs::write(
+        &store,
+        json!({ hashed: { "id": "operator", "roles": ["Admin", "Writer"] } }).to_string(),
+    )
+    .unwrap();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "service_name: basic-example\n\
+             security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
+            env!("CARGO_MANIFEST_DIR"),
+            store.display()
+        ),
+    )
+    .unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(config.display().to_string()),
+        env_prefix: Some("BASIC_EXAMPLE_KEYS".to_string()),
+        ..Default::default()
+    };
+
+    // Offline, with the service's own binary: `basic keys mint …`.
+    let mint = Command::Keys(KeysCommand::Mint(MintArgs {
+        owner: "writer-1".into(),
+        scopes: vec!["notes".into()],
+        actions: vec![],
+        expires: std::time::Duration::from_secs(3600),
+        attributes: vec![("roles".into(), json!(["Writer"]))],
+    }));
+    let offline = jenny::server::keys::run(&mint, &args, &jenny::service!()).unwrap();
+
+    // `from_config`: the end-to-end test installed the process's telemetry already.
+    let source = ConfigSource::load(&args).unwrap();
+    let server_config = source.server_config(&args).unwrap();
+    let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    let parts = crate::build(server).unwrap().bind().await.unwrap();
+    let base = format!("http://{}", parts.local_addr().unwrap());
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+    let client = Client::new();
+    let notes = |key: &str| {
+        client
+            .get(format!("{base}/api/notes"))
+            .header("authorization", format!("ApiKey {key}"))
+    };
+    let status =
+        |request: reqwest::RequestBuilder| async move { request.send().await.unwrap().status() };
+    let mint_over_http = |key: &str, body: Value| {
+        let request = client
+            .post(format!("{base}/j/keys"))
+            .header("authorization", format!("ApiKey {key}"))
+            .json(&body);
+        async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap())
+        }
+    };
+
+    // No key, no notes; the offline key reaches them, verified with no lookup.
+    assert_eq!(
+        status(client.get(format!("{base}/api/notes"))).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(status(notes(&offline)).await, StatusCode::OK);
+    let created = client
+        .post(format!("{base}/api/notes"))
+        .header("authorization", format!("ApiKey {offline}"))
+        .json(&json!({ "title": "Scoped" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+
+    // Other services verify these keys with the published public keys.
+    let (code, jwks) = {
+        let response = client
+            .get(format!("{base}/j/jwks.json"))
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    };
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(jwks["keys"][0]["kid"], "example-1");
+    assert!(jwks["keys"][0].get("d").is_none(), "{jwks}");
+
+    // The operator mints a key for another scope: it does not reach the notes.
+    let (code, billing) = mint_over_http(
+        "operator-secret",
+        json!({ "scopes": ["billing"], "expires_in": "10m" }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{billing}");
+    let billing = billing["key"].as_str().unwrap().to_string();
+    assert_eq!(status(notes(&billing)).await, StatusCode::FORBIDDEN);
+    // The operator itself may, so it is the key that is narrower, not its owner.
+    assert_eq!(status(notes("operator-secret")).await, StatusCode::OK);
+
+    // A read-only key on the notes: GET yes, POST no.
+    let (_, reader) = mint_over_http(
+        "operator-secret",
+        json!({ "scopes": ["notes"], "actions": ["GET"], "expires_in": 600 }),
+    )
+    .await;
+    let reader = reader["key"].as_str().unwrap().to_string();
+    assert_eq!(status(notes(&reader)).await, StatusCode::OK);
+    let write = client
+        .post(format!("{base}/api/notes"))
+        .header("authorization", format!("ApiKey {reader}"))
+        .json(&json!({ "title": "Nope" }));
+    assert_eq!(status(write).await, StatusCode::FORBIDDEN);
+
+    // And a signed key cannot mint another.
+    let (code, _) = mint_over_http(&offline, json!({ "expires_in": 60 })).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
