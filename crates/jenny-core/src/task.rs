@@ -502,6 +502,7 @@ async fn run_leased(
         Ok(Some(held)) => held,
         Ok(None) => {
             debug!(task = %name, %slot, key, "skipping a scheduled run: another replica holds its slot");
+            measure::skipped(name, "lease_held");
             return;
         }
         Err(e) => {
@@ -841,6 +842,42 @@ mod tests {
         TaskScheduler::default()
             .with_lease(lease.clone(), Duration::from_secs(30), "my-notes")
             .with_task(task)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slot_another_scheduler_holds_counts_as_skipped_lease_held() {
+        let recording = crate::testing::metrics::recording();
+        let lease = Arc::new(crate::memory::MemoryLease::new());
+        let slots = Arc::new(Slots::default());
+        let task =
+            || ScheduledTask::new("metrics-leased", slots.clone(), "*/1 * * * * * *").unwrap();
+        let one = tokio::spawn(leased(&lease, task()).run());
+        let two = tokio::spawn(leased(&lease, task()).run());
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        tokio::task::yield_now().await;
+        one.abort();
+        two.abort();
+
+        let skipped: Vec<_> = recording
+            .points("jenny.task.skipped")
+            .into_iter()
+            .filter(|p| p.attribute("task") == Some("metrics-leased"))
+            .collect();
+        assert!(!skipped.is_empty(), "each slot ran on one scheduler only");
+        for point in &skipped {
+            assert_eq!(point.keys(), ["reason", "task"]);
+            assert_eq!(point.attribute("reason"), Some("lease_held"));
+        }
+        let runs = recording
+            .points("jenny.task.duration")
+            .into_iter()
+            .filter(|p| p.attribute("task") == Some("metrics-leased"))
+            .count();
+        assert_eq!(
+            runs,
+            slots.0.lock().unwrap().len(),
+            "every leased run is measured"
+        );
     }
 
     #[tokio::test(start_paused = true)]

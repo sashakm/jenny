@@ -102,7 +102,7 @@ containing `123`.
 | `jenny.authz.denials` | `{request}` | counter | `policy`, `action` | the determining Cedar policy id, or `default`; an action a policy names by id, else `other`, which is every action under a policy with `action` unconstrained or constrained to an action group |
 | `jenny.task.duration` | `s` | histogram | `task`, `outcome` | the task's name in code; `ok`, a `DomainError::kind`, or `error` |
 | `jenny.task.last_success` | `s` | gauge | `task` | Unix seconds of the last run that succeeded |
-| `jenny.task.skipped` | `{run}` | counter | `task`, `reason` | `overlap` (and `lease_held` once ADR-029's leases are in) |
+| `jenny.task.skipped` | `{run}` | counter | `task`, `reason` | `overlap`, the previous run is still going; `lease_held`, another replica holds the slot's lease (ADR-029) |
 | `jenny.build.info` | `{build}` | gauge | `service.version`, `jenny.version` | the service identity and the framework's version |
 
 Where they come from:
