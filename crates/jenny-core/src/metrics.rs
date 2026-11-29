@@ -193,24 +193,24 @@ macro_rules! handle {
     };
 }
 
-handle!(
+handle! {
     /// A monotonic sum: requests, deliveries, failures. Made by [`counter`].
     Counter, Counter, add, u64, U64
-);
-handle!(
+}
+handle! {
     /// A distribution: durations, sizes. Made by [`histogram`].
     Histogram, Histogram, record, f64, F64
-);
-handle!(
+}
+handle! {
     /// A sum that goes up and down: requests in flight, items queued. Made by
     /// [`up_down_counter`].
     UpDownCounter, UpDownCounter, add, i64, I64
-);
-handle!(
+}
+handle! {
     /// The latest value of something sampled: a lag, a temperature, a timestamp. Made
     /// by [`gauge`].
     Gauge, Gauge, record, f64, F64
-);
+}
 
 #[doc(hidden)]
 pub trait Handle: sealed::Sealed {
