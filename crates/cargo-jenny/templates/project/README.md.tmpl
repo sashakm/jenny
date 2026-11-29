@@ -51,6 +51,35 @@ Listings accept `?page=`, `?page_size=`, repeatable `?sort=` (`field`, `-field`,
 `field:desc`) and repeatable `?filter=` (`field:check:value`, checks `eq`, `begins`,
 `ends`, `contains`, `gt`, `st`).
 
+## The image
+
+`Containerfile` builds a release binary into a distroless image that runs as a non-root
+user. Podman reads the file by its name; Docker needs `-f Containerfile`, which `just
+image` passes:
+
+```sh
+just image                                          # docker build -f Containerfile -t {{project_kebab}}:dev .
+podman build -t {{project_kebab}}:dev .
+```
+
+Commit `Cargo.lock`: once it is there, the build is `--locked` to it. No configuration and no secret
+is baked in. Mount `config.yaml` at `/app/config.yaml`, and override any value in it, and
+pass secrets, through environment variables (`JENNY__SERVER__ADDRESS=[::]:9000`). The
+image works with a read-only root filesystem as long as `/tmp` (`TMPDIR`) is writable:
+a tmpfs here, an `emptyDir` in Kubernetes.
+
+```sh
+docker run --rm --read-only --tmpfs /tmp -p 8000:8000 \
+    -v "$PWD/config.yaml:/app/config.yaml:ro" {{project_kebab}}:dev
+podman run --rm --read-only --tmpfs /tmp -p 8000:8000 \
+    -v "$PWD/config.yaml:/app/config.yaml:ro,Z" {{project_kebab}}:dev
+curl localhost:8000/j/health/live
+```
+
+It exposes 8000, the API, and 8081, the management listener, which is only used when
+`server.management.address` is set. `--target dev` builds the development stage instead:
+the same toolchain plus `watchexec`, for running from mounted sources.
+
 ## Adding a resource
 
 ```sh

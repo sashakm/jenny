@@ -370,7 +370,7 @@ cargo jenny add resource order
 
 `new` writes a project that compiles and passes `cargo test` immediately — the full
 ring structure, a starter resource, `Cargo.toml`, `config.yaml`, `justfile`,
-`Dockerfile` (a `Containerfile` from [#31](https://github.com/sashakm/jenny/issues/31), ADR-027), a `compose.yaml` carrying only
+`Containerfile` (ADR-027) with a `.dockerignore`, a `compose.yaml` carrying only
 the services your features actually need, and an end-to-end test that boots the real
 composition root.
 
@@ -856,7 +856,7 @@ marked *accepted* are decided and wait for the issues named.
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance | ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
-| [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; [#31](https://github.com/sashakm/jenny/issues/31), [#35](https://github.com/sashakm/jenny/issues/35), [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-020, ADR-023, ADR-031 |
+| [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the rest by [#35](https://github.com/sashakm/jenny/issues/35), [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-020, ADR-023, ADR-031 |
 | [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33), [#34](https://github.com/sashakm/jenny/issues/34), [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
 | **After day 2** | | |
 | [ADR-028](docs/adr/ADR-028-rust-frontends-with-dioxus.md) | Rust frontends with Dioxus, and a typed `jenny-client` | most of the above |

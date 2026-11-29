@@ -1,0 +1,7 @@
+# What `docker build` and `podman build` leave out of the build context. Podman and
+# Buildah read this file too, as long as there is no .containerignore next to it.
+target/
+.dev/
+.git/
+# Local secrets stay out of every image.
+.env

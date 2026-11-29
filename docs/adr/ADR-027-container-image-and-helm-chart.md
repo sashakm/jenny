@@ -1,6 +1,6 @@
 # ADR-027: A Container Image and a Helm Chart from the Scaffold
 
-**Status:** Accepted — not implemented: the image is built by #31, the chart and its cert-manager integration by #35, the listeners' certificates by #36; the platform chart is deferred (*Later*)
+**Status:** Accepted — partly implemented: the image (#31). To come: the chart and its cert-manager integration (#35), the listeners' certificates (#36); the platform chart is deferred (*Later*)
 **Date:** 2026-11-20 (accepted 2026-11-29)
 
 ## Context
@@ -122,9 +122,12 @@ second S3 implementation to keep working for no gain in dev.
 The scaffold writes a Renovate configuration (`renovate.json`, implemented by #31,
 extended to `values.yaml` by #35) covering cargo, the container images in `Containerfile`
 and `compose.yaml`, and the image tags in `values.yaml`. Its built-in managers cover all
-of these. Dependabot was considered: it handles cargo and Dockerfiles, but not image tags
-in compose files and Helm values, which are where a generated project's versions go
-stale. Image tags thus stop being something the templates must keep current by hand.
+of these: `config:recommended` enables the cargo, `dockerfile` (which reads a
+`Containerfile` too), `docker-compose` and `helm-values` managers, and Renovate's
+`customManagers:dockerfileVersions` preset reads the tool versions the `Containerfile`
+pins in `ARG`s behind `# renovate:` comments. Dependabot was considered: it handles
+cargo and Dockerfiles, but not image tags in compose files and Helm values, which are
+where a generated project's versions go stale. Image tags thus stop being something the templates must keep current by hand.
 
 ### Templates that contain templates
 
@@ -183,6 +186,6 @@ in 2025, so the platform chart will not name them.
 
 ## Not built yet
 
-- Everything above, by #31, #35 and #36.
+- The chart and its cert-manager integration (#35), and the listeners' certificates (#36).
 - Multi-arch images, an SBOM and a CI template for generated projects.
 - The platform chart (*Later*).

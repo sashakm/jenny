@@ -202,7 +202,7 @@ business. An old key is now an unknown key, ignored like any other.
 
 - An ingress cannot publish what is not on the port it routes to.
 - Two ports to expose in the container image, the chart and the docs; the generated
-  `Dockerfile` keeps `EXPOSE 8000` and says where the second one comes from.
+  `Containerfile` exposes both, 8000 and 8081, and says when the second is used.
 - A probe or scrape no longer floods the access log, at the cost of having to turn
   `log_requests` on to see them.
 - Breaking: `server.health`, `server.metrics` and `telemetry.prometheus_port` give way to
