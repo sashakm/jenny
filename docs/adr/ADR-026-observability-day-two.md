@@ -211,19 +211,23 @@ telemetry:
   sit behind their own filter (`Layer::with_filter`), not one global `EnvFilter`. Spans
   and log records share `logs.otlp.level`, so one knob decides what the collector gets.
   The OTLP filter always turns off `hyper`, `h2`, `tonic`, `reqwest` and
-  `opentelemetry`, so that an export does not report on itself.
+  `opentelemetry`, even over a directive of the user's for the same target, so that an
+  export does not report on itself. Targets match by prefix, so a crate whose name
+  starts with one of these (`hyperion`) is not exported either.
 - **`RUST_LOG`**, when set, replaces `logs.stdout.level` and nothing else: it is the
   developer's knob for the terminal, not the operator's for the collector. The CLI's
   `--debug` sets `logs.stdout.level` to `debug`.
-- **Errors at startup.** A level (or `RUST_LOG`) that does not parse, or a ratio outside
-  `0.0..=1.0`, is an error naming the key, when the configuration loads and again in
-  `TelemetryConfig::init`.
+- **Errors at startup.** A level that does not parse, or a ratio outside `0.0..=1.0`,
+  is an error naming the key, when the configuration loads and again in
+  `TelemetryConfig::init`; a `RUST_LOG` that does not parse is one naming `RUST_LOG`,
+  in `init`.
 - **Stdout formats.** `pretty` is the format stdout always had (target, file, line, span
   fields, span open and close events); `compact` is one line per event; `json` one
   object per event. With `telemetry-otlp` and a span context, `pretty` and `compact`
   lines carry the trace id's first 8 hex digits after the timestamp, and `json` objects
   carry `trace_id` and `span_id` in full, so a line on a terminal or in a log store
-  leads to its trace. The ids are those of the OpenTelemetry context the OTel layer
+  leads to its trace. Under a ratio below 1.0 the id may be of a trace that was not
+  sampled; it still correlates the line with the OTLP log records. The ids are those of the OpenTelemetry context the OTel layer
   activates when a span is entered; reading it starts no span, so it does not get in the
   way of `trace::continue_from`.
 - **OTLP over HTTP.** `otlp.protocol: http` sends traces, logs and metrics as
