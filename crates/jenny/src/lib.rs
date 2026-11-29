@@ -16,13 +16,13 @@
 //! | `jenny::messaging` | both sides | `EventBus` (driven), `MessagingAdapter` with `inbound` handlers and `consumer::JetStreamConsumer` (driving), `kv::Nats` connection (TLS, credentials) with its `kv::NatsKv` store, `lease::NatsLease` and `NatsGateway` |
 //! | `jenny::objects` | driven adapter | `ObjectBlobs` over S3 and compatibles, files or memory; `ObjectsConfig` |
 //! | `jenny::persistence` | driven adapter | Postgres/sqlx: `Postgres`, `PgDocuments`, `PgTable`, `PgLease`, `OutboxRelay`, criteria to SQL, `QueryFormat`, `DatabaseCheck`; with `graph`, Apache AGE's `Graph` |
-//! | `jenny::security` | driven adapter | JWT/API-key authentication, the key-algorithm policy, Cedar authorization |
+//! | `jenny::security` | driven adapter | JWT, hashed and signed API-key authentication, the key-algorithm policy, Cedar authorization (with a credential's scopes enforced) |
 //! | [`jenny::task`](task) | driving adapter | the clock: [`Task`](task::Task), [`ScheduledTask`](task::ScheduledTask) (`per_replica`), [`TaskScheduler`](task::TaskScheduler) (`with_lease`) |
 //! | [`jenny::memory`](memory) | driven adapter | [`Memory`](memory::Memory), an in-memory [`Store`]; [`MemoryBlobs`](memory::MemoryBlobs), in-memory [`Blobs`](port::Blobs); [`MemoryLease`](memory::MemoryLease), an in-memory [`Lease`]; and [`Queryable`](memory::Queryable), the criteria evaluator it shares with the NATS store |
 //! | [`jenny::metrics`](metrics) | everywhere | counters, histograms, up-down counters and gauges, and the [`MetricsRecorder`](metrics::MetricsRecorder) hook |
 //! | [`jenny::trace`](trace) | adapters, composition root | the W3C trace-context propagation hook: [`continue_from`](trace::continue_from), [`inject`](trace::inject), [`link`](trace::link), [`install_trace_propagation`](trace::install_trace_propagation) |
 //! | [`jenny::testing`](testing) | tests | [`RecordedEvents`](testing::RecordedEvents) |
-//! | `jenny::server` | composition root | the `JennyServer` runtime, and `jenny::server::telemetry` (logs, traces, metrics) |
+//! | `jenny::server` | composition root | the `JennyServer` runtime, and `jenny::server::telemetry` (logs, traces, metrics); with `security`, `jenny::server::keys` (`keys mint`, the JWKS and mint endpoints) |
 //!
 //! The most-used items are also re-exported flat, so ordinary application code reads
 //! `use jenny::{Context, DomainResult, Events, Store, StoreExt};`.
@@ -73,7 +73,7 @@
 //! | `persistence` | Postgres: document and table stores, the outbox, the lease, criteria to SQL; with `server`, a pool from `persistence.postgres` |
 //! | `graph` | Apache AGE graphs in that Postgres, queried in Cypher, created before serving (implies `persistence`) |
 //! | `objects` | blob storage — S3 and compatibles, local files, memory — behind [`Blobs`](port::Blobs); with `server`, a store from `objects` |
-//! | `security` | authentication and Cedar authorization |
+//! | `security` | authentication (JWT, hashed and signed API keys) and Cedar authorization; with `server`, signing keys from `security.signed_keys`, their JWKS, the mint endpoint and the `keys mint` subcommand |
 //! | `openapi` | OpenAPI schemas for the REST wire types |
 //! | `swagger-ui` | a browsable Swagger UI, assets compiled in (implies `openapi`); served once `server.endpoints.swagger.enabled` is set |
 //! | `telemetry-otlp` / `telemetry-prometheus` | telemetry backends (imply `server`); logs reach Loki over OTLP |
@@ -123,9 +123,9 @@ pub use jenny_core::trace;
 // The everyday vocabulary, flattened.
 #[doc(no_inline)]
 pub use jenny_core::domain::{
-    Aggregate, AuthenticationError, AuthorizationError, Changes, Credentials, Criteria,
-    DomainError, DomainEvent, DomainResult, Label, Principal, PrincipalBuilder, PrincipalKind, Urn,
-    Validate, ValidationErrors, ValidationIssue,
+    Aggregate, AuthenticationError, AuthorizationError, Changes, CredentialDescriptor,
+    CredentialKind, Credentials, Criteria, DomainError, DomainEvent, DomainResult, Label,
+    Principal, PrincipalBuilder, PrincipalKind, Urn, Validate, ValidationErrors, ValidationIssue,
 };
 #[doc(no_inline)]
 pub use jenny_core::port::{

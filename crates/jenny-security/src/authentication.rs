@@ -3,20 +3,32 @@ pub mod api_key;
 pub mod jwk;
 pub mod jwt;
 pub mod policy;
+pub mod signed_key;
 
 use async_trait::async_trait;
 use sha2::Digest;
 
-use jenny_core::domain::{AuthenticationError, Credentials, Principal};
+use std::sync::Arc;
+
+use jenny_core::domain::{
+    AuthenticationError, CredentialDescriptor, CredentialKind, Credentials, Principal,
+};
 use jenny_core::port::outbound::Authenticator;
 
 use crate::authentication::{
     api_key::{ApiKeyAuthContextConfig, ApiKeyClaims},
     jwt::{JwtAuthContextConfig, JwtClaims},
+    signed_key::SignedKeys,
 };
 
 impl From<JwtClaims> for Principal {
+    /// The token's subject with its claims, and a
+    /// [`JsonWebToken`](CredentialKind::JsonWebToken) credential named by its `jti`.
     fn from(value: JwtClaims) -> Self {
+        let mut credential = CredentialDescriptor::new(CredentialKind::JsonWebToken);
+        if !value.token_id.is_empty() {
+            credential = credential.with_id(value.token_id.clone());
+        }
         Principal::builder(value.user_id)
             .with_attribute("audience", value.audience)
             .with_attribute("issued_at", value.issued_at)
@@ -27,6 +39,7 @@ impl From<JwtClaims> for Principal {
             .with_attribute("expiration", value.expiration)
             .with_attributes(value.additional_claims)
             .build()
+            .with_credential(credential)
     }
 }
 
@@ -35,10 +48,16 @@ impl From<JwtClaims> for Principal {
 /// Each mechanism is opt-in: a credential whose scheme has not been enabled is
 /// rejected rather than silently ignored, so turning off JWT support cannot
 /// accidentally leave a door open.
+///
+/// Both kinds of API key travel as `Authorization: ApiKey …`. With
+/// [signed keys](Self::with_signed_keys_enabled) on, one whose JWS header has the type
+/// `jenny-key+jwt` is verified against the signing keys in memory, and refused if it
+/// does not verify; any other goes to the [hashed-key store](Self::with_api_key_enabled).
 #[derive(Clone, Debug, Default)]
 pub struct AuthenticationConfig {
     api_key: Option<ApiKeyAuthContextConfig>,
     jwt: Option<JwtAuthContextConfig>,
+    signed_keys: Option<Arc<SignedKeys>>,
 }
 
 impl AuthenticationConfig {
@@ -50,6 +69,17 @@ impl AuthenticationConfig {
     pub fn with_jwt_enabled(mut self, config: JwtAuthContextConfig) -> Self {
         self.jwt = Some(config);
         self
+    }
+
+    /// Accept signed API keys verified by `keys` (ADR-023), beside hashed ones if those
+    /// are enabled too. See [`signed_key`].
+    pub fn with_signed_keys_enabled(mut self, keys: impl Into<Arc<SignedKeys>>) -> Self {
+        self.signed_keys = Some(keys.into());
+        self
+    }
+
+    pub fn signed_keys(&self) -> Option<&Arc<SignedKeys>> {
+        self.signed_keys.as_ref()
     }
 
     pub fn api_key(&self) -> Option<&ApiKeyAuthContextConfig> {
@@ -160,6 +190,15 @@ impl AuthenticationConfig {
         };
         match credentials {
             Credentials::ApiKey(secret) => {
+                if let Some(keys) = &self.signed_keys
+                    && signed_key::is_signed_key(secret)
+                {
+                    // Never retried as a hashed key: it is one of ours or nothing.
+                    return match keys.verify(secret) {
+                        Ok(claims) => (Ok(claims.into_principal()), None),
+                        Err(e) => refuse(e.reason(), e.to_string()),
+                    };
+                }
                 let Some(config) = self.api_key() else {
                     return refuse(
                         FailureReason::Other,
@@ -181,7 +220,14 @@ impl AuthenticationConfig {
                 if claims.is_expired_at(std::time::SystemTime::now()) {
                     return refuse(FailureReason::Expired, "expired api key".to_string());
                 }
-                (Ok(Principal::from(claims)), None)
+                let mut credential = CredentialDescriptor::new(CredentialKind::ApiKey);
+                if let Some(id) = claims.attributes.get("jti").and_then(|v| v.as_str()) {
+                    credential = credential.with_id(id);
+                }
+                (
+                    Ok(Principal::from(claims).with_credential(credential)),
+                    None,
+                )
             }
             Credentials::JsonWebToken(token) => {
                 let Some(config) = self.jwt() else {
@@ -256,6 +302,150 @@ mod tests {
         assert_eq!(principal.id(), "svc-1");
         assert_eq!(principal.to_string(), "Principal(Batch Job)");
         assert!(principal.has_role("Dispatch"));
+        let credential = principal.credential().unwrap();
+        assert_eq!(credential.kind(), CredentialKind::ApiKey);
+        assert!(!credential.is_restricted());
+    }
+
+    fn signed_keys() -> SignedKeys {
+        SignedKeys::builder("svc")
+            .signing_key(
+                "k1",
+                include_bytes!("../../../docs/data/test-keys/ed25519.pem"),
+            )
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    fn hashed(secret: &str) -> String {
+        sha2::Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn signed_and_hashed_keys_work_side_by_side() {
+        let keys = Arc::new(signed_keys());
+        let store = std::collections::HashMap::from([(
+            hashed("plain-secret"),
+            r#"{"id":"svc-1"}"#.to_string().into_boxed_str(),
+        )]);
+        let config = AuthenticationConfig::default()
+            .with_api_key_enabled(ApiKeyAuthContextConfig::new_static(store))
+            .with_signed_keys_enabled(keys.clone());
+
+        let minted = keys
+            .mint(
+                &signed_key::MintRequest::new("u-1", std::time::Duration::from_secs(60))
+                    .with_scopes(["p-1"]),
+            )
+            .unwrap();
+        let principal = config
+            .authenticate(&Credentials::ApiKey(minted.key().into()))
+            .await
+            .unwrap();
+        assert_eq!(principal.id(), "u-1");
+        let credential = principal.credential().unwrap();
+        assert_eq!(credential.kind(), CredentialKind::SignedKey);
+        assert_eq!(credential.id(), Some(minted.id()));
+
+        let hashed = config
+            .authenticate(&Credentials::ApiKey("plain-secret".into()))
+            .await
+            .unwrap();
+        assert_eq!(hashed.id(), "svc-1");
+        assert_eq!(hashed.credential().unwrap().kind(), CredentialKind::ApiKey);
+    }
+
+    #[tokio::test]
+    async fn a_signed_key_that_fails_is_never_tried_as_a_hashed_key() {
+        let keys = signed_keys();
+        let minted = keys
+            .mint(&signed_key::MintRequest::new(
+                "u-1",
+                std::time::Duration::from_secs(60),
+            ))
+            .unwrap();
+        // The same string, as a hashed key that would be accepted.
+        let store = std::collections::HashMap::from([(
+            hashed(minted.key()),
+            r#"{"id":"impostor"}"#.to_string().into_boxed_str(),
+        )]);
+        let other = SignedKeys::builder("svc")
+            .signing_key(
+                "other",
+                include_bytes!("../../../docs/data/test-keys/p256.pem"),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let config = AuthenticationConfig::default()
+            .with_api_key_enabled(ApiKeyAuthContextConfig::new_static(store))
+            .with_signed_keys_enabled(other);
+        let err = config
+            .authenticate(&Credentials::ApiKey(minted.key().into()))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown signing key"), "{err}");
+
+        // Without signed keys enabled, it is just a string to look up.
+        let config = AuthenticationConfig::default().with_api_key_enabled(
+            ApiKeyAuthContextConfig::new_static(std::collections::HashMap::from([(
+                hashed(minted.key()),
+                r#"{"id":"looked-up"}"#.to_string().into_boxed_str(),
+            )])),
+        );
+        assert_eq!(
+            config
+                .authenticate(&Credentials::ApiKey(minted.key().into()))
+                .await
+                .unwrap()
+                .id(),
+            "looked-up"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_signed_key_presented_as_a_jwt_is_refused_before_any_key_is_fetched() {
+        // Even a JWT verifier that would trust the service's own JWKS: as a JWT the key
+        // would lose its scopes.
+        let keys = signed_keys();
+        let minted = keys
+            .mint(
+                &signed_key::MintRequest::new("u-1", std::time::Duration::from_secs(60))
+                    .with_scopes(["p-1"]),
+            )
+            .unwrap();
+        let jwt = JwtAuthContextConfig::new(
+            jwk::JwksCache::new("http://127.0.0.1:1/jwks.json", 60),
+            vec![],
+            vec![],
+            vec![],
+        );
+        let config = AuthenticationConfig::default()
+            .with_jwt_enabled(jwt)
+            .with_signed_keys_enabled(keys);
+        let err = config
+            .authenticate(&Credentials::JsonWebToken(minted.key().into()))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("signed API key"), "{err}");
+    }
+
+    #[test]
+    fn a_jwt_principal_names_its_token() {
+        let principal = Principal::from(JwtClaims {
+            user_id: "u".into(),
+            token_id: "t-1".into(),
+            ..Default::default()
+        });
+        let credential = principal.credential().unwrap();
+        assert_eq!(credential.kind(), CredentialKind::JsonWebToken);
+        assert_eq!(credential.id(), Some("t-1"));
+        let anonymous = Principal::from(JwtClaims::default());
+        assert_eq!(anonymous.credential().unwrap().id(), None);
     }
 
     #[tokio::test]

@@ -25,7 +25,8 @@ features:
   #!/usr/bin/env bash
   set -euo pipefail
   for f in "" telemetry-otlp telemetry-prometheus telemetry-otlp,telemetry-prometheus \
-           persistence persistence,messaging objects objects,persistence; do
+           persistence persistence,messaging objects objects,persistence security \
+           security,openapi; do
     echo "==> jenny-server [${f:-none}]"
     cargo check -p jenny-server --no-default-features ${f:+--features "$f"}
   done
@@ -36,7 +37,7 @@ features:
   for f in "" rest server messaging persistence graph objects security openapi \
            server,openapi server,swagger-ui server,messaging server,messaging,openapi \
            server,persistence server,graph server,objects server,telemetry-otlp \
-           server,telemetry-prometheus full; do
+           server,telemetry-prometheus server,security full; do
     echo "==> jenny [${f:-none}]"
     cargo check -p jenny --no-default-features ${f:+--features "$f"}
   done

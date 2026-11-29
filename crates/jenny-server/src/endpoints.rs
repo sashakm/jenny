@@ -16,17 +16,35 @@ pub(crate) enum Group {
     Openapi,
     Swagger,
     PublicStatus,
+    #[cfg(feature = "security")]
+    Jwks,
+    #[cfg(feature = "security")]
+    Keys,
 }
 
 impl Group {
-    const ALL: [Group; 6] = [
+    const ALL: &[Group] = &[
         Group::Probes,
         Group::Status,
         Group::Metrics,
         Group::Openapi,
         Group::Swagger,
         Group::PublicStatus,
+        #[cfg(feature = "security")]
+        Group::Jwks,
+        #[cfg(feature = "security")]
+        Group::Keys,
     ];
+
+    /// Served on the API listener unless told otherwise, even with a management
+    /// listener: other services and callers need it, operators do not.
+    fn is_public(self) -> bool {
+        match self {
+            #[cfg(feature = "security")]
+            Group::Jwks | Group::Keys => true,
+            _ => false,
+        }
+    }
 
     fn key(self) -> &'static str {
         match self {
@@ -36,6 +54,10 @@ impl Group {
             Group::Openapi => "openapi",
             Group::Swagger => "swagger",
             Group::PublicStatus => "public_status",
+            #[cfg(feature = "security")]
+            Group::Jwks => "jwks",
+            #[cfg(feature = "security")]
+            Group::Keys => "keys",
         }
     }
 
@@ -48,6 +70,10 @@ impl Group {
             Group::Openapi => "/openapi.json",
             Group::Swagger => "/swagger",
             Group::PublicStatus => "/health/public",
+            #[cfg(feature = "security")]
+            Group::Jwks => "/jwks.json",
+            #[cfg(feature = "security")]
+            Group::Keys => "/keys",
         }
     }
 
@@ -65,6 +91,10 @@ impl Group {
             Group::Openapi => &endpoints.openapi,
             Group::Swagger => &endpoints.swagger,
             Group::PublicStatus => &endpoints.public_status,
+            #[cfg(feature = "security")]
+            Group::Jwks => &endpoints.jwks,
+            #[cfg(feature = "security")]
+            Group::Keys => &endpoints.keys,
         }
     }
 }
@@ -88,6 +118,13 @@ pub(crate) struct Available {
     pub openapi: bool,
     /// `swagger-ui` compiled in.
     pub swagger: bool,
+    /// `security`, with signing keys configured. Read only with that feature, which
+    /// has the groups.
+    #[cfg_attr(not(feature = "security"), allow(dead_code))]
+    pub jwks: bool,
+    /// The same, with an authenticator and an authorizer to gate minting.
+    #[cfg_attr(not(feature = "security"), allow(dead_code))]
+    pub keys: bool,
 }
 
 /// A REST adapter's claim on the API listener's paths.
@@ -160,11 +197,11 @@ pub(crate) fn resolve(
                 group.key()
             ),
             (Some(listener), _) => listener,
-            (None, true) => Listener::Management,
-            (None, false) => Listener::Api,
+            (None, true) if !group.is_public() => Listener::Management,
+            (None, _) => Listener::Api,
         })
     };
-    for group in Group::ALL {
+    for &group in Group::ALL {
         let config = group.config(server);
         if !config.enabled {
             continue;
@@ -242,6 +279,10 @@ pub(crate) fn resolve(
         Group::Openapi => available.openapi,
         // Nothing to show without a document.
         Group::Swagger => available.swagger && available.openapi,
+        #[cfg(feature = "security")]
+        Group::Jwks => available.jwks,
+        #[cfg(feature = "security")]
+        Group::Keys => available.keys,
         _ => true,
     });
 
@@ -360,6 +401,8 @@ mod tests {
         metrics: true,
         openapi: true,
         swagger: true,
+        jwks: true,
+        keys: true,
     };
 
     fn managed() -> HttpConfig {
@@ -456,6 +499,8 @@ mod tests {
                 metrics: false,
                 openapi: false,
                 swagger: true,
+                jwks: false,
+                keys: false,
             },
             &[],
         )
@@ -640,5 +685,46 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("`server.framework_path`"), "{err}");
+    }
+
+    #[cfg(feature = "security")]
+    #[test]
+    fn the_signed_key_endpoints_stay_on_the_api_listener() {
+        use Listener::Api;
+        let layout = resolve(&managed(), EVERYTHING, &[notes_at("/api")]).unwrap();
+        assert_eq!(
+            layout.get(Group::Jwks),
+            Some(&placed(Api, "/j/jwks.json", false))
+        );
+        assert_eq!(layout.get(Group::Keys), Some(&placed(Api, "/j/keys", true)));
+        assert_eq!(
+            layout.get(Group::Probes).unwrap().listener,
+            Listener::Management
+        );
+
+        // Unless told otherwise.
+        let mut moved = managed();
+        moved.endpoints.jwks.listener = Some(Listener::Management);
+        let layout = resolve(&moved, EVERYTHING, &[]).unwrap();
+        assert_eq!(
+            layout.get(Group::Jwks).unwrap().listener,
+            Listener::Management
+        );
+
+        // Without signing keys, or without what gates minting, they are not served.
+        let without = Available {
+            jwks: true,
+            keys: false,
+            ..EVERYTHING
+        };
+        let layout = resolve(&HttpConfig::default(), without, &[]).unwrap();
+        assert!(layout.get(Group::Jwks).is_some());
+        assert!(layout.get(Group::Keys).is_none());
+
+        // And they clash like any other group.
+        let err = resolve(&HttpConfig::default(), EVERYTHING, &[notes_at("/j")])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("clashes"), "{err}");
     }
 }

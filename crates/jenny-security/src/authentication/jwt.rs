@@ -167,7 +167,17 @@ impl JwtAuthContextConfig {
     /// [`KeyPolicy`] accepts for its key: of the key's own family and curve, and the
     /// one the key declares if it declares one. `HS256` and its kin never verify, and
     /// `none` does not even parse. The error says which rule a token broke.
+    ///
+    /// A [signed API key](super::signed_key) is never a token here, whatever key set
+    /// would verify it: as a JWT it would lose its scopes and actions. It is refused by
+    /// its `typ`, before any key is looked up.
     pub async fn verify_token(&self, jwt: &str) -> anyhow::Result<TokenData<JwtClaims>> {
+        if super::signed_key::is_signed_key(jwt) {
+            anyhow::bail!(
+                "token refused: a signed API key (`typ: jenny-key+jwt`) is presented as \
+                 `ApiKey`, and is not a token"
+            );
+        }
         let header = jsonwebtoken::decode_header(jwt)?;
         self.lookup_jwk(&header.kid.unwrap_or_default())
             .await

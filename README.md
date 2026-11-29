@@ -409,12 +409,15 @@ They come in groups, each configured under `server.endpoints.<group>`:
 | `openapi` | `GET /j/openapi.json` | the API description (`openapi`) |
 | `swagger` | `GET /j/swagger` | a browsable UI over that document, assets compiled in (`swagger-ui`); off by default, follows `openapi` |
 | `public_status` | `GET /j/health/public` | `up`, `degraded` or `down` and nothing else; off by default |
+| `jwks` | `GET /j/jwks.json` | the public signing keys of signed API keys (`security`, with `security.signed_keys`) |
+| `keys` | `POST /j/keys` | mint a signed API key (the same, with an authenticator and an authorizer) |
 
 Every group has `enabled`, `listener` (`api` or `management`), `path` (replacing the
-default) and `log_requests`; probes, status, public status and metrics are not
+default) and `log_requests`; probes, status, public status, metrics and jwks are not
 access-logged unless that is turned on. With `server.management.address` set (`[::]:8081`,
 say), the groups move to a listener of their own at the same paths, and the API's port
-answers `/j/…` with 404 whatever sits in front of it. It stops last on shutdown, so
+answers `/j/…` with 404 whatever sits in front of it, except `jwks` and `keys`, which
+other services and callers need and so stay on the API's port unless given a `listener`. It stops last on shutdown, so
 `/j/health/ready` reports `stopping` for the whole drain rather than refusing the
 connection (ADR-020):
 
@@ -595,13 +598,13 @@ reads every key to list; see above.)
 | Crate | Ring | Role |
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind`, `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
+| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT/API-key authentication, the key-algorithm policy (`KeyPolicy`, ADR-023), Cedar authorization |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds |
+| `jenny-security` | driven adapter | JWT, hashed and signed API-key authentication (`SignedKeys`, ADR-023), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced |
+| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint endpoint and `keys mint` |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding |
 
@@ -681,6 +684,54 @@ its key's family and curve whether or not the key declares one. A key published 
 encryption (`use: enc`, as Keycloak publishes one) is skipped without a warning. `min_rsa_bits` can be
 raised, never below 2048, which NIST SP 800-57 accepts through 2030.
 
+### Signed API keys
+
+A hashed key needs its store on every request. A signed key is a JWS the service minted
+itself (`typ: jenny-key+jwt`), so it verifies against a public key in memory with no
+lookup at all, and it can be restricted to scopes and actions. With the `security`
+feature, the runtime reads the signing keys from PEMs (Ed25519 by default; the same
+policy as above), never generating one:
+
+```yaml
+security:
+  signed_keys:
+    max_ttl: 30d
+    keys:
+      - kid: "2026-11"
+        path: /etc/my-notes/keys/2026-11.pem
+      - kid: "2026-08"                  # rotating out: still verifies, no longer signs
+        path: /etc/my-notes/keys/2026-08.pem
+        verify_only: true
+```
+
+```rust,ignore
+let mut auth = AuthenticationConfig::default();
+if let Some(keys) = server.signed_keys() {
+    auth = auth.with_signed_keys_enabled(keys);       // `Authorization: ApiKey <jws>`
+}
+let auth: Arc<dyn Authenticator> = Arc::new(auth);
+server.with_authenticator(auth.clone());              // for `POST /j/keys`
+server.with_authorizer(Arc::new(cedar))?;
+```
+
+Keys are minted offline by the service's own binary, with nothing but those keys, or
+over `POST /j/keys` by a caller who authenticated otherwise than with a signed key (and
+is not the service itself), when Cedar permits `Action::"mint-key"` on
+`Service::"<service_name>"`. The public keys are at `/j/jwks.json`:
+
+```sh
+my-notes keys mint --owner ci-bot --scope project-1 --action GET --expires 7d
+```
+
+A key with scopes reaches only resources inside `Scope::"<id>"` for one of them, and a
+key with actions only those actions: `CedarAuthorizer` forbids anything else whatever
+the service's policies permit. A resource is in a scope through its parents, from the
+request (`Resource::new("Note", id).within(Resource::new("Scope", "project-1"))`) or
+from a static entity, which then repeats the parents the request would give it;
+`examples/basic` puts its notes resource in `Scope::"notes"` that way. A Cedar schema
+declares `Scope`, `Service` and `action "mint-key"` if the service uses them. Without a store, a key is revoked by expiring, or by
+removing the `kid` that signed it.
+
 ## Authorization
 
 The `Authorizer` port asks one question, *may this principal do this action on this
@@ -713,7 +764,8 @@ policy set; ADR-011 has the reasoning.
 
 What comes next is written up as ADRs with the status *Proposed*: the need is agreed, the
 design is open for discussion, and each one lists its open questions. ADR-023 is
-accepted and partly built; its *Not built yet* lists the rest.
+accepted and partly built (the key-algorithm policy and signed API keys); its *Not
+built yet* lists the rest.
 
 | ADR | What | Builds on |
 |---|---|---|
@@ -733,8 +785,8 @@ accepted and partly built; its *Not built yet* lists the rest.
 The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enriched
 event headers, ADR-020, the management listener, ADR-026, observability for day 2, and
 ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
-replica, are built): ADR-023 (accepted; its key-algorithm policy is built, signed keys,
-revocation and mTLS next), then ADR-027, ADR-024 and ADR-025, and finally
+replica, are built): ADR-023 (accepted; its key-algorithm policy and signed API keys
+are built, their revocation list and mTLS next), then ADR-027, ADR-024 and ADR-025, and finally
 ADR-021 and ADR-022.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under

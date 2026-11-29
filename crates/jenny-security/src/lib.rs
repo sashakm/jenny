@@ -6,13 +6,16 @@
 //!
 //! | Port | Implementation here |
 //! |---|---|
-//! | [`Authenticator`] | [`AuthenticationConfig`] — OIDC/JWT verification against a JWKS, and hashed API-key lookup |
+//! | [`Authenticator`] | [`AuthenticationConfig`] — OIDC/JWT verification against a JWKS, hashed API-key lookup, and [signed API keys](authentication::signed_key) verified in memory |
 //! | [`Authorizer`] | [`CedarAuthorizer`] — [Cedar](https://www.cedarpolicy.com) policies, optionally validated against a schema |
 //!
 //! Tokens verify only with the keys and algorithms of one [`KeyPolicy`](authentication::policy::KeyPolicy) (ADR-023):
 //! Ed25519, P-256 and P-384, and RSA with a modulus of at least 2048 bits. Symmetric
 //! `oct` keys, other curves, DSA and `none` are refused; a refused key is dropped from
-//! the fetched key set with a warning, and a token's `alg` must fit its key.
+//! the fetched key set with a warning, and a token's `alg` must fit its key. The same
+//! policy checks the service's own signing keys, which mint
+//! [signed API keys](authentication::signed_key): keys that verify with no lookup and
+//! can be restricted to scopes and actions.
 //!
 //! Nothing in here knows about HTTP. Lifting credentials off a request is the inbound
 //! adapter's job — `jenny-rest` does it for HTTP — and this crate takes the
@@ -32,7 +35,8 @@ pub use authorization::*;
 
 // Re-exported so that wiring code needs one `use jenny_security::…` rather than two.
 pub use jenny_core::domain::{
-    AuthenticationError, AuthorizationError, Credentials, Principal, PrincipalBuilder,
+    AuthenticationError, AuthorizationError, CredentialDescriptor, CredentialKind, Credentials,
+    Principal, PrincipalBuilder,
 };
 pub use jenny_core::port::outbound::{AccessRequest, Authenticator, Authorizer, Resource};
 
