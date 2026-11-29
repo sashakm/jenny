@@ -528,7 +528,9 @@ trace 0af7651916cd43dd8448eb211c80319c
 
 A malformed `traceparent` is ignored and the request starts a new trace; each scheduled
 run starts one of its own. The request, relay and delivery spans are at `debug` level,
-so a trace shows them only where that level is exported. Log modes per sink come next.
+and the context hangs on them: until log modes per sink come, the trace links across
+hops only with `telemetry.debug: true` or a `RUST_LOG` such as
+`info,jenny_server=debug,jenny_persistence=debug,jenny_messaging=debug`.
 
 ## Listings
 

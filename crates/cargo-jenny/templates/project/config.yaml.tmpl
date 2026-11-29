@@ -68,6 +68,7 @@ messaging:
   #     caller: true                  # caller-subject, and caller-actor when delegated
   #     source: true                  # source-service, source-version
   #     trace: true                   # traceparent, tracestate: the trace goes on to consumers
+  #                                   # (its spans are debug: see telemetry.debug / RUST_LOG)
   # How event handlers (`server.handle(…)`, `MessagingAdapter::on(…)`) run, and what
   # becomes of a JetStream message whose handler fails.
   # inbound:

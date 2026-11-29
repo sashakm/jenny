@@ -179,8 +179,14 @@ jenny:
 Restoring a parent works on a span only before it is first entered, which is why every
 adapter does it right after creating the span. The spans the context hangs on (request,
 `publish`, `process`) are at `debug`, as above: under an `info` filter they do not
-exist, the use case becomes a root, and the trace does not link across hops. Per-sink
-levels, below, give OTLP `debug` while stdout stays at `info`.
+exist, the use case becomes a root, and the trace does not link across hops. Until
+per-sink levels (below) give OTLP `debug` while stdout stays at `info`, the end-to-end
+trace needs `telemetry.debug: true` or a `RUST_LOG` that enables `debug` for
+`jenny_server`, `jenny_persistence` and `jenny_messaging`.
+
+On NATS, header names are matched exactly, so a publisher that is not jenny must send
+`traceparent` and `tracestate` in lower case, as W3C Trace Context recommends; HTTP
+headers are case-insensitive as always.
 
 gRPC and stream extraction come with those adapters (ADR-021, ADR-022), and outbound
 HTTP clients are left to the service.
