@@ -8,6 +8,7 @@ use url::Url;
 use std::{collections::HashMap, sync::Arc};
 
 use super::jwk::JwksCache;
+use super::policy::{KeyPolicy, MIN_RSA_BITS};
 
 /// A JWT representation with common oauth2 auth flow claims used by oidc.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -79,6 +80,15 @@ pub struct OidcConfig {
     /// here, so this has to be asked for explicitly.
     #[serde(default)]
     pub skip_audience_validation: bool,
+    /// the shortest RSA modulus a signing key may have, in bits. Default: 2048
+    /// ([`MIN_RSA_BITS`])
+    ///
+    /// NIST SP 800-57 Part 1 accepts 2048-bit RSA through 2030, and the big identity
+    /// providers sign with keys of that size, so a higher default would refuse their
+    /// tokens. It can be raised; a value below 2048 is a configuration error. Keys
+    /// under it are dropped from the key set with a warning (see [`KeyPolicy`]).
+    #[serde(default)]
+    pub min_rsa_bits: Option<u32>,
 }
 
 impl OidcConfig {
@@ -86,7 +96,8 @@ impl OidcConfig {
     ///
     /// Fails when neither [`valid_audience`](Self::valid_audience) nor
     /// [`valid_authorizing_parties`](Self::valid_authorizing_parties) is set, unless
-    /// [`skip_audience_validation`](Self::skip_audience_validation) says so.
+    /// [`skip_audience_validation`](Self::skip_audience_validation) says so, and when
+    /// [`min_rsa_bits`](Self::min_rsa_bits) is below 2048.
     pub fn auth_context_config(&self) -> anyhow::Result<JwtAuthContextConfig> {
         let unchecked = self.valid_audience.as_ref().is_none_or(Vec::is_empty)
             && self
@@ -103,8 +114,12 @@ impl OidcConfig {
             }
             warn!("Audience and authorizing party validation are disabled. This is insecure.");
         }
+        let policy = KeyPolicy::default()
+            .with_min_rsa_bits(self.min_rsa_bits.unwrap_or(MIN_RSA_BITS))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(JwtAuthContextConfig::new(
-            JwksCache::new(self.jwks_url.as_str(), self.jwks_cache_ttl.unwrap_or(1800)),
+            JwksCache::new(self.jwks_url.as_str(), self.jwks_cache_ttl.unwrap_or(1800))
+                .with_policy(policy),
             if self.skip_issuer_validation {
                 warn!("Issuer validation disabled. This is insecure.");
                 Default::default()
@@ -147,21 +162,23 @@ impl JwtAuthContextConfig {
     }
 
     /// Validate JWT signature, expiration and issuer and decode token into [TokenData]<[JwtClaims]>
+    ///
+    /// Before the signature is checked, the token's `alg` must be one the cache's
+    /// [`KeyPolicy`] accepts for its key: of the key's own family and curve, and the
+    /// one the key declares if it declares one. `HS256` and its kin never verify, and
+    /// `none` does not even parse. The error says which rule a token broke.
     pub async fn verify_token(&self, jwt: &str) -> anyhow::Result<TokenData<JwtClaims>> {
         let header = jsonwebtoken::decode_header(jwt)?;
         self.lookup_jwk(&header.kid.unwrap_or_default())
             .await
             .and_then(|jwk| {
-                // The header is the token's own claim about how it was signed. A key that
-                // declares its algorithm is held to that one instead.
-                if let Some(declared) = jwk.common.key_algorithm
-                    && jsonwebtoken::Algorithm::try_from(declared)? != header.alg
-                {
-                    anyhow::bail!(
-                        "token algorithm {:?} does not match the signing key's {declared:?}",
-                        header.alg
-                    );
-                }
+                // The header is the token's own claim about how it was signed: it must
+                // fit the key (family, curve, a declared `alg`), whatever the key set
+                // that served it was filtered by.
+                self.jwks_cache
+                    .policy()
+                    .check_algorithm(&jwk, header.alg)
+                    .map_err(|refusal| anyhow::anyhow!("token refused: {refusal}"))?;
                 self.create_token_decoder(&jwk).map(|decoder| {
                     let mut validation = jsonwebtoken::Validation::new(header.alg);
                     validation.validate_aud = false;

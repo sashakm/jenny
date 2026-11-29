@@ -662,6 +662,24 @@ Scheduled tasks run as `System[my-notes/tasks]` the same way (ADR-033). On JetSt
 failure is retried with backoff, then dead-lettered, as `messaging.inbound` says
 (ADR-006).
 
+## Authentication
+
+`jenny-security` verifies JWTs against the identity provider's JWKS (`OidcConfig`), and
+API keys by their hash. Only the keys and algorithms of one policy (ADR-023) ever verify
+a token:
+
+| Family | Accepted | Refused |
+|---|---|---|
+| EdDSA | Ed25519 | — |
+| ECDSA | P-256 (ES256), P-384 (ES384) | other curves |
+| RSA | PS256/384/512, RS256/384/512, modulus ≥ `min_rsa_bits` (2048) | shorter moduli |
+| HMAC, DSA, `none` | — | always: an `oct` key in a published JWKS is a shared secret |
+
+A key outside the policy is dropped from the fetched set with a warning naming its
+`kid`, so one bad key does not take authentication down, and a token's `alg` must fit
+its key's family and curve whether or not the key declares one. `min_rsa_bits` can be
+raised, never below 2048, which NIST SP 800-57 accepts through 2030.
+
 ## Authorization
 
 The `Authorizer` port asks one question, *may this principal do this action on this
@@ -713,7 +731,8 @@ design is open for discussion, and each one lists its open questions.
 The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enriched
 event headers, ADR-020, the management listener, ADR-026, observability for day 2, and
 ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
-replica, are built): ADR-023 (its key-algorithm policy first), then ADR-027, ADR-024 and ADR-025, and finally
+replica, are built): ADR-023 (accepted; its key-algorithm policy is built, signed keys,
+revocation and mTLS next), then ADR-027, ADR-024 and ADR-025, and finally
 ADR-021 and ADR-022.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under

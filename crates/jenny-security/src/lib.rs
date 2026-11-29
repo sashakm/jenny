@@ -9,6 +9,11 @@
 //! | [`Authenticator`] | [`AuthenticationConfig`] — OIDC/JWT verification against a JWKS, and hashed API-key lookup |
 //! | [`Authorizer`] | [`CedarAuthorizer`] — [Cedar](https://www.cedarpolicy.com) policies, optionally validated against a schema |
 //!
+//! Tokens verify only with the keys and algorithms of one [`KeyPolicy`](authentication::policy::KeyPolicy) (ADR-023):
+//! Ed25519, P-256 and P-384, and RSA with a modulus of at least 2048 bits. Symmetric
+//! `oct` keys, other curves, DSA and `none` are refused; a refused key is dropped from
+//! the fetched key set with a warning, and a token's `alg` must fit its key.
+//!
 //! Nothing in here knows about HTTP. Lifting credentials off a request is the inbound
 //! adapter's job — `jenny-rest` does it for HTTP — and this crate takes the
 //! [`Credentials`] that produced and decides whether they are real.

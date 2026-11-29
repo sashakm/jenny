@@ -2,6 +2,7 @@
 pub mod api_key;
 pub mod jwk;
 pub mod jwt;
+pub mod policy;
 
 use async_trait::async_trait;
 use sha2::Digest;

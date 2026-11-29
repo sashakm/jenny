@@ -10,6 +10,8 @@ use jenny_core::port::outbound::Authenticator;
 use jenny_security::AuthenticationConfig;
 use jenny_security::authentication::jwk::{JwkError, JwksCache};
 use jenny_security::authentication::jwt::{JwtAuthContextConfig, OidcConfig};
+use jsonwebtoken::jwk::Jwk;
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -81,12 +83,17 @@ impl Provider {
     }
 }
 
-fn oct(kid: &str) -> Value {
-    json!({ "kty": "oct", "kid": kid, "k": "c2VjcmV0" })
+/// An Ed25519 public key under `kid` (RFC 8037's example key), which the key policy
+/// accepts.
+fn ed25519(kid: &str) -> Value {
+    json!({
+        "kty": "OKP", "crv": "Ed25519", "kid": kid,
+        "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+    })
 }
 
 fn key_set(kids: &[&str]) -> Value {
-    json!({ "keys": kids.iter().map(|kid| oct(kid)).collect::<Vec<_>>() })
+    json!({ "keys": kids.iter().map(|kid| ed25519(kid)).collect::<Vec<_>>() })
 }
 
 #[tokio::test]
@@ -285,7 +292,22 @@ async fn a_token_signed_with_another_algorithm_than_its_key_declares_is_rejected
     .unwrap();
 
     let err = verifier(&provider).verify_token(&forged).await.unwrap_err();
-    assert!(err.to_string().contains("does not match"), "{err}");
+    assert!(
+        err.to_string().contains("`HS256` is not in the key policy"),
+        "{err}"
+    );
+
+    // An algorithm of the key's own family, but not the one it declares (RS256).
+    let rsa = EncodingKey::from_rsa_pem(RSA_2048).unwrap();
+    let err = verifier(&provider)
+        .verify_token(&signed(&rsa, Algorithm::PS256, "rsa01"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("does not match the signing key's declared `RS256`"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -308,4 +330,205 @@ fn an_oidc_config_must_check_the_audience_unless_told_not_to() {
             .is_ok()
     );
     assert!(config(true, None).auth_context_config().is_ok());
+}
+
+/// A signing key from `docs/data/test-keys`, and its public half as a JWK under `kid`.
+fn signer(pem: &[u8], alg: Algorithm, kid: &str) -> (EncodingKey, Value) {
+    let key = match alg {
+        Algorithm::EdDSA => EncodingKey::from_ed_pem(pem),
+        Algorithm::ES256 | Algorithm::ES384 => EncodingKey::from_ec_pem(pem),
+        _ => EncodingKey::from_rsa_pem(pem),
+    }
+    .unwrap();
+    let mut jwk = serde_json::to_value(Jwk::from_encoding_key(&key, alg).unwrap()).unwrap();
+    jwk["kid"] = json!(kid);
+    // Most providers do not declare `alg`; the policy must hold without it.
+    jwk.as_object_mut().unwrap().remove("alg");
+    (key, jwk)
+}
+
+fn signed(key: &EncodingKey, alg: Algorithm, kid: &str) -> String {
+    let mut header = Header::new(alg);
+    header.kid = Some(kid.to_string());
+    jsonwebtoken::encode(&header, &claims(), key).unwrap()
+}
+
+const ED25519: &[u8] = include_bytes!("../../../docs/data/test-keys/ed25519.pem");
+const P256: &[u8] = include_bytes!("../../../docs/data/test-keys/p256.pem");
+const P384: &[u8] = include_bytes!("../../../docs/data/test-keys/p384.pem");
+const RSA_2048: &[u8] = include_bytes!("../../../docs/data/private_rsa_key.pem");
+const RSA_1024: &[u8] = include_bytes!("../../../docs/data/test-keys/rsa1024.pem");
+
+#[tokio::test]
+async fn every_accepted_family_verifies_a_token() {
+    let mut cases = vec![
+        (ED25519, Algorithm::EdDSA),
+        (P256, Algorithm::ES256),
+        (P384, Algorithm::ES384),
+    ];
+    for alg in [
+        Algorithm::RS256,
+        Algorithm::RS384,
+        Algorithm::RS512,
+        Algorithm::PS256,
+        Algorithm::PS384,
+        Algorithm::PS512,
+    ] {
+        cases.push((RSA_2048, alg));
+    }
+    for (pem, alg) in cases {
+        let (key, jwk) = signer(pem, alg, "k");
+        let provider = Provider::start(json!({ "keys": [jwk] })).await;
+        let verified = verifier(&provider)
+            .verify_token(&signed(&key, alg, "k"))
+            .await;
+        assert!(verified.is_ok(), "{alg:?}: {verified:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_oct_key_in_the_set_is_dropped_and_the_good_one_still_verifies() {
+    let (key, good) = signer(RSA_2048, Algorithm::RS256, "good");
+    let provider = Provider::start(json!({ "keys": [
+        { "kty": "oct", "kid": "shared", "k": "c2VjcmV0" },
+        good,
+    ]}))
+    .await;
+    let verifier = verifier(&provider);
+
+    verifier
+        .verify_token(&signed(&key, Algorithm::RS256, "good"))
+        .await
+        .expect("the good key stays usable");
+
+    let forged = signed(
+        &EncodingKey::from_secret(b"secret").unwrap(),
+        Algorithm::HS256,
+        "shared",
+    );
+    assert!(verifier.verify_token(&forged).await.is_err());
+    assert!(matches!(
+        verifier
+            .lookup_jwk("shared")
+            .await
+            .unwrap_err()
+            .downcast_ref::<JwkError>(),
+        Some(JwkError::JwksLookupError())
+    ));
+}
+
+#[tokio::test]
+async fn a_1024_bit_rsa_key_is_dropped() {
+    let (key, jwk) = signer(RSA_1024, Algorithm::RS256, "weak");
+    let provider = Provider::start(json!({ "keys": [jwk] })).await;
+    let err = verifier(&provider)
+        .verify_token(&signed(&key, Algorithm::RS256, "weak"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err.downcast_ref::<JwkError>(),
+            Some(JwkError::JwksLookupError())
+        ),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn an_algorithm_must_match_its_key_even_when_the_key_declares_none() {
+    let (_, p256) = signer(P256, Algorithm::ES256, "p256");
+    let (_, rsa) = signer(RSA_2048, Algorithm::RS256, "rsa");
+    let provider = Provider::start(json!({ "keys": [p256, rsa] })).await;
+    let verifier = verifier(&provider);
+
+    // ES384 against a P-256 key: signed with a P-384 key, but naming the P-256 one.
+    let (p384, _) = signer(P384, Algorithm::ES384, "p384");
+    let err = verifier
+        .verify_token(&signed(&p384, Algorithm::ES384, "p256"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("does not match the signing key, a P-256 key"),
+        "{err}"
+    );
+
+    // HS256 with the public key as the secret: the classic confusion attack.
+    let secret = EncodingKey::from_secret(b"the rsa key's public half").unwrap();
+    let err = verifier
+        .verify_token(&signed(&secret, Algorithm::HS256, "rsa"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("`HS256` is not in the key policy"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn an_unsigned_token_is_refused() {
+    let provider = rsa_provider().await;
+    let encode = |value: Value| {
+        use std::fmt::Write;
+        let bytes = value.to_string().into_bytes();
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+            for i in 0..=chunk.len() {
+                out.write_char(alphabet[(n >> (18 - 6 * i) & 63) as usize] as char)
+                    .unwrap();
+            }
+        }
+        out
+    };
+    let unsigned = format!(
+        "{}.{}.",
+        encode(json!({ "alg": "none", "kid": "rsa01" })),
+        encode(claims())
+    );
+    assert!(verifier(&provider).verify_token(&unsigned).await.is_err());
+}
+
+#[test]
+fn min_rsa_bits_can_be_raised_but_not_below_2048() {
+    let config = |bits: Option<u32>| -> OidcConfig {
+        serde_json::from_value(json!({
+            "issuer": [ISSUER],
+            "jwks_url": "https://id.example.com/certs",
+            "valid_audience": [AUDIENCE],
+            "min_rsa_bits": bits,
+        }))
+        .unwrap()
+    };
+    let err = config(Some(1024)).auth_context_config().unwrap_err();
+    assert!(err.to_string().contains("min_rsa_bits"), "{err}");
+    assert!(config(Some(2047)).auth_context_config().is_err());
+    assert!(config(Some(2048)).auth_context_config().is_ok());
+    assert!(config(Some(4096)).auth_context_config().is_ok());
+    assert!(config(None).auth_context_config().is_ok());
+}
+
+#[tokio::test]
+async fn a_raised_floor_refuses_a_2048_bit_key() {
+    let provider = rsa_provider().await;
+    let config: OidcConfig = serde_json::from_value(json!({
+        "issuer": [ISSUER],
+        "jwks_url": provider.url,
+        "valid_audience": [AUDIENCE],
+        "min_rsa_bits": 3072,
+    }))
+    .unwrap();
+    let verifier = config.auth_context_config().unwrap();
+    assert!(verifier.verify_token(&token(claims())).await.is_err());
+
+    let config = OidcConfig {
+        min_rsa_bits: None,
+        ..config
+    };
+    let verifier = config.auth_context_config().unwrap();
+    verifier.verify_token(&token(claims())).await.unwrap();
 }
