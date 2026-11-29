@@ -48,6 +48,11 @@
 //!   loki_url: "http://loki:3100"                  # requires telemetry-loki feature
 //! ```
 //!
+//! With `telemetry-otlp`, [`TelemetryConfig::init`] also installs [`W3cTraceContext`]
+//! as `jenny_core::trace`'s propagation hook, so a `traceparent` on a request continues
+//! its trace through the request span, the events it raises, the outbox relay and every
+//! consumer (ADR-026).
+//!
 //! With `telemetry-prometheus` the Prometheus exporter is always on. Where the scrape is
 //! served, on which listener and behind which credentials, is the business of the
 //! `server.endpoints.metrics` group ([`EndpointsConfig`](crate::EndpointsConfig)).
@@ -55,10 +60,15 @@
 mod logging;
 #[cfg(any(feature = "telemetry-otlp", feature = "telemetry-prometheus"))]
 mod metrics;
+#[cfg(feature = "telemetry-otlp")]
+mod propagation;
 #[cfg(any(feature = "telemetry-otlp", feature = "telemetry-prometheus"))]
 mod use_cases;
 
 use serde::Deserialize;
+
+#[cfg(feature = "telemetry-otlp")]
+pub use propagation::W3cTraceContext;
 
 /// Stdout log format.
 ///

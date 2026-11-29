@@ -49,6 +49,7 @@
 //!     headers:                # what `JennyServer::events()` writes into every event
 //!       caller: true          # caller-subject, and caller-actor when delegated
 //!       source: true          # source-service, source-version
+//!       trace: true           # traceparent, tracestate (the default)
 //!   nats:                     # one connection: key-value stores and the gateway
 //!     url: tls://nats:4222    # JENNY__MESSAGING__NATS__URL
 //!     tls:                    # optional; see jenny_messaging::connection
@@ -427,9 +428,10 @@ pub struct EventsConfig {
 }
 
 /// `messaging.events.headers`: the built-in enrichers `JennyServer::events()` adds
-/// (ADR-032). Both are off by default: a principal id is personal data, and a stream
-/// keeps it for as long as its retention says.
-#[derive(Clone, Debug, Default, Deserialize)]
+/// (ADR-032). `caller` and `source` are off by default: a principal id is personal data,
+/// and a stream keeps it for as long as its retention says. `trace` is on: a trace
+/// context identifies no one.
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct EventHeadersConfig {
     /// `caller-subject`, and `caller-actor` when someone acted on the subject's behalf
@@ -438,6 +440,21 @@ pub struct EventHeadersConfig {
     /// `source-service` and `source-version`, the top-level service name and version
     /// ([`Source`](jenny_core::port::Source)).
     pub source: bool,
+    /// `traceparent` and `tracestate`, the trace context the event was raised in
+    /// ([`TraceContext`](jenny_core::port::TraceContext)), so the relay and consumers
+    /// continue the request's trace (ADR-026). Writes nothing without `telemetry-otlp`.
+    /// Defaults to `true`.
+    pub trace: bool,
+}
+
+impl Default for EventHeadersConfig {
+    fn default() -> Self {
+        Self {
+            caller: false,
+            source: false,
+            trace: true,
+        }
+    }
 }
 
 /// The `system` section: the service acting on its own.
@@ -983,6 +1000,30 @@ messaging:
             !format!("{config:?}").contains("s3cret"),
             "the dump is redacted"
         );
+    }
+
+    #[test]
+    fn event_headers_carry_the_trace_unless_told_not_to() {
+        let config = |yaml: &str| {
+            let file = write_yaml(yaml);
+            let args = ServerArgs {
+                config_path: Some(file.path().to_string_lossy().into_owned()),
+                env_prefix: Some("JENNY_TEST_EVENT_HEADERS".into()),
+                ..Default::default()
+            };
+            ConfigSource::load(&args)
+                .unwrap()
+                .server_config(&args)
+                .unwrap()
+                .messaging
+                .events
+                .headers
+        };
+        let headers = config("messaging:\n  events:\n    headers:\n      caller: true\n");
+        assert!(headers.caller && headers.trace && !headers.source);
+        let headers = config("messaging:\n  events:\n    headers:\n      trace: false\n");
+        assert!(!headers.trace);
+        assert!(EventHeadersConfig::default().trace);
     }
 
     #[cfg(feature = "messaging")]

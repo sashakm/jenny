@@ -120,6 +120,7 @@ test-postgres:
   cargo test -p jenny-persistence --tests
   cargo test -p jenny-server --features persistence --lib -- postgres configured_pool outbox
   cargo test -p jenny-server --features persistence,messaging --lib -- outbox
+  cargo test -p jenny-server --features persistence,messaging,telemetry-otlp --test trace_context
   # The example's end-to-end suite, with its notes in Postgres instead of memory, then
   # with their events going through the outbox to the bus.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
@@ -159,6 +160,7 @@ test-nats:
   export JENNY_TEST_NATS_TLS_DIR="$tls_dir"
   cargo test -p jenny-messaging --test kv_test --test tls_test --test inbound_test --test lease_test
   cargo test -p jenny-server --features messaging --lib -- nats buckets handler
+  cargo test -p jenny-server --features messaging,telemetry-otlp --test trace_context
   # The example's end-to-end suite, with its notes in a NATS bucket.
   JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" JENNY__MESSAGING__NAMESPACE="example-$$" \
       cargo test -p jenny --features server,messaging --example basic

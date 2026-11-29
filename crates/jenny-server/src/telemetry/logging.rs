@@ -133,6 +133,12 @@ pub(super) fn init_logging(config: TelemetryConfig) -> anyhow::Result<TelemetryH
         super::metrics::OtelRecorder::from_global(&service_name),
     );
 
+    // --- W3C trace context, for the request span, event headers, the relay and consumers ---
+    // Installed whether or not an endpoint is configured: without the OpenTelemetry layer
+    // every span's context is empty, so it reads and writes nothing.
+    #[cfg(feature = "telemetry-otlp")]
+    jenny_core::trace::install_trace_propagation(super::W3cTraceContext::new());
+
     // --- Direct Loki layer (telemetry-loki feature) ---
     #[cfg(feature = "telemetry-loki")]
     let loki_task = if let Some(ref loki_url) = config.loki_url {

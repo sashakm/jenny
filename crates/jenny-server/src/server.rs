@@ -499,6 +499,9 @@ impl JennyServer {
                 &self.service.version,
             ));
         }
+        if headers.trace {
+            events = events.enriched_with(jenny_core::port::TraceContext);
+        }
         Ok(events)
     }
 
@@ -1462,8 +1465,16 @@ fn trace_layer() -> tower_http::trace::TraceLayer<
 ///
 /// Named `<METHOD> <route template>` (`GET /api/notes/{id}`), as OpenTelemetry's HTTP
 /// conventions name server spans, or just the method when no route matched; the
-/// template is `http.route`.
+/// template is `http.route`. Its parent is the trace context of the request's
+/// `traceparent` and `tracestate`, through `jenny_core::trace`; without one, or with a
+/// malformed one, it starts a new trace (ADR-026).
 fn request_span(request: &axum::extract::Request) -> tracing::Span {
+    let span = untraced_request_span(request);
+    jenny_core::trace::continue_from(&span, |name| request.headers().get(name)?.to_str().ok());
+    span
+}
+
+fn untraced_request_span(request: &axum::extract::Request) -> tracing::Span {
     let request_id = request
         .extensions()
         .get::<RequestId>()

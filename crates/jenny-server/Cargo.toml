@@ -75,6 +75,8 @@ telemetry-loki = ["dep:tracing-loki"]
 
 [dev-dependencies]
 async-nats = { workspace = true }
+# The in-memory span exporter of `tests/trace_context.rs`.
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 base64 = { workspace = true }
 http = { workspace = true }
 tempfile = { workspace = true }
