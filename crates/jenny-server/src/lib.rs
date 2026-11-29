@@ -18,9 +18,14 @@
 //! - **Metrics** — `<framework_path>/metrics`, with the `telemetry-prometheus` feature.
 //! - **A management listener** — with `server.management.address`, the framework's
 //!   endpoints move to a port of their own at the same paths, and the API's port
-//!   answers them with 404. Each group (probes, status, metrics, OpenAPI, Swagger, public
-//!   status) is switched on or off, placed and given a path under `server.endpoints`
-//!   ([`EndpointsConfig`]); probes and scrapes are not access-logged by default (ADR-020).
+//!   answers them with 404, all but the signed-key groups `jwks` and `keys`. Each group
+//!   (probes, status, metrics, OpenAPI, Swagger, public status, and with `security` the
+//!   JWKS and minting) is switched on or off, placed and given a path under
+//!   `server.endpoints` ([`EndpointsConfig`]); probes and scrapes are not access-logged by
+//!   default (ADR-020).
+//! - **Signed API keys** — with `security`, signing keys from `security.signed_keys`,
+//!   checked at startup (`JennyServer::signed_keys`), their JWKS, minting over HTTP behind
+//!   `JennyServer::with_authenticator`, and the `keys mint` subcommand (`keys`, ADR-023).
 //! - **Scheduling** — [`ScheduledTask`](jenny_core::task::ScheduledTask)s driven in the
 //!   background, each run as `System[<service_name>/tasks]` with the
 //!   [authorizer](JennyServer::with_authorizer) (ADR-033); with `tasks.lease`, each slot
@@ -67,6 +72,8 @@ mod config;
 mod context;
 mod endpoints;
 mod health;
+#[cfg(feature = "security")]
+pub mod keys;
 #[cfg(feature = "telemetry-prometheus")]
 mod metrics;
 #[cfg(feature = "openapi")]
@@ -77,6 +84,9 @@ pub mod telemetry;
 #[cfg(feature = "persistence")]
 #[doc(inline)]
 pub use config::PersistenceConfig;
+#[cfg(feature = "security")]
+#[doc(inline)]
+pub use config::SecurityConfig;
 pub use config::{
     BasicAuthConfig, ConfigSource, DEFAULT_BODY_LIMIT, DEFAULT_CONFIG_PATH, DEFAULT_ENV_PREFIX,
     DEFAULT_EVENT_BUFFER, DEFAULT_FRAMEWORK_PATH, DEFAULT_LEASE_TTL_SECONDS,

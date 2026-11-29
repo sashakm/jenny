@@ -39,6 +39,9 @@ async-nats = { workspace = true, optional = true }
 jenny-persistence = { workspace = true, optional = true }
 # Optional: an object store from `objects`.
 jenny-objects = { workspace = true, optional = true }
+# Optional: signing keys from `security.signed_keys`, their JWKS, the mint endpoint and
+# the `keys mint` subcommand.
+jenny-security = { workspace = true, optional = true }
 topmesys = { workspace = true, optional = true }
 
 # Optional telemetry backends
@@ -61,6 +64,10 @@ persistence = ["dep:jenny-persistence"]
 # Blob storage from `objects.url` (S3 and compatibles, files, memory), with a readiness
 # check.
 objects = ["dep:jenny-objects"]
+# Signed API keys (ADR-023): signing keys from `security.signed_keys`, the public keys
+# as a JWKS at <framework_path>/jwks.json, minting at POST <framework_path>/keys, and the
+# `keys mint` subcommand.
+security = ["dep:jenny-security"]
 # Serve the OpenAPI document at <framework_path>/openapi.json.
 openapi = ["dep:utoipa", "jenny-rest/openapi"]
 # Serve a browsable Swagger UI, with its assets compiled in.

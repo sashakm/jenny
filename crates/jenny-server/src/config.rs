@@ -11,8 +11,8 @@
 //! variables for what differs per environment, flags for what differs per run.
 //!
 //! The framework reads the sections it owns — `service_name`, `service_version`,
-//! `system`, `tasks`, `server`, `telemetry`, and `messaging`, `persistence` and
-//! `objects` when those features are on. Everything else passes
+//! `system`, `tasks`, `server`, `telemetry`, and `messaging`, `persistence`,
+//! `objects` and `security` when those features are on. Everything else passes
 //! through untyped, so it imposes no schema on your configuration: an adapter
 //! deserialises its own `applications.<name>` section into whatever type it likes, via
 //! [`ServerContext::app_section`](crate::ServerContext::app_section).
@@ -77,6 +77,12 @@
 //!     outbox: true
 //! objects:
 //!   url: s3://attachments/notes   # or file:///dir, memory://; AWS_* for credentials
+//! security:                       # with jenny's `security` feature
+//!   signed_keys:                  # signed API keys (ADR-023); see jenny_security's signed_key
+//!     max_ttl: 30d
+//!     keys:
+//!       - kid: "2026-11"
+//!         path: /etc/jenny-keys/2026-11.pem   # a mounted secret; never generated
 //! applications:
 //!   my-notes:            # your shape, your business
 //!     greeting: "hello"
@@ -122,15 +128,21 @@ pub struct ServerArgs {
     #[clap(
         short,
         long,
+        global = true,
         help = "Path to the configuration file (default: config.yaml, if present)."
     )]
     pub config_path: Option<String>,
     #[clap(
         short,
         long,
+        global = true,
         help = "Read settings from environment variables prefixed <ENV_PREFIX>__ (default: JENNY)."
     )]
     pub env_prefix: Option<String>,
+    /// Run a command instead of the service: `keys mint`. See [`Command`](crate::keys::Command).
+    #[cfg(feature = "security")]
+    #[command(subcommand)]
+    pub command: Option<crate::keys::Command>,
 }
 
 /// The `server` section.
@@ -277,6 +289,11 @@ pub struct MetricsEndpointConfig {
 /// | `openapi` | `<framework_path>/openapi.json` | with `openapi`, when an adapter supplies a document | yes |
 /// | `swagger` | `<framework_path>/swagger` | no, until enabled (with `swagger-ui`); follows `openapi` | yes |
 /// | `public_status` | `<framework_path>/health/public` | no, until enabled | no |
+/// | `jwks` | `<framework_path>/jwks.json` | with `security`, when `security.signed_keys` is set; on the API listener | no |
+/// | `keys` | `<framework_path>/keys` (`POST`) | the same, and with an authenticator and an authorizer; on the API listener | yes |
+///
+/// `jwks` and `keys` stay on the API listener when `server.management` is set, unless
+/// given a `listener`: other services fetch the one and callers use the other.
 ///
 /// Every group can be switched off and moved to either listener. `swagger` loads the
 /// document from the `openapi` group, so it follows it: not served while `openapi` is
@@ -292,6 +309,12 @@ pub struct EndpointsConfig {
     pub openapi: EndpointConfig,
     pub swagger: EndpointConfig,
     pub public_status: EndpointConfig,
+    /// The public halves of the signing keys, as a JWKS.
+    #[cfg(feature = "security")]
+    pub jwks: EndpointConfig,
+    /// Minting signed keys.
+    #[cfg(feature = "security")]
+    pub keys: EndpointConfig,
 }
 
 impl Default for EndpointsConfig {
@@ -310,6 +333,10 @@ struct RawEndpoints {
     openapi: RawEndpoint,
     swagger: RawEndpoint,
     public_status: RawEndpoint,
+    #[cfg(feature = "security")]
+    jwks: RawEndpoint,
+    #[cfg(feature = "security")]
+    keys: RawEndpoint,
 }
 
 #[derive(Default, Deserialize)]
@@ -367,6 +394,10 @@ impl From<RawEndpoints> for EndpointsConfig {
             openapi: raw.openapi.or(EndpointConfig::new(true, true)),
             swagger: raw.swagger.or(EndpointConfig::new(false, true)),
             public_status: raw.public_status.or(EndpointConfig::new(false, false)),
+            #[cfg(feature = "security")]
+            jwks: raw.jwks.or(EndpointConfig::new(true, false)),
+            #[cfg(feature = "security")]
+            keys: raw.keys.or(EndpointConfig::new(true, true)),
         }
     }
 }
@@ -524,6 +555,17 @@ pub struct PersistenceConfig {
     pub postgres: jenny_persistence::PostgresConfig,
 }
 
+/// The `security` section, with the `security` feature.
+#[cfg(feature = "security")]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SecurityConfig {
+    /// The signing keys of signed API keys (ADR-023). Unset, the service neither mints
+    /// nor verifies them. Each key is read and checked at startup; a key that is
+    /// missing or that the key policy refuses stops the service, naming its `kid`.
+    pub signed_keys: Option<jenny_security::authentication::signed_key::SignedKeysConfig>,
+}
+
 /// The part of the configuration tree the framework itself interprets.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -545,6 +587,9 @@ pub struct ServerConfig {
     /// Where blobs live. Applies with the `objects` feature.
     #[cfg(feature = "objects")]
     pub objects: jenny_objects::ObjectsConfig,
+    /// Signing keys for signed API keys. Applies with the `security` feature.
+    #[cfg(feature = "security")]
+    pub security: SecurityConfig,
 }
 
 impl ServerConfig {
@@ -825,6 +870,7 @@ applications:
             debug: true,
             config_path: Some(file.path().to_string_lossy().into_owned()),
             env_prefix: Some(prefix.into()),
+            ..Default::default()
         };
         let source = ConfigSource::load(&args).unwrap();
         let config = source.server_config(&args).unwrap();

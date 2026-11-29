@@ -2044,6 +2044,7 @@ dependencies = [
  "jenny-objects",
  "jenny-persistence",
  "jenny-rest",
+ "jenny-security",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",

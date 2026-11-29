@@ -40,8 +40,10 @@ graph = ["persistence", "jenny-persistence/graph"]
 # Blob storage: S3 and compatibles, local files or memory, behind the `Blobs` port;
 # with `server`, a store from `objects`.
 objects = ["dep:jenny-objects", "jenny-server?/objects"]
-# Authentication (JWT, API key) and Cedar policy authorization.
-security = ["dep:jenny-security"]
+# Authentication (JWT, hashed and signed API keys) and Cedar policy authorization; with
+# `server`, signing keys from `security.signed_keys`, their JWKS, the mint endpoint and
+# the `keys mint` subcommand.
+security = ["dep:jenny-security", "jenny-server?/security"]
 # OpenAPI schema generation for the REST wire types.
 openapi = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]
 # A browsable Swagger UI, assets compiled in.

@@ -77,6 +77,12 @@ pub struct JennyServer {
     nats_options: Option<jenny_messaging::kv::OptionsHook>,
     #[cfg(feature = "objects")]
     objects: Option<Arc<jenny_objects::ObjectBlobs>>,
+    /// From `security.signed_keys`, loaded and checked in `from_config`.
+    #[cfg(feature = "security")]
+    signed_keys: Option<Arc<jenny_security::authentication::signed_key::SignedKeys>>,
+    /// What the mint endpoint authenticates its callers with.
+    #[cfg(feature = "security")]
+    authenticator: Option<Arc<dyn jenny_core::port::outbound::Authenticator>>,
 }
 
 /// Combine every adapter's OpenAPI document into one.
@@ -361,10 +367,21 @@ impl JennyServer {
     }
 
     /// [`from_args`](Self::from_args) with arguments you built yourself.
+    ///
+    /// With the `security` feature, a subcommand (`keys mint …`, see
+    /// [`keys`](crate::keys)) runs instead: before telemetry, and before anything is
+    /// connected or bound. It prints its result and exits the process with 0, or
+    /// returns its error, which `main` reports with a non-zero exit.
     pub fn from_parsed_args(
         args: ServerArgs,
         service: jenny_core::Service,
     ) -> anyhow::Result<Self> {
+        #[cfg(feature = "security")]
+        if let Some(command) = &args.command {
+            let output = crate::keys::run(command, &args, &service)?;
+            println!("{output}");
+            std::process::exit(0);
+        }
         let source = ConfigSource::load(&args)?;
         let config = source.server_config(&args)?;
         let mut server = Self::from_config(config, source, service)?;
@@ -376,13 +393,24 @@ impl JennyServer {
     /// Use [`from_args`](Self::from_args) for the full bootstrap. Without telemetry
     /// there is no Prometheus registry, so the `metrics` endpoint group is not served.
     ///
-    /// Fails when the service name is empty once configuration has had its say.
+    /// Fails when the service name is empty once configuration has had its say, and,
+    /// with the `security` feature, when a key in `security.signed_keys` is missing,
+    /// unreadable or refused by the key policy.
     pub fn from_config(
         mut config: ServerConfig,
         source: ConfigSource,
         service: jenny_core::Service,
     ) -> anyhow::Result<Self> {
         let service = config.identify(service)?;
+        #[cfg(feature = "security")]
+        let signed_keys = config
+            .security
+            .signed_keys
+            .as_ref()
+            .map(|keys| keys.load(&service.name))
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("invalid `security.signed_keys`: {e}"))?
+            .map(Arc::new);
         Ok(Self {
             service,
             config,
@@ -408,6 +436,10 @@ impl JennyServer {
             nats_options: None,
             #[cfg(feature = "objects")]
             objects: None,
+            #[cfg(feature = "security")]
+            signed_keys,
+            #[cfg(feature = "security")]
+            authenticator: None,
         })
     }
 
@@ -450,6 +482,30 @@ impl JennyServer {
         }
         self.authorizer = Some(authorizer);
         Ok(self)
+    }
+
+    /// The signing keys from `security.signed_keys`, for an
+    /// [`AuthenticationConfig`](jenny_security::AuthenticationConfig) to verify signed
+    /// API keys with ([`with_signed_keys_enabled`](jenny_security::AuthenticationConfig::with_signed_keys_enabled)).
+    /// `None` when the section is not set. See [`keys`](crate::keys).
+    #[cfg(feature = "security")]
+    pub fn signed_keys(
+        &self,
+    ) -> Option<Arc<jenny_security::authentication::signed_key::SignedKeys>> {
+        self.signed_keys.clone()
+    }
+
+    /// What the framework's own authenticated endpoint, `POST <framework_path>/keys`,
+    /// authenticates its callers with. Usually the same authenticator the REST
+    /// adapters use. Without it, and an [authorizer](Self::with_authorizer), keys are
+    /// not minted over HTTP.
+    #[cfg(feature = "security")]
+    pub fn with_authenticator(
+        &mut self,
+        authenticator: Arc<dyn jenny_core::port::outbound::Authenticator>,
+    ) -> &mut Self {
+        self.authenticator = Some(authenticator);
+        self
     }
 
     /// The authorizer given to [`with_authorizer`](Self::with_authorizer), if any.
@@ -1014,7 +1070,29 @@ impl JennyServer {
                 nats_options: _,
             #[cfg(feature = "objects")]
                 objects: _,
+            #[cfg(feature = "security")]
+            signed_keys,
+            #[cfg(feature = "security")]
+            authenticator,
         } = self;
+        // What gates the mint endpoint, before the authorizer goes to the consumers.
+        #[cfg(feature = "security")]
+        let minting = match (&signed_keys, authenticator, authorizer.clone()) {
+            (Some(keys), Some(authenticator), Some(authorizer)) => {
+                Some((keys.clone(), authenticator, authorizer))
+            }
+            (Some(_), _, _) => {
+                if config.server.endpoints.keys.enabled {
+                    warn!(
+                        "`security.signed_keys` is set but keys are not minted over HTTP \
+                         (`server.endpoints.keys`): that needs `with_authenticator` and \
+                         `with_authorizer`"
+                    );
+                }
+                None
+            }
+            _ => None,
+        };
 
         // Only scheduled runs (above) and inbound consumers (below) need it.
         #[cfg(not(feature = "messaging"))]
@@ -1064,6 +1142,14 @@ impl JennyServer {
                 #[cfg(not(feature = "openapi"))]
                 openapi: false,
                 swagger: cfg!(feature = "swagger-ui"),
+                #[cfg(feature = "security")]
+                jwks: signed_keys.is_some(),
+                #[cfg(not(feature = "security"))]
+                jwks: false,
+                #[cfg(feature = "security")]
+                keys: minting.is_some(),
+                #[cfg(not(feature = "security"))]
+                keys: false,
             },
             &rest_adapters
                 .iter()
@@ -1312,6 +1398,18 @@ impl JennyServer {
             place(
                 Group::Openapi,
                 crate::openapi::document_router(document, &route),
+            );
+        }
+        #[cfg(feature = "security")]
+        if let (Some(keys), Some(route)) = (signed_keys.as_ref(), path(Group::Jwks)) {
+            place(Group::Jwks, crate::keys::jwks_router(keys, &route));
+        }
+        #[cfg(feature = "security")]
+        if let (Some((keys, authenticator, authorizer)), Some(route)) = (minting, path(Group::Keys))
+        {
+            place(
+                Group::Keys,
+                crate::keys::mint_router(keys, authenticator, authorizer, &service.name, &route),
             );
         }
         drop(place);
