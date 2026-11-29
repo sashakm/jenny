@@ -182,6 +182,10 @@ pub struct HttpConfig {
     /// Serve HTTPS on [`address`](Self::address), and optionally ask for client
     /// certificates (ADR-023). Unset, the listener is plain HTTP. See [`crate::tls`].
     pub tls: Option<crate::tls::TlsConfig>,
+    /// Client certificates that a proxy in front of the API listener (an ingress, a mesh
+    /// sidecar) verified and forwards in a header (ADR-023). Off by default, and the
+    /// header is then refused. See [`ForwardedClientCertConfig`].
+    pub forwarded_client_cert: ForwardedClientCertConfig,
     /// A second listener for the framework's endpoints (ADR-020). Unset, everything is
     /// served on [`address`](Self::address).
     pub management: Option<ManagementConfig>,
@@ -212,11 +216,126 @@ impl Default for HttpConfig {
             api_path: DEFAULT_API_PATH.to_string(),
             framework_path: DEFAULT_FRAMEWORK_PATH.to_string(),
             tls: None,
+            forwarded_client_cert: ForwardedClientCertConfig::default(),
             management: None,
             endpoints: EndpointsConfig::default(),
             shutdown_delay_seconds: 0,
             shutdown_timeout_seconds: DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
         }
+    }
+}
+
+/// `server.forwarded_client_cert`: client certificates forwarded by trusted proxies.
+///
+/// TLS often ends at the ingress or the mesh, which forwards the client's certificate in
+/// a header. With `enabled`, a request on the API listener whose TCP peer is in
+/// `trusted_proxies` is authenticated by the certificate in that header (by an
+/// authenticator with certificates enabled, exactly like one from `server.tls`); the
+/// same header from any other peer fails the request with 401 and a warning naming the
+/// peer. Disabled (the default), `x-forwarded-client-cert` and `ssl-client-cert` fail
+/// every request that `Authentication` guards.
+///
+/// The certificate is not verified again against a CA here: the proxy did that, so
+/// `trusted_proxies` is the security boundary. List only the proxies' own addresses,
+/// never a range that callers can reach the listener from directly, and make sure the
+/// proxy removes the header a caller sent before setting its own (Envoy's
+/// `forward_client_cert_details: SANITIZE_SET`, ingress-nginx's
+/// `auth-tls-pass-certificate-to-upstream` with `auth-tls-verify-client: on`). The peer
+/// is the TCP connection's address; `X-Forwarded-For` and `Forwarded` are never read.
+/// A direct mTLS client inside `trusted_proxies` loses its own certificate: from a
+/// trusted proxy only the forwarded one counts. In Kubernetes, a cluster-wide range such
+/// as `10.0.0.0/8` lets every pod forge the header.
+///
+/// From a trusted proxy, a header whose last XFCC element has no `Cert` is malformed
+/// (401). Envoy and Istio forward one only when asked: Envoy's
+/// `set_current_client_cert_details: { cert: true }`, Istio's `forwardClientCertDetails`
+/// with `SANITIZE_SET` and a `Cert` in the details.
+///
+/// Only the API listener reads the header; the management listener (`server.management`)
+/// refuses it as if disabled. Enabled with a custom `header` or the `nginx` format, the
+/// other default name is not looked at.
+///
+/// ```yaml
+/// server:
+///   forwarded_client_cert:
+///     enabled: true
+///     format: xfcc              # or nginx
+///     # header: x-forwarded-client-cert   # the format's default
+///     trusted_proxies: ["10.0.12.34/32"]   # the ingress's own address, never the pod network
+/// ```
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ForwardedClientCertConfig {
+    /// Accept the header from `trusted_proxies`. Defaults to `false`.
+    pub enabled: bool,
+    /// `xfcc` (Envoy, Istio: the last hop's `Cert`, the default) or `nginx`
+    /// (ingress-nginx: the URL-encoded PEM).
+    pub format: jenny_rest::security::ForwardedCertificateFormat,
+    /// The header, if not the format's default (`x-forwarded-client-cert`,
+    /// `ssl-client-cert`). `authorization`, `cookie`, `host`, `x-forwarded-for` and
+    /// `forwarded` are refused at startup.
+    pub header: Option<String>,
+    /// The proxies' addresses, as IPs or CIDRs (`10.0.12.34`, `10.0.12.0/28`, `::1`). Required when
+    /// enabled: empty is a startup error.
+    pub trusted_proxies: Vec<String>,
+}
+
+impl ForwardedClientCertConfig {
+    /// What the REST adapter's authentication needs, or `None` when disabled. Fails on
+    /// an empty `trusted_proxies`, an entry that is neither an IP nor a CIDR, or a header
+    /// name that is not one.
+    pub fn build(
+        &self,
+    ) -> anyhow::Result<Option<jenny_rest::security::ForwardedClientCertificates>> {
+        use anyhow::Context as _;
+        if !self.enabled {
+            return Ok(None);
+        }
+        let proxies = self
+            .trusted_proxies
+            .iter()
+            .map(|entry| {
+                let entry = entry.trim();
+                entry
+                    .parse::<ipnet::IpNet>()
+                    .or_else(|_| entry.parse::<std::net::IpAddr>().map(ipnet::IpNet::from))
+                    .map_err(|_| {
+                        anyhow::anyhow!(
+                            "`server.forwarded_client_cert.trusted_proxies`: `{entry}` is \
+                             neither an IP address nor a CIDR"
+                        )
+                    })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut forwarded =
+            jenny_rest::security::ForwardedClientCertificates::new(self.format, proxies).map_err(
+                |_| {
+                    anyhow::anyhow!(
+                        "`server.forwarded_client_cert.enabled` needs `trusted_proxies`: \
+                         without them every forwarded certificate would be refused"
+                    )
+                },
+            )?;
+        if let Some(header) = &self.header {
+            let name =
+                jenny_rest::header::HeaderName::try_from(header.trim()).with_context(|| {
+                    format!(
+                        "`server.forwarded_client_cert.header`: `{header}` is not a header name"
+                    )
+                })?;
+            // A header that carries something else would be read as a certificate, or
+            // refused from every caller.
+            if matches!(
+                name.as_str(),
+                "authorization" | "cookie" | "host" | "x-forwarded-for" | "forwarded"
+            ) {
+                anyhow::bail!(
+                    "`server.forwarded_client_cert.header`: `{name}` carries something else"
+                );
+            }
+            forwarded = forwarded.with_header(name);
+        }
+        Ok(Some(forwarded))
     }
 }
 

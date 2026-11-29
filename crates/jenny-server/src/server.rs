@@ -189,10 +189,14 @@ impl Bound {
     /// same way for either kind.
     fn serve(self, router: Router, signal: impl Future<Output = ()> + Send + 'static) -> Serving {
         match self {
+            // The peer address, for `server.forwarded_client_cert.trusted_proxies`.
             Bound::Plain(listener) => Box::pin(
-                axum::serve(listener, router)
-                    .with_graceful_shutdown(signal)
-                    .into_future(),
+                axum::serve(
+                    listener,
+                    router.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(signal)
+                .into_future(),
             ),
             Bound::Tls(listener) => Box::pin(
                 axum::serve(listener, WithClientCertificates(router))
@@ -1157,8 +1161,9 @@ impl JennyServer {
 
     /// Assemble the router and bind the socket, without serving yet.
     pub async fn bind(mut self) -> anyhow::Result<ServerParts> {
-        // The certificates first: files that do not load stop the service before it
-        // connects to anything.
+        // The certificates first: files that do not load, or trusted proxies that do not
+        // parse, stop the service before it connects to anything.
+        let forwarded_client_cert = self.config.server.forwarded_client_cert.build()?;
         let api_tls = match self.config.server.tls.as_ref() {
             Some(tls) => Some(Tls::load("server.tls", tls).await?),
             None => None,
@@ -1635,7 +1640,12 @@ impl JennyServer {
                 // see the same id, traced or not.
                 .layer(RequestIdLayer)
         };
-        let router = finish(api, true);
+        let mut router = finish(api, true);
+        // Only the API listener reads forwarded certificates; elsewhere the header is
+        // refused like when disabled.
+        if let Some(forwarded) = forwarded_client_cert {
+            router = router.layer(axum::Extension(forwarded));
+        }
         let management = management.map(|router| finish(router, false));
 
         // Both sockets before the server counts as started; if either cannot be bound,

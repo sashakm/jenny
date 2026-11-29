@@ -728,6 +728,7 @@ mod authentication {
                         "san_uri": principal.attribute::<Vec<String>>("san_uri").unwrap(),
                         "serial": principal.attribute::<String>("serial").unwrap(),
                         "credential": principal.credential().unwrap().kind().as_str(),
+                        "forwarded_by": principal.attribute::<String>("forwarded_by"),
                     })
                     .to_string(),
                     None => "anonymous".to_string(),
@@ -815,5 +816,80 @@ mod authentication {
             .await
             .unwrap();
         assert_eq!(anonymous.body, "anonymous");
+    }
+
+    /// `GET path` over TLS like [`get`], with `headers`.
+    async fn get_with(
+        addr: SocketAddr,
+        trust: &Ca,
+        client: &Issued,
+        headers: &[(&str, &str)],
+    ) -> Answer {
+        let tls = connect(addr, trust, Some(client), &[b"http/1.1"])
+            .await
+            .unwrap();
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let mut request = request("/api/whoami");
+        for (name, value) in headers {
+            request.headers_mut().insert(
+                hyper::header::HeaderName::try_from(*name).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        let response = sender.send_request(request).await.unwrap();
+        let status = response.status().as_u16();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        Answer {
+            status,
+            body: String::from_utf8_lossy(&body).into_owned(),
+            alpn: None,
+            served: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn behind_a_trusted_proxy_on_mtls_the_forwarded_certificate_names_the_caller() {
+        let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+        let files = Files::new(&server_ca, Some(&client_ca));
+        let tls = format!(
+            "{}  forwarded_client_cert:\n    enabled: true\n    trusted_proxies: [\"127.0.0.1\"]\n",
+            files.yaml(&format!("{}\nclient_auth: required", files.client_ca()))
+        );
+        let parts = bind(&tls, whoami()).await;
+        let addr = parts.local_addr().unwrap();
+        tokio::spawn(parts.serve());
+
+        // The proxy presents its own certificate to the service, and forwards the
+        // caller's, from a CA the service does not know.
+        let proxy = client_ca.client("ingress", None, 7);
+        let caller = Ca::new("edge CA").client("orders", None, 9);
+        let encoded: String = caller
+            .cert
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        let xfcc = format!("Hash=00;Cert=\"{encoded}\"");
+        let answer = get_with(
+            addr,
+            &server_ca,
+            &proxy,
+            &[("x-forwarded-client-cert", &xfcc)],
+        )
+        .await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let body: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(body["id"], "orders");
+        assert_eq!(body["forwarded_by"], "127.0.0.1");
+        assert_eq!(body["credential"], "certificate");
+
+        // Without the header the proxy's own certificate is not taken for a caller's.
+        let answer = get_with(addr, &server_ca, &proxy, &[]).await;
+        assert_eq!(answer.body, "anonymous");
     }
 }
