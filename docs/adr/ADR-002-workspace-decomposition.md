@@ -79,7 +79,7 @@ objects      = ["dep:jenny-objects", "jenny-server?/objects"]
 security     = ["dep:jenny-security"]
 openapi      = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]
 swagger-ui   = ["openapi", "jenny-server?/swagger-ui"]
-telemetry-otlp / telemetry-prometheus / telemetry-loki   # each implies `server`
+telemetry-otlp / telemetry-prometheus   # each implies `server` (telemetry-loki went with ADR-026)
 full         = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi"]
 ```
 

@@ -76,7 +76,7 @@
 //! | `security` | authentication and Cedar authorization |
 //! | `openapi` | OpenAPI schemas for the REST wire types |
 //! | `swagger-ui` | a browsable Swagger UI, assets compiled in (implies `openapi`); served once `server.endpoints.swagger.enabled` is set |
-//! | `telemetry-otlp` / `telemetry-prometheus` / `telemetry-loki` | telemetry backends (imply `server`) |
+//! | `telemetry-otlp` / `telemetry-prometheus` | telemetry backends (imply `server`); logs reach Loki over OTLP |
 //! | `full` | every adapter and the runtime |
 
 /// One set of field constraints on an inbound DTO; a `Validate` impl and — with the

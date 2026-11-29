@@ -607,7 +607,7 @@ reads every key to list; see above.)
 
 Features: `rest`, `server` (implies `rest`), `messaging`, `persistence`, `graph` (implies
 `persistence`), `objects`, `security`, `openapi`, `swagger-ui`, `telemetry-otlp` /
-`telemetry-prometheus` / `telemetry-loki`, `full`.
+`telemetry-prometheus`, `full`.
 
 ## Events
 

@@ -49,7 +49,6 @@ swagger-ui = ["openapi", "jenny-server?/swagger-ui"]
 # Telemetry backends, started by the server runtime (so they imply it).
 telemetry-otlp = ["server", "jenny-server/telemetry-otlp"]
 telemetry-prometheus = ["server", "jenny-server/telemetry-prometheus"]
-telemetry-loki = ["server", "jenny-server/telemetry-loki"]
 # Everything.
 full = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi"]
 
