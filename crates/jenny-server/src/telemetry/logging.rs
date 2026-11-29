@@ -793,6 +793,7 @@ mod tests {
             for otlp in [
                 OtlpConfig::new("http://127.0.0.1:4317"),
                 OtlpConfig::new("http://127.0.0.1:4318/").with_protocol(OtlpProtocol::Http),
+                OtlpConfig::new("https://127.0.0.1:4318").with_protocol(OtlpProtocol::Http),
             ] {
                 let runtime = tokio::runtime::Runtime::new().unwrap();
                 let _guard = runtime.enter();

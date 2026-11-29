@@ -231,7 +231,10 @@ telemetry:
   `grpc` stays the default. The endpoint is the collector's base URL, and jenny appends
   `/v1/traces`, `/v1/logs` and `/v1/metrics` for HTTP, as the OTLP specification does
   for `OTEL_EXPORTER_OTLP_ENDPOINT`. The HTTP client is `opentelemetry-otlp`'s default,
-  blocking reqwest on rustls, which the batch processors run on their own threads.
+  blocking reqwest, which the batch processors run on their own threads; its
+  `reqwest-rustls` feature gives it the same rustls (aws-lc-rs) as the rest of the
+  workspace, so an `https://` collector works. gRPC to the collector has no TLS (no
+  `tls-*` feature on tonic), as before.
 - **Sampling** is `ParentBased(TraceIdRatioBased(ratio))`: the ratio decides for new
   traces, and a span with a parent, a remote one from `traceparent` included, follows
   the parent's decision. Tail sampling is the collector's.
@@ -268,4 +271,5 @@ telemetry:
 ## Not built yet
 
 - Trace context on gRPC and streams (ADR-021, ADR-022) and outbound HTTP clients.
+- TLS to an OTLP collector over gRPC.
 - gRPC and stream metrics (ADR-021, ADR-022), exemplars.

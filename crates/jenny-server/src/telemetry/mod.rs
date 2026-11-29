@@ -200,7 +200,8 @@ impl Default for OtlpLogs {
 pub struct OtlpConfig {
     /// The collector's base URL: `http://otel-collector:4317` for gRPC,
     /// `http://otel-collector:4318` for HTTP, where `/v1/traces`, `/v1/logs` and
-    /// `/v1/metrics` are appended.
+    /// `/v1/metrics` are appended. Over HTTP, `https://` uses rustls with the
+    /// platform's roots.
     pub endpoint: String,
     /// The transport. Defaults to [`OtlpProtocol::Grpc`].
     #[serde(default)]

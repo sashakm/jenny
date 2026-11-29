@@ -89,6 +89,8 @@ opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.33", features = [
     "grpc-tonic",
     "http-proto",
+    # https:// collectors over HTTP: reqwest's rustls (aws-lc-rs), as everywhere else.
+    "reqwest-rustls",
     "logs",
     "metrics",
     "trace",
