@@ -30,6 +30,7 @@ Then add whatever the change touched:
 |---|---|---|
 | `crates/cargo-jenny/templates/**` or `crates/cargo-jenny/src/**` | `just test-cli` | templates are only checked by generating from them |
 | a template inside `{{#if <feature>}}`, or the feature list in `scaffold.rs` | `just test-cli-features` | `test-cli` generates the default features only |
+| `crates/cargo-jenny/templates/project/Containerfile.tmpl` or `dockerignore.tmpl` | `just test-image` (docker) | builds the generated image, default and all features, and probes it read-only |
 | any `Cargo.toml` (dependency, version, feature) | `just package`, `just msrv` | crates.io packaging and the declared `rust-version` |
 | a new cargo feature or `#[cfg(feature = …)]` | add it to the lists in the `features` recipe | `--all-features` hides combination bugs |
 | `examples/basic/**` | `cargo test --example basic --features server` | the example's end-to-end test boots the real composition root |

@@ -1,0 +1,101 @@
+# The image of {{project_kebab}}, for Podman, Buildah and Docker alike:
+#
+#   podman build -t {{project_kebab}} .
+#   docker build -f Containerfile -t {{project_kebab}} .      # what `just image` runs
+#
+# A plain build produces `runtime`, the last stage. `--target dev` builds the
+# development image instead, the same toolchain with the sources mounted rather than
+# copied in. Renovate (renovate.json) keeps the images and the pinned tool versions below
+# current.
+
+# One toolchain for the release build and for development, so the two cannot drift apart.
+# Its Debian release must be the runtime's (cc-debian13 below): a binary linked against a
+# newer glibc than the runtime has fails to start. Move both together.
+FROM rust:1-slim-trixie AS toolchain
+
+# --- dependency caching -----------------------------------------------------------------
+# cargo-chef computes the dependency recipe from the manifests, so the `cook` layer below
+# is rebuilt only when a dependency changes, not with every source edit.
+FROM toolchain AS chef
+# renovate: datasource=crate depName=cargo-chef
+ARG CARGO_CHEF_VERSION=0.1.78
+RUN cargo install cargo-chef --locked --version "${CARGO_CHEF_VERSION}"
+WORKDIR /src
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
+COPY --from=planner /src/recipe.json recipe.json
+# Commit Cargo.lock: once it is there the build is `--locked` to it, so the image gets the
+# versions your tests ran against, and a stale lock file fails instead of re-resolving.
+RUN cargo chef cook --release $([ -f Cargo.lock ] && echo --locked) --recipe-path recipe.json
+COPY . .
+RUN cargo build --release $([ -f Cargo.lock ] && echo --locked) --bin {{project_kebab}}
+
+# --- development ------------------------------------------------------------------------
+# The toolchain plus watchexec, for running the service from mounted sources. Nothing is
+# copied in: the project is bind-mounted at /src, and the cargo registry and the build
+# output live at fixed paths, CARGO_HOME and CARGO_TARGET_DIR, for volumes to mount
+# over. It runs as UID:GID (build arguments, 1000:1000 by default); pass your own, e.g.
+# `--build-arg UID=$(id -u) --build-arg GID=$(id -g)`, so files it writes into the
+# mounted sources stay yours.
+FROM toolchain AS dev
+# renovate: datasource=github-releases depName=watchexec/watchexec extractVersion=^v(?<version>.+)$
+ARG WATCHEXEC_VERSION=2.8.0
+ARG UID=1000
+ARG GID=1000
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends curl xz-utils; \
+    rm -rf /var/lib/apt/lists/*; \
+    archive="watchexec-${WATCHEXEC_VERSION}-$(uname -m)-unknown-linux-gnu.tar.xz"; \
+    url="https://github.com/watchexec/watchexec/releases/download/v${WATCHEXEC_VERSION}"; \
+    cd /tmp; \
+    curl -fsSLO "${url}/${archive}"; \
+    echo "$(curl -fsSL "${url}/${archive}.sha256")  ${archive}" | sha256sum -c -; \
+    tar -xJf "${archive}" --strip-components=1 -C /usr/local/bin --wildcards '*/watchexec'; \
+    rm "${archive}"; \
+    watchexec --version
+# The cargo registry and the build output, not the toolchain: that stays in
+# /usr/local/cargo/bin and RUSTUP_HOME. A new named volume takes the mount point's owner,
+# so both are created here for the user.
+ENV CARGO_HOME=/cargo \
+    CARGO_TARGET_DIR=/target \
+    PATH=/cargo/bin:$PATH
+RUN set -eux; \
+    groupadd --non-unique --gid "${GID}" dev; \
+    useradd --non-unique --uid "${UID}" --gid "${GID}" --create-home dev; \
+    mkdir -p /cargo /target /src; \
+    chown "${UID}:${GID}" /cargo /target /src
+USER ${UID}:${GID}
+WORKDIR /src
+
+# --- runtime ----------------------------------------------------------------------------
+# Distroless: no shell, no package manager, glibc and the binary. It runs as distroless's
+# `nonroot` user, named by its numeric id so that Kubernetes' `runAsNonRoot` can verify
+# it.
+#
+# It works with a read-only root filesystem (`--read-only`, `readOnlyRootFilesystem`):
+# the service writes nothing but temporary files, and those go to TMPDIR, so mount a
+# temporary directory there (`--tmpfs /tmp`, or an `emptyDir` in Kubernetes).
+#
+# No configuration and no secret is baked in. Mount config.yaml at /app/config.yaml;
+# environment variables override any value in it (JENNY__SERVER__ADDRESS=[::]:9000), and
+# that is where secrets such as JENNY__PERSISTENCE__POSTGRES__URL belong:
+#
+#   docker run --read-only --tmpfs /tmp -p 8000:8000 \
+#       -v "$PWD/config.yaml:/app/config.yaml:ro" {{project_kebab}}
+FROM gcr.io/distroless/cc-debian13 AS runtime
+WORKDIR /app
+COPY --from=build /src/target/release/{{project_kebab}} /app/{{project_kebab}}
+ENV TMPDIR=/tmp
+
+# 8000 is the API (`server.address`). 8081 is the management listener (ADR-020) and is
+# used only when `server.management.address` is set; until then health, metrics and
+# OpenAPI are served on 8000 as well.
+EXPOSE 8000 8081
+USER 65532:65532
+ENTRYPOINT ["/app/{{project_kebab}}"]
+CMD ["--config-path", "/app/config.yaml"]

@@ -103,6 +103,15 @@ impl Plan {
         self.files.iter().map(|(path, _)| path.as_path()).collect()
     }
 
+    /// What a planned file will contain.
+    #[cfg(test)]
+    fn contents(&self, relative: impl AsRef<Path>) -> Option<&str> {
+        self.files
+            .iter()
+            .find(|(path, _)| path == relative.as_ref())
+            .map(|(_, contents)| contents.as_str())
+    }
+
     /// Fail if any file already exists, before writing anything.
     ///
     /// Checked up front so a name collision cannot leave a half-generated tree behind.
@@ -251,7 +260,9 @@ pub fn plan_project(
         (".gitignore", project_template!("gitignore.tmpl")),
         ("config.yaml", project_template!("config.yaml.tmpl")),
         ("justfile", project_template!("justfile.tmpl")),
-        ("Dockerfile", project_template!("Dockerfile.tmpl")),
+        ("Containerfile", project_template!("Containerfile.tmpl")),
+        (".dockerignore", project_template!("dockerignore.tmpl")),
+        ("renovate.json", project_template!("renovate.json.tmpl")),
         ("compose.yaml", project_template!("compose.yaml.tmpl")),
         ("README.md", project_template!("README.md.tmpl")),
         ("src/lib.rs", project_template!("lib.rs.tmpl")),
@@ -441,8 +452,12 @@ mod tests {
             "Cargo.toml",
             "config.yaml",
             "justfile",
-            "Dockerfile",
+            "Containerfile",
+            ".dockerignore",
+            ".gitignore",
+            "renovate.json",
             "compose.yaml",
+            "README.md",
             "src/main.rs",
             "src/domain/model/note.rs",
             "src/domain/event/note.rs",
@@ -455,6 +470,69 @@ mod tests {
                 "expected {expected} in {paths:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_image_files_ship_without_a_dockerfile_or_a_baked_in_config() {
+        for features in [Features::default(), all_features()] {
+            let plan = plan_project(
+                "/tmp/does-not-matter",
+                &project(),
+                &resource(),
+                &features,
+                "version = \"0.1\"",
+            )
+            .unwrap();
+            assert!(
+                !plan.paths().iter().any(|p| p.ends_with("Dockerfile")),
+                "the image is built from a Containerfile (ADR-027)"
+            );
+
+            let containerfile = plan.contents("Containerfile").unwrap();
+            assert!(!containerfile.contains("{{"), "{containerfile}");
+            let stages: Vec<&str> = containerfile
+                .lines()
+                .filter(|line| line.starts_with("FROM "))
+                .filter_map(|line| line.rsplit_once(" AS ").map(|(_, stage)| stage))
+                .collect();
+            assert_eq!(
+                stages,
+                ["toolchain", "chef", "planner", "build", "dev", "runtime"],
+                "a plain build must produce `runtime`, so it comes last"
+            );
+            assert!(
+                !containerfile.contains("COPY config.yaml"),
+                "config.yaml is mounted, never baked in"
+            );
+            assert!(containerfile.contains("EXPOSE 8000 8081"));
+            assert!(
+                containerfile.contains("USER 65532:65532"),
+                "distroless's nonroot"
+            );
+            assert!(
+                containerfile.contains("ENV TMPDIR=/tmp"),
+                "a read-only root"
+            );
+            assert!(containerfile.contains("/app/my-notes"));
+
+            let ignored = plan.contents(".dockerignore").unwrap();
+            for excluded in ["target/", ".dev/", ".git/"] {
+                assert!(ignored.lines().any(|l| l == excluded), "{excluded}");
+            }
+            let renovate = plan.contents("renovate.json").unwrap();
+            for preset in ["config:recommended", "customManagers:dockerfileVersions"] {
+                assert!(renovate.contains(preset), "{renovate}");
+            }
+            assert!(
+                plan.contents("justfile")
+                    .unwrap()
+                    .contains("build -f Containerfile")
+            );
+        }
+    }
+
+    fn all_features() -> Features {
+        Features::parse(&[Features::KNOWN.join(",")]).unwrap()
     }
 
     #[test]

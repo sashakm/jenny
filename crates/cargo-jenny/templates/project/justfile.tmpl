@@ -31,9 +31,9 @@ up:
 down:
     docker compose down -v
 
-# Rebuild the release image.
+# Build the release image (the Containerfile's last stage, `runtime`).
 image:
-    docker build -t {{project_kebab}}:dev .
+    docker build -f Containerfile -t {{project_kebab}}:dev .
 
 fmt:
     cargo fmt --all

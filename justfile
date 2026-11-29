@@ -102,6 +102,94 @@ test-cli-features:
     (cd "$workdir/$name" && cargo test && cargo clippy --all-targets -- -D warnings)
   done
 
+# Build the generated Containerfile and prove the image serves (ADR-027): one project
+# with the default features, one with all of them. The runtime image runs as CI and a
+# cluster would, with a read-only root filesystem, a tmpfs at /tmp and config.yaml
+# mounted, and must answer `/j/health/live`; the `dev` stage must build and hold its
+# tools. A `--jenny-path` dependency must be inside the build context, so the checkout's
+# files (tracked or not, nothing ignored) are copied into the project, the dependency
+# points at the copy, and its crates join the project's workspace. The projects go under
+# `target/`, where a sandboxed docker can still bind-mount from.
+[doc('build the generated Containerfile, default and all features, and probe the image (docker)')]
+test-image:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  root="$(pwd)"
+  workdir="$root/target/test-image-$$"
+  tag="jenny-test-image-$$"
+  containers=()
+  images=()
+  cleanup() {
+    set +e
+    [ "${#containers[@]}" -gt 0 ] && docker rm -f "${containers[@]}" >/dev/null 2>&1
+    [ "${#images[@]}" -gt 0 ] && docker rmi -f "${images[@]}" >/dev/null 2>&1
+    rm -rf "$workdir"
+  }
+  trap cleanup EXIT
+  cargo build -p cargo-jenny
+  mkdir -p "$workdir"
+  # Build steps run on the host's network: an HTTP proxy the docker client hands to
+  # them by a name only the host resolves is then reachable. A plain network is fine
+  # without one.
+  build=(docker build --network host)
+  for features in default persistence,graph,messaging,objects,security,swagger-ui,telemetry; do
+    name="svc-${features//,/-}"
+    dir="$workdir/$name"
+    echo "==> cargo jenny new --features $features"
+    args=()
+    [ "$features" != default ] && args=(--features "$features")
+    "$root/target/debug/cargo-jenny" jenny new "$name" "${args[@]}" \
+        --path "$dir" --jenny-path "$root"
+    mkdir "$dir/jenny"
+    git ls-files -z --cached --others --exclude-standard \
+        | tar --null -T - --ignore-failed-read -cf - 2>/dev/null | tar -xf - -C "$dir/jenny"
+    sed -i "s|path = \"$root/crates/jenny\"|path = \"jenny/crates/jenny\"|" "$dir/Cargo.toml"
+    grep -q 'path = "jenny/crates/jenny"' "$dir/Cargo.toml"
+    # cargo-chef's recipe holds the project's workspace members only, so the copy's
+    # crates become members: jenny's workspace tables replace the project's empty
+    # `[workspace]`, re-rooted under jenny/, and jenny's lock file becomes the project's.
+    sed 's|"crates/|"jenny/crates/|g' "$dir/jenny/Cargo.toml" > "$dir/jenny-workspace.toml"
+    awk 'FNR == NR { ws = ws $0 "\n"; next } $0 == "[workspace]" { printf "%s", ws; next } { print }' \
+        "$dir/jenny-workspace.toml" "$dir/Cargo.toml" > "$dir/Cargo.toml.merged"
+    mv "$dir/Cargo.toml.merged" "$dir/Cargo.toml"
+    mv "$dir/jenny/Cargo.lock" "$dir/Cargo.lock"
+    rm "$dir/jenny/Cargo.toml" "$dir/jenny-workspace.toml"
+    grep -q '"jenny/crates/jenny-core"' "$dir/Cargo.toml"
+    # The image builds `--locked`, as a project with its lock file committed does: add the
+    # project's own entries to jenny's lock, keeping every version jenny pins.
+    (cd "$dir" && cargo metadata --format-version 1 >/dev/null)
+
+    echo "==> $name: docker build --target dev"
+    images+=("$tag-$name-dev")
+    "${build[@]}" -f "$dir/Containerfile" --target dev -t "$tag-$name-dev" "$dir"
+    docker run --rm "$tag-$name-dev" bash -c \
+        'set -e; watchexec --version; cargo --version; test "$(id -u):$(id -g)" = 1000:1000;
+         test "$CARGO_HOME:$CARGO_TARGET_DIR" = /cargo:/target; touch /cargo/w /target/w /src/w'
+
+    echo "==> $name: docker build (runtime)"
+    images+=("$tag-$name")
+    "${build[@]}" -f "$dir/Containerfile" -t "$tag-$name" "$dir"
+    container="$tag-$name"
+    containers+=("$container")
+    docker run -d --name "$container" --read-only --tmpfs /tmp \
+        -v "$dir/config.yaml:/app/config.yaml:ro" -p 127.0.0.1::8000 "$tag-$name" >/dev/null
+    port="$(docker port "$container" 8000/tcp 2>/dev/null | head -n1 | sed 's/.*://' || true)"
+    if [ -z "$port" ]; then
+      docker logs "$container"
+      echo "$name exited at startup" >&2
+      exit 1
+    fi
+    for attempt in $(seq 1 30); do
+      curl -sf "http://127.0.0.1:$port/j/health/live" && echo && break
+      if [ "$attempt" = 30 ] || [ "$(docker inspect -f '{{{{.State.Running}}' "$container")" != true ]; then
+        docker logs "$container"
+        echo "$name never answered /j/health/live" >&2
+        exit 1
+      fi
+      sleep 1
+    done
+  done
+
 # The database tests read `JENNY_TEST_POSTGRES_URL` and skip without it (fail, under
 # CI). This gives them one: a disposable Postgres 18 on a free port, removed on exit.
 [doc('run the Postgres tests against a throwaway database (needs docker)')]

@@ -84,7 +84,7 @@ example service's end-to-end test does exactly this, against the same `build` fu
 approximation of it.
 
 `run()` is `bind().serve()` plus a handler for `SIGINT` and, on Unix, `SIGTERM`. The
-generated Dockerfile runs the service as PID 1, where the kernel installs no default
+generated image (a `Containerfile`, ADR-027) runs the service as PID 1, where the kernel installs no default
 handler, so without an explicit `SIGTERM` handler `docker stop` and Kubernetes waited out
 their grace period and killed the process: no drain, no flush.
 
