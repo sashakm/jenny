@@ -359,6 +359,7 @@ impl TaskScheduler {
 
                     if busy[index].swap(true, Ordering::AcqRel) {
                         warn!(task = %name, "skipping a scheduled run: the previous one is still going");
+                        measure::skipped(&name, "overlap");
                     } else {
                         let cx = self.context(&name);
                         let task = scheduled.task.clone();
@@ -398,10 +399,87 @@ impl TaskScheduler {
     }
 }
 
+/// `jenny.task.duration`, `jenny.task.last_success` and `jenny.task.skipped`, labelled
+/// with the task's name, which code fixes, and a span per run.
+mod measure {
+    use std::future::Future;
+    use std::sync::LazyLock;
+    use std::time::Instant;
+
+    use tracing::Instrument as _;
+
+    use crate::domain::DomainError;
+    use crate::metrics::{Counter, Gauge, Histogram, framework};
+    use crate::port::Context;
+
+    static DURATION: LazyLock<Histogram> = LazyLock::new(|| {
+        framework::duration(
+            "jenny.task.duration",
+            "How long a scheduled run took, by task and outcome",
+        )
+    });
+    static LAST_SUCCESS: LazyLock<Gauge> = LazyLock::new(|| {
+        framework::gauge("jenny.task.last_success", "s")
+            .description("When a task last finished without an error, in Unix seconds")
+            .build()
+    });
+    static SKIPPED: LazyLock<Counter> = LazyLock::new(|| {
+        framework::counter("jenny.task.skipped", "{run}")
+            .description("Scheduled runs not started, by task and why")
+            .build()
+    });
+
+    pub(super) fn skipped(task: &str, reason: &'static str) {
+        SKIPPED.add(
+            1,
+            &[
+                ("task", std::borrow::Cow::Owned(task.to_string())),
+                ("reason", std::borrow::Cow::Borrowed(reason)),
+            ],
+        );
+    }
+
+    /// Run one firing in its span, then record how it went: `ok`, the
+    /// [`DomainError::kind`] it failed with, or `error`.
+    pub(super) async fn run(
+        task: &str,
+        cx: &Context,
+        execution: impl Future<Output = anyhow::Result<()>>,
+    ) -> anyhow::Result<()> {
+        let span = tracing::info_span!(
+            "task",
+            otel.name = task,
+            task,
+            request_id = %cx.request_id(),
+            outcome = tracing::field::Empty,
+        );
+        let started = Instant::now();
+        let result = execution.instrument(span.clone()).await;
+        let outcome = match &result {
+            Ok(()) => "ok",
+            Err(e) => e
+                .downcast_ref::<DomainError>()
+                .map_or("error", DomainError::kind),
+        };
+        span.record("outcome", outcome);
+        DURATION.record(
+            started.elapsed().as_secs_f64(),
+            &[("task", task.to_string()), ("outcome", outcome.to_string())],
+        );
+        if result.is_ok() {
+            LAST_SUCCESS.record(
+                chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
+                &[("task", task.to_string())],
+            );
+        }
+        result
+    }
+}
+
 /// One run, its failure logged.
 async fn run(task: &dyn Task, name: &str, cx: Context) {
     info!(task = %name, request_id = %cx.request_id(), "executing scheduled task");
-    if let Err(e) = task.execute(&cx).await {
+    if let Err(e) = measure::run(name, &cx, task.execute(&cx)).await {
         error!(task = %name, request_id = %cx.request_id(), "scheduled task failed: {e}");
     }
 }
@@ -424,6 +502,7 @@ async fn run_leased(
         Ok(Some(held)) => held,
         Ok(None) => {
             debug!(task = %name, %slot, key, "skipping a scheduled run: another replica holds its slot");
+            measure::skipped(name, "lease_held");
             return;
         }
         Err(e) => {
@@ -568,6 +647,65 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn runs_are_measured_by_task_and_outcome_and_skips_by_reason() {
+        let recording = crate::testing::metrics::recording();
+        let slow = Arc::new(Slow {
+            takes: Duration::from_millis(1_500),
+            ..Default::default()
+        });
+        let scheduler = TaskScheduler::default()
+            .with_task(ScheduledTask::new("metrics-slow", slow, "*/1 * * * * * *").unwrap())
+            .with_task(ScheduledTask::new("metrics-failing", Failing, "*/1 * * * * * *").unwrap());
+        let running = tokio::spawn(scheduler.run());
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        running.abort();
+
+        let ours = |name: &str| -> Vec<_> {
+            recording
+                .points(name)
+                .into_iter()
+                .filter(|p| {
+                    matches!(
+                        p.attribute("task"),
+                        Some("metrics-slow" | "metrics-failing")
+                    )
+                })
+                .collect()
+        };
+        let durations = ours("jenny.task.duration");
+        for point in &durations {
+            assert_eq!(point.keys(), ["outcome", "task"]);
+        }
+        assert!(
+            durations
+                .iter()
+                .any(|p| p.attribute("task") == Some("metrics-slow")
+                    && p.attribute("outcome") == Some("ok"))
+        );
+        assert!(
+            durations
+                .iter()
+                .any(|p| p.attribute("task") == Some("metrics-failing")
+                    && p.attribute("outcome") == Some("error"))
+        );
+
+        let successes = ours("jenny.task.last_success");
+        assert!(!successes.is_empty());
+        assert!(
+            successes
+                .iter()
+                .all(|p| p.keys() == ["task"] && p.attribute("task") == Some("metrics-slow"))
+        );
+
+        let skipped = ours("jenny.task.skipped");
+        assert!(!skipped.is_empty(), "the slow task overran its slots");
+        for point in &skipped {
+            assert_eq!(point.keys(), ["reason", "task"]);
+            assert_eq!(point.attribute("reason"), Some("overlap"));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_run_that_overruns_its_interval_is_not_doubled() {
         let slow = Arc::new(Slow {
             takes: Duration::from_millis(2_500),
@@ -704,6 +842,42 @@ mod tests {
         TaskScheduler::default()
             .with_lease(lease.clone(), Duration::from_secs(30), "my-notes")
             .with_task(task)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slot_another_scheduler_holds_counts_as_skipped_lease_held() {
+        let recording = crate::testing::metrics::recording();
+        let lease = Arc::new(crate::memory::MemoryLease::new());
+        let slots = Arc::new(Slots::default());
+        let task =
+            || ScheduledTask::new("metrics-leased", slots.clone(), "*/1 * * * * * *").unwrap();
+        let one = tokio::spawn(leased(&lease, task()).run());
+        let two = tokio::spawn(leased(&lease, task()).run());
+        tokio::time::sleep(Duration::from_millis(3_500)).await;
+        tokio::task::yield_now().await;
+        one.abort();
+        two.abort();
+
+        let skipped: Vec<_> = recording
+            .points("jenny.task.skipped")
+            .into_iter()
+            .filter(|p| p.attribute("task") == Some("metrics-leased"))
+            .collect();
+        assert!(!skipped.is_empty(), "each slot ran on one scheduler only");
+        for point in &skipped {
+            assert_eq!(point.keys(), ["reason", "task"]);
+            assert_eq!(point.attribute("reason"), Some("lease_held"));
+        }
+        let runs = recording
+            .points("jenny.task.duration")
+            .into_iter()
+            .filter(|p| p.attribute("task") == Some("metrics-leased"))
+            .count();
+        assert_eq!(
+            runs,
+            slots.0.lock().unwrap().len(),
+            "every leased run is measured"
+        );
     }
 
     #[tokio::test(start_paused = true)]

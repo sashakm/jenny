@@ -60,42 +60,138 @@ impl AuthenticationConfig {
     }
 }
 
+/// Why a credential was refused, as `jenny.auth.failures` labels it: a fixed set, read
+/// off the error, never its message.
+///
+/// An `Authenticator` of your own counts its refusals with [`count_failure`] and one of
+/// these; `AuthenticationConfig` does so itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FailureReason {
+    /// No credentials where they were required.
+    Missing,
+    /// Not a credential at all: an unknown scheme, a token that does not parse.
+    Malformed,
+    Expired,
+    BadSignature,
+    /// A key id no signing key has, or an API key nobody was issued.
+    UnknownKey,
+    /// Anything else: a wrong issuer or audience, a mechanism that is not enabled, a
+    /// store that could not be read.
+    Other,
+}
+
+impl FailureReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Malformed => "malformed",
+            Self::Expired => "expired",
+            Self::BadSignature => "bad_signature",
+            Self::UnknownKey => "unknown_key",
+            Self::Other => "other",
+        }
+    }
+
+    /// The reason a token was refused, from the error `verify_token` failed with.
+    pub fn of_token_error(error: &anyhow::Error) -> Self {
+        use jsonwebtoken::errors::ErrorKind;
+        let jwt = error
+            .downcast_ref::<jsonwebtoken::errors::Error>()
+            .or_else(|| match error.downcast_ref::<jwk::JwkError>() {
+                Some(jwk::JwkError::JwtError(e)) => Some(e),
+                _ => None,
+            });
+        if let Some(jwt) = jwt {
+            return match jwt.kind() {
+                ErrorKind::ExpiredSignature => Self::Expired,
+                ErrorKind::InvalidSignature => Self::BadSignature,
+                ErrorKind::InvalidToken
+                | ErrorKind::Base64(_)
+                | ErrorKind::Json(_)
+                | ErrorKind::Utf8(_)
+                | ErrorKind::InvalidAlgorithmName
+                | ErrorKind::MissingAlgorithm
+                | ErrorKind::InvalidClaimFormat(_)
+                | ErrorKind::MissingRequiredClaim(_) => Self::Malformed,
+                _ => Self::Other,
+            };
+        }
+        match error.downcast_ref::<jwk::JwkError>() {
+            Some(jwk::JwkError::JwksLookupError()) => Self::UnknownKey,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Count one refused credential. `jenny-rest` counts the ones it refuses before an
+/// authenticator sees them (`missing`, `malformed`) itself.
+pub fn count_failure(reason: FailureReason) {
+    jenny_core::metrics::framework::auth_failure(reason.as_str());
+}
+
 #[async_trait]
 impl Authenticator for AuthenticationConfig {
     async fn authenticate(
         &self,
         credentials: &Credentials,
     ) -> Result<Principal, AuthenticationError> {
+        let (result, reason) = self.verify(credentials).await;
+        if let Some(reason) = reason {
+            count_failure(reason);
+        }
+        result
+    }
+}
+
+impl AuthenticationConfig {
+    /// The principal, or the error and why.
+    async fn verify(
+        &self,
+        credentials: &Credentials,
+    ) -> (
+        Result<Principal, AuthenticationError>,
+        Option<FailureReason>,
+    ) {
+        let refuse = |reason: FailureReason, message: String| {
+            (Err(AuthenticationError(message)), Some(reason))
+        };
         match credentials {
             Credentials::ApiKey(secret) => {
-                let config = self.api_key().ok_or_else(|| {
-                    AuthenticationError("api key authentication is not enabled".to_string())
-                })?;
+                let Some(config) = self.api_key() else {
+                    return refuse(
+                        FailureReason::Other,
+                        "api key authentication is not enabled".to_string(),
+                    );
+                };
                 // Keys are stored hashed, so a leaked store does not leak usable keys.
                 let hashed = sha2::Sha256::digest(secret.as_bytes())
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>();
-                let claims: ApiKeyClaims = config
-                    .get(&hashed)
-                    .await
-                    .map_err(|e| AuthenticationError(e.to_string()))?
-                    .ok_or_else(|| AuthenticationError("unknown api key".to_string()))?;
+                let claims: ApiKeyClaims = match config.get(&hashed).await {
+                    Ok(Some(claims)) => claims,
+                    Ok(None) => {
+                        return refuse(FailureReason::UnknownKey, "unknown api key".to_string());
+                    }
+                    Err(e) => return refuse(FailureReason::Other, e.to_string()),
+                };
                 if claims.is_expired_at(std::time::SystemTime::now()) {
-                    return Err(AuthenticationError("expired api key".to_string()));
+                    return refuse(FailureReason::Expired, "expired api key".to_string());
                 }
-                Ok(Principal::from(claims))
+                (Ok(Principal::from(claims)), None)
             }
             Credentials::JsonWebToken(token) => {
-                let config = self.jwt().ok_or_else(|| {
-                    AuthenticationError("jwt authentication is not enabled".to_string())
-                })?;
-                let claims = config
-                    .verify_token(token)
-                    .await
-                    .map_err(|e| AuthenticationError(e.to_string()))?
-                    .claims;
-                Ok(Principal::from(claims))
+                let Some(config) = self.jwt() else {
+                    return refuse(
+                        FailureReason::Other,
+                        "jwt authentication is not enabled".to_string(),
+                    );
+                };
+                match config.verify_token(token).await {
+                    Ok(data) => (Ok(Principal::from(data.claims)), None),
+                    Err(e) => refuse(FailureReason::of_token_error(&e), e.to_string()),
+                }
             }
         }
     }
@@ -195,6 +291,83 @@ mod tests {
                 .unwrap()
                 .id(),
             "svc-2"
+        );
+    }
+
+    #[tokio::test]
+    async fn failures_are_counted_by_a_reason_from_a_fixed_set() {
+        let recording = jenny_core::testing::metrics::recording();
+        let expired = sha2::Sha256::digest(b"metrics-old")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let config = AuthenticationConfig::default().with_api_key_enabled(
+            ApiKeyAuthContextConfig::new_static(std::collections::HashMap::from([(
+                expired,
+                r#"{"id":"svc-1","expiration":1}"#.to_string().into_boxed_str(),
+            )])),
+        );
+        let before = |reason: &str| {
+            recording
+                .points("jenny.auth.failures")
+                .iter()
+                .filter(|p| p.attribute("reason") == Some(reason))
+                .count()
+        };
+        let (unknown, old, other) = (before("unknown_key"), before("expired"), before("other"));
+        for key in ["nope-4711", "metrics-old"] {
+            let _ = config.authenticate(&Credentials::ApiKey(key.into())).await;
+        }
+        let _ = config
+            .authenticate(&Credentials::JsonWebToken("not.a.token".into()))
+            .await;
+        assert!(before("unknown_key") > unknown);
+        assert!(before("expired") > old);
+        assert!(before("other") > other, "jwt is not enabled");
+        for point in recording.points("jenny.auth.failures") {
+            assert_eq!(point.keys(), ["reason"]);
+            assert!(
+                [
+                    "missing",
+                    "malformed",
+                    "expired",
+                    "bad_signature",
+                    "unknown_key",
+                    "other"
+                ]
+                .contains(&point.attribute("reason").unwrap()),
+                "{point:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn token_errors_map_onto_reasons() {
+        use jsonwebtoken::errors::{Error, ErrorKind};
+        let reason = |kind: ErrorKind| {
+            FailureReason::of_token_error(&anyhow::Error::from(Error::from(kind)))
+        };
+        assert_eq!(reason(ErrorKind::ExpiredSignature), FailureReason::Expired);
+        assert_eq!(
+            reason(ErrorKind::InvalidSignature),
+            FailureReason::BadSignature
+        );
+        assert_eq!(reason(ErrorKind::InvalidToken), FailureReason::Malformed);
+        assert_eq!(reason(ErrorKind::InvalidIssuer), FailureReason::Other);
+        assert_eq!(
+            FailureReason::of_token_error(&anyhow::Error::from(jwk::JwkError::JwksLookupError())),
+            FailureReason::UnknownKey
+        );
+        assert_eq!(
+            FailureReason::of_token_error(&anyhow::Error::from(jwk::JwkError::JwtError(
+                Error::from(ErrorKind::ExpiredSignature)
+            ))),
+            FailureReason::Expired
+        );
+        let malformed = jsonwebtoken::decode_header("not-a-token").unwrap_err();
+        assert_eq!(
+            FailureReason::of_token_error(&anyhow::Error::from(malformed)),
+            FailureReason::Malformed
         );
     }
 

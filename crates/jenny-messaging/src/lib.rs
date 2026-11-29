@@ -56,6 +56,7 @@ pub mod health;
 pub mod inbound;
 pub mod kv;
 pub mod lease;
+mod metrics;
 pub mod nats;
 mod rotation;
 

@@ -422,6 +422,13 @@ impl Postgres {
         Ok(())
     }
 
+    /// Record `db.client.connection.count`, the pool's idle and used connections. The
+    /// runtime calls this every few seconds while it serves; a pool of your own needs a
+    /// timer of your own.
+    pub fn record_pool_metrics(&self) {
+        crate::metrics::sample_pool(&self.inner.pool);
+    }
+
     /// Readiness for this pool: a `SELECT 1` round trip.
     pub fn health_check(&self) -> DatabaseCheck {
         DatabaseCheck::new("postgres", self.inner.pool.clone())

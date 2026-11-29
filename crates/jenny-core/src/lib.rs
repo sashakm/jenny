@@ -9,6 +9,7 @@
 //! | [`domain`] | the hexagon itself | `domain/`, `application/`, adapters, composition root |
 //! | [`port`] | the boundary — ports are traits | `domain/`, `application/`, adapters, composition root |
 //! | [`task`] | clock-driven inbound adapter | adapters, composition root |
+//! | [`metrics`] | counters, histograms and gauges, and the recorder hook | everywhere |
 //! | [`memory`] | in-memory store, blob store and lease, driven adapters, and `Queryable`, the criteria evaluator | tests, composition root, other stores |
 //! | [`testing`] | test doubles for the shipped ports | tests |
 //!
@@ -40,6 +41,7 @@
 
 pub mod domain;
 pub mod memory;
+pub mod metrics;
 pub mod port;
 pub mod task;
 pub mod testing;

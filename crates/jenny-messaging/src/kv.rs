@@ -450,104 +450,119 @@ impl<A: Aggregate> NatsKv<A> {
 #[async_trait]
 impl<A: Aggregate> Store<A> for NatsKv<A> {
     async fn find(&self, id: &A::Id) -> DomainResult<Option<Loaded<A>>> {
-        let key = key::<A>(id)?;
-        match self.read(&key).await? {
-            Some((_, stored)) => Ok(Some(Loaded::decode(
-                stored.document,
-                Version::new(stored.version),
-            )?)),
-            None => Ok(None),
-        }
+        jenny_core::metrics::framework::store_operation(&self.bucket.name, "load", async move {
+            let key = key::<A>(id)?;
+            match self.read(&key).await? {
+                Some((_, stored)) => Ok(Some(Loaded::decode(
+                    stored.document,
+                    Version::new(stored.version),
+                )?)),
+                None => Ok(None),
+            }
+        })
+        .await
     }
 
     async fn insert(&self, aggregate: A) -> DomainResult<Loaded<A>> {
-        let key = key::<A>(&aggregate.id())?;
-        let value = Self::value(encode(&aggregate)?, Version::FIRST)?;
-        match self.store().await?.create(&key, value).await {
-            Ok(_) => Loaded::written(aggregate, Version::FIRST),
-            Err(e) if e.kind() == kv::CreateErrorKind::AlreadyExists => Err(DomainError::conflict(
-                format!("{} {key} already exists", A::KIND),
-            )),
-            Err(e) => Err(DomainError::internal(format!(
-                "writing `{key}` to NATS bucket: {e}"
-            ))),
-        }
+        jenny_core::metrics::framework::store_operation(&self.bucket.name, "insert", async move {
+            let key = key::<A>(&aggregate.id())?;
+            let value = Self::value(encode(&aggregate)?, Version::FIRST)?;
+            match self.store().await?.create(&key, value).await {
+                Ok(_) => Loaded::written(aggregate, Version::FIRST),
+                Err(e) if e.kind() == kv::CreateErrorKind::AlreadyExists => Err(
+                    DomainError::conflict(format!("{} {key} already exists", A::KIND)),
+                ),
+                Err(e) => Err(DomainError::internal(format!(
+                    "writing `{key}` to NATS bucket: {e}"
+                ))),
+            }
+        })
+        .await
     }
 
     async fn save(&self, aggregate: Loaded<A>) -> DomainResult<Loaded<A>> {
-        let key = key::<A>(&aggregate.id())?;
-        let read_at = aggregate.version();
-        let Some((revision, stored)) = self.read(&key).await? else {
-            return Err(DomainError::not_found());
-        };
-        let current = Version::new(stored.version);
-        if current != read_at {
-            return Err(stale_write::<A>(&key, read_at, current));
-        }
-        let next = read_at.next();
-        let value = Self::value(aggregate.document()?, next)?;
-        match self.store().await?.update(&key, value, revision).await {
-            Ok(_) => Loaded::written(aggregate.into_inner(), next),
-            // Someone wrote between the read and this update.
-            Err(e) if e.kind() == kv::UpdateErrorKind::WrongLastRevision => {
-                Err(stale_write::<A>(&key, read_at, next))
+        jenny_core::metrics::framework::store_operation(&self.bucket.name, "save", async move {
+            let key = key::<A>(&aggregate.id())?;
+            let read_at = aggregate.version();
+            let Some((revision, stored)) = self.read(&key).await? else {
+                return Err(DomainError::not_found());
+            };
+            let current = Version::new(stored.version);
+            if current != read_at {
+                return Err(stale_write::<A>(&key, read_at, current));
             }
-            Err(e) => Err(DomainError::internal(format!(
-                "writing `{key}` to NATS bucket: {e}"
-            ))),
-        }
+            let next = read_at.next();
+            let value = Self::value(aggregate.document()?, next)?;
+            match self.store().await?.update(&key, value, revision).await {
+                Ok(_) => Loaded::written(aggregate.into_inner(), next),
+                // Someone wrote between the read and this update.
+                Err(e) if e.kind() == kv::UpdateErrorKind::WrongLastRevision => {
+                    Err(stale_write::<A>(&key, read_at, next))
+                }
+                Err(e) => Err(DomainError::internal(format!(
+                    "writing `{key}` to NATS bucket: {e}"
+                ))),
+            }
+        })
+        .await
     }
 
     async fn remove(&self, id: &A::Id, expected: Option<Version>) -> DomainResult<A> {
-        let key = key::<A>(id)?;
-        let Some((revision, stored)) = self.read(&key).await? else {
-            return Err(DomainError::not_found());
-        };
-        let current = Version::new(stored.version);
-        expect_version::<A>(id, expected, current)?;
-        let aggregate = Loaded::<A>::decode(stored.document, current)?.into_inner();
-        match self
-            .store()
-            .await?
-            .delete_expect_revision(&key, Some(revision))
-            .await
-        {
-            Ok(()) => Ok(aggregate),
-            Err(e) if e.kind() == kv::UpdateErrorKind::WrongLastRevision => {
-                Err(DomainError::conflict(format!(
-                    "{} {key} changed while it was being removed",
-                    A::KIND
-                )))
+        jenny_core::metrics::framework::store_operation(&self.bucket.name, "remove", async move {
+            let key = key::<A>(id)?;
+            let Some((revision, stored)) = self.read(&key).await? else {
+                return Err(DomainError::not_found());
+            };
+            let current = Version::new(stored.version);
+            expect_version::<A>(id, expected, current)?;
+            let aggregate = Loaded::<A>::decode(stored.document, current)?.into_inner();
+            match self
+                .store()
+                .await?
+                .delete_expect_revision(&key, Some(revision))
+                .await
+            {
+                Ok(()) => Ok(aggregate),
+                Err(e) if e.kind() == kv::UpdateErrorKind::WrongLastRevision => {
+                    Err(DomainError::conflict(format!(
+                        "{} {key} changed while it was being removed",
+                        A::KIND
+                    )))
+                }
+                Err(e) => Err(DomainError::internal(format!(
+                    "removing `{key}` from NATS bucket: {e}"
+                ))),
             }
-            Err(e) => Err(DomainError::internal(format!(
-                "removing `{key}` from NATS bucket: {e}"
-            ))),
-        }
+        })
+        .await
     }
 
     async fn list(&self, criteria: &Criteria) -> DomainResult<Vec<A>> {
-        let store = self.store().await?;
-        let mut keys: Vec<String> = store
-            .keys()
-            .await
-            .map_err(|e| DomainError::internal(format!("listing NATS bucket keys: {e}")))?
-            .try_collect()
-            .await
-            .map_err(|e| DomainError::internal(format!("listing NATS bucket keys: {e}")))?;
-        // Key order, so ties in a sort come back the same way on every page.
-        keys.sort();
-        let mut documents = Vec::with_capacity(keys.len());
-        for key in keys {
-            // A key removed since it was listed is simply not there any more.
-            if let Some((_, stored)) = self.read(&key).await? {
-                documents.push((Version::new(stored.version), stored.document));
+        jenny_core::metrics::framework::store_operation(&self.bucket.name, "list", async move {
+            let store = self.store().await?;
+            let mut keys: Vec<String> = store
+                .keys()
+                .await
+                .map_err(|e| DomainError::internal(format!("listing NATS bucket keys: {e}")))?
+                .try_collect()
+                .await
+                .map_err(|e| DomainError::internal(format!("listing NATS bucket keys: {e}")))?;
+            // Key order, so ties in a sort come back the same way on every page.
+            keys.sort();
+            let mut documents = Vec::with_capacity(keys.len());
+            for key in keys {
+                // A key removed since it was listed is simply not there any more.
+                if let Some((_, stored)) = self.read(&key).await? {
+                    documents.push((Version::new(stored.version), stored.document));
+                }
             }
-        }
-        self.queryable
-            .select(criteria, documents)?
-            .into_iter()
-            .map(|(version, document)| Ok(Loaded::<A>::decode(document, version)?.into_inner()))
-            .collect()
+            self.queryable
+                .select(criteria, documents)?
+                .into_iter()
+                .map(|(version, document)| Ok(Loaded::<A>::decode(document, version)?.into_inner()))
+                .collect()
+        })
+        .await
     }
 }
 

@@ -1,10 +1,11 @@
 //! The note use cases.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use jenny::port::Blob;
 use jenny::{
-    Context, Criteria, DomainError, DomainResult, Events, Loaded, StoreExt, Version, use_cases,
+    Context, Criteria, DomainError, DomainResult, Events, Loaded, PrincipalKind, StoreExt, Version,
+    metrics, use_cases,
 };
 
 use crate::domain::model::{Note, NoteId};
@@ -24,6 +25,14 @@ pub struct Notes {
     links: Arc<dyn NoteLinks>,
     events: Events,
 }
+
+/// A metric of the service's own, under its meter. Made once, wherever is convenient:
+/// it binds to the telemetry backend on its first recording once there is one.
+static ARCHIVED: LazyLock<metrics::Counter> = LazyLock::new(|| {
+    metrics::counter("notes.archived", "{note}")
+        .description("Notes archived, by who asked: a user, or the service itself")
+        .build()
+});
 
 /// Where a note's attachment is kept. One per note, so the note's id is the key.
 fn attachment_key(id: NoteId) -> String {
@@ -96,6 +105,12 @@ impl Notes {
             .change(&id, Note::archive)
             .raising(&self.events, cx)
             .await?;
+        // A label from a set of two, never the note's id or the caller's.
+        let by = match cx.principal().map(|p| p.kind()) {
+            Some(PrincipalKind::System) => "system",
+            _ => "user",
+        };
+        ARCHIVED.add(1, &[("by", by)]);
         Ok(())
     }
 

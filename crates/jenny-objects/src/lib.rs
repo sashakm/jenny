@@ -93,6 +93,8 @@ pub struct ObjectBlobs {
     /// Joined in front of every key, from an `s3://bucket/prefix` URL.
     prefix: Option<String>,
     describe: String,
+    /// What metrics and spans call it: the bucket, or `describe` for other backends.
+    name: String,
 }
 
 impl ObjectBlobs {
@@ -133,6 +135,7 @@ impl ObjectBlobs {
                 signer: Some(s3),
                 prefix: (!prefix.is_empty()).then(|| prefix.to_string()),
                 describe: format!("s3://{bucket}"),
+                name: bucket.to_string(),
             });
         }
         if let Some(directory) = url.strip_prefix("file://") {
@@ -151,11 +154,13 @@ impl ObjectBlobs {
 
     /// Any `object_store` backend you built yourself. It hands out no signed URLs.
     pub fn new(store: Arc<dyn ObjectStore>, describe: impl Into<String>) -> Self {
+        let describe = describe.into();
         Self {
             store,
             signer: None,
             prefix: None,
-            describe: describe.into(),
+            name: describe.clone(),
+            describe,
         }
     }
 
@@ -257,80 +262,102 @@ impl ObjectBlobs {
 #[async_trait]
 impl Blobs for ObjectBlobs {
     async fn put(&self, key: &str, blob: Blob) -> DomainResult<BlobInfo> {
-        self.write(key, blob, PutMode::Overwrite).await
+        jenny_core::metrics::framework::store_operation(&self.name, "put", async move {
+            self.write(key, blob, PutMode::Overwrite).await
+        })
+        .await
     }
 
     async fn put_if_absent(&self, key: &str, blob: Blob) -> DomainResult<BlobInfo> {
-        self.write(key, blob, PutMode::Create).await
+        jenny_core::metrics::framework::store_operation(&self.name, "put", async move {
+            self.write(key, blob, PutMode::Create).await
+        })
+        .await
     }
 
     async fn put_if_match(&self, key: &str, blob: Blob, etag: &str) -> DomainResult<BlobInfo> {
-        let version = UpdateVersion {
-            e_tag: Some(etag.to_string()),
-            version: None,
-        };
-        self.write(key, blob, PutMode::Update(version)).await
+        jenny_core::metrics::framework::store_operation(&self.name, "put", async move {
+            let version = UpdateVersion {
+                e_tag: Some(etag.to_string()),
+                version: None,
+            };
+            self.write(key, blob, PutMode::Update(version)).await
+        })
+        .await
     }
 
     async fn get(&self, key: &str) -> DomainResult<Option<(Blob, BlobInfo)>> {
-        let path = self.path(key)?;
-        let result = match self.store.get(&path).await {
-            Ok(result) => result,
-            Err(object_store::Error::NotFound { .. }) => return Ok(None),
-            Err(e) => return Err(self.failure(key, e)),
-        };
-        let info = self.info(&result.meta);
-        let content_type = result
-            .attributes
-            .get(&Attribute::ContentType)
-            .map(|value| value.to_string());
-        let bytes = result.bytes().await.map_err(|e| self.failure(key, e))?;
-        let mut blob = Blob::new(bytes);
-        if let Some(content_type) = content_type {
-            blob = blob.with_content_type(content_type);
-        }
-        Ok(Some((blob, info)))
+        jenny_core::metrics::framework::store_operation(&self.name, "get", async move {
+            let path = self.path(key)?;
+            let result = match self.store.get(&path).await {
+                Ok(result) => result,
+                Err(object_store::Error::NotFound { .. }) => return Ok(None),
+                Err(e) => return Err(self.failure(key, e)),
+            };
+            let info = self.info(&result.meta);
+            let content_type = result
+                .attributes
+                .get(&Attribute::ContentType)
+                .map(|value| value.to_string());
+            let bytes = result.bytes().await.map_err(|e| self.failure(key, e))?;
+            let mut blob = Blob::new(bytes);
+            if let Some(content_type) = content_type {
+                blob = blob.with_content_type(content_type);
+            }
+            Ok(Some((blob, info)))
+        })
+        .await
     }
 
     async fn head(&self, key: &str) -> DomainResult<Option<BlobInfo>> {
-        let path = self.path(key)?;
-        match self.store.head(&path).await {
-            Ok(meta) => Ok(Some(self.info(&meta))),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(e) => Err(self.failure(key, e)),
-        }
+        jenny_core::metrics::framework::store_operation(&self.name, "head", async move {
+            let path = self.path(key)?;
+            match self.store.head(&path).await {
+                Ok(meta) => Ok(Some(self.info(&meta))),
+                Err(object_store::Error::NotFound { .. }) => Ok(None),
+                Err(e) => Err(self.failure(key, e)),
+            }
+        })
+        .await
     }
 
     async fn delete(&self, key: &str) -> DomainResult<()> {
-        let path = self.path(key)?;
-        match self.store.delete(&path).await {
-            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
-            Err(e) => Err(self.failure(key, e)),
-        }
+        jenny_core::metrics::framework::store_operation(&self.name, "delete", async move {
+            let path = self.path(key)?;
+            match self.store.delete(&path).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+                Err(e) => Err(self.failure(key, e)),
+            }
+        })
+        .await
     }
 
     async fn list(&self, prefix: &str) -> DomainResult<Vec<BlobInfo>> {
-        let prefix = prefix.trim_matches('/');
-        let under = match (&self.prefix, prefix) {
-            (None, "") => None,
-            (Some(own), "") => Some(own.clone()),
-            (None, prefix) => Some(prefix.to_string()),
-            (Some(own), prefix) => Some(format!("{own}/{prefix}")),
-        };
-        let under = under
-            .map(|under| {
-                Path::parse(&under).map_err(|e| DomainError::invalid(format!("`{prefix}`: {e}")))
-            })
-            .transpose()?;
-        let metas: Vec<ObjectMeta> = self
-            .store
-            .list(under.as_ref())
-            .try_collect()
-            .await
-            .map_err(|e| self.failure(prefix, e))?;
-        let mut infos: Vec<BlobInfo> = metas.iter().map(|meta| self.info(meta)).collect();
-        infos.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(infos)
+        jenny_core::metrics::framework::store_operation(&self.name, "list", async move {
+            let prefix = prefix.trim_matches('/');
+            let under = match (&self.prefix, prefix) {
+                (None, "") => None,
+                (Some(own), "") => Some(own.clone()),
+                (None, prefix) => Some(prefix.to_string()),
+                (Some(own), prefix) => Some(format!("{own}/{prefix}")),
+            };
+            let under = under
+                .map(|under| {
+                    Path::parse(&under)
+                        .map_err(|e| DomainError::invalid(format!("`{prefix}`: {e}")))
+                })
+                .transpose()?;
+            let metas: Vec<ObjectMeta> = self
+                .store
+                .list(under.as_ref())
+                .try_collect()
+                .await
+                .map_err(|e| self.failure(prefix, e))?;
+            let mut infos: Vec<BlobInfo> = metas.iter().map(|meta| self.info(meta)).collect();
+            infos.sort_by(|a, b| a.key.cmp(&b.key));
+            Ok(infos)
+        })
+        .await
     }
 
     async fn signed_url(
@@ -427,6 +454,41 @@ mod tests {
         );
         blobs.delete("a/b.txt").await.unwrap();
         assert!(blobs.get("a/b.txt").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn operations_are_measured_by_store_and_operation_never_by_key() {
+        let recording = jenny_core::testing::metrics::recording();
+        let blobs = ObjectBlobs::new(Arc::new(InMemory::new()), "metrics-test");
+        blobs
+            .put("notes/4711.txt", Blob::new(b"1".to_vec()))
+            .await
+            .unwrap();
+        blobs.get("notes/4711.txt").await.unwrap();
+        blobs.head("notes/4711.txt").await.unwrap();
+        blobs.list("notes").await.unwrap();
+        blobs.delete("notes/4711.txt").await.unwrap();
+
+        let points: Vec<_> = recording
+            .points("jenny.store.operation.duration")
+            .into_iter()
+            .filter(|p| p.attribute("jenny.store") == Some("metrics-test"))
+            .collect();
+        let operations: std::collections::BTreeSet<_> = points
+            .iter()
+            .map(|p| {
+                assert_eq!(p.keys(), ["jenny.operation", "jenny.store", "outcome"]);
+                assert!(p.attributes.values().all(|v| !v.contains("4711")), "{p:?}");
+                p.attribute("jenny.operation").unwrap()
+            })
+            .collect();
+        assert_eq!(operations, ["delete", "get", "head", "list", "put"].into());
+    }
+
+    #[test]
+    fn an_s3_store_is_named_after_its_bucket() {
+        let blobs = ObjectBlobs::from_url("s3://attachments/notes", &BTreeMap::new()).unwrap();
+        assert_eq!(blobs.name, "attachments");
     }
 
     #[tokio::test]

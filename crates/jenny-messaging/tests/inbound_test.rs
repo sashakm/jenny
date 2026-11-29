@@ -672,3 +672,60 @@ async fn more_in_flight_handles_concurrently_and_shutdown_settles_everything() {
     assert_eq!(db.pending().await.1, 0);
     db.delete().await;
 }
+
+#[tokio::test]
+async fn deliveries_are_counted_by_the_bound_subject_not_the_publishers_headers() {
+    let recording = jenny_core::testing::metrics::recording();
+    let Some(db) = Fixture::new().await else {
+        return;
+    };
+    let (handler, mut seen) = reporting(|_, attempt| {
+        if attempt < 2 {
+            Err(DomainError::internal("the database blinked"))
+        } else {
+            Ok(())
+        }
+    });
+    let adapter = db
+        .adapter()
+        .on(SubjectBinding::new("orders.created"), handler);
+    let config: InboundConfig =
+        serde_json::from_value(serde_json::json!({ "backoff": [1] })).unwrap();
+    let (stop, running) = db.consume(&adapter, &config).await;
+    db.publish(
+        "orders.created",
+        serde_json::json!({ "id": 4711 }),
+        &[(jenny_messaging::headers::EVENT_NAME, "forged-4711")],
+    )
+    .await;
+    next(&mut seen).await;
+    next(&mut seen).await;
+    eventually(async || db.pending().await == (0, 0)).await;
+    stop.send(true).unwrap();
+    running.await.unwrap();
+
+    let subject = db.subject("orders.created");
+    let ours = |name: &str| -> Vec<_> {
+        recording
+            .points(name)
+            .into_iter()
+            .filter(|p| p.attribute("jenny.event.name") == Some(subject.as_str()))
+            .collect()
+    };
+    let delivered = ours("jenny.events.delivered");
+    assert_eq!(delivered.len(), 2, "{delivered:?}");
+    let failures = ours("jenny.events.handler_failures");
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    for point in delivered.iter().chain(&failures) {
+        assert_eq!(point.keys(), ["jenny.event.name", "jenny.events.source"]);
+        assert_eq!(point.attribute("jenny.events.source"), Some("jetstream"));
+    }
+    assert!(
+        recording
+            .all()
+            .iter()
+            .all(|p| p.attributes.values().all(|v| !v.contains("forged"))),
+        "a header the publisher wrote never becomes a label"
+    );
+    db.delete().await;
+}

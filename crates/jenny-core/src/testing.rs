@@ -67,6 +67,132 @@ impl EventPublisher for RecordedEvents {
     }
 }
 
+/// A [`MetricsRecorder`](crate::metrics::MetricsRecorder) that keeps every measurement,
+/// for tests that check what an adapter records and with which attributes.
+///
+/// The recorder is process-wide and the first one installed wins, so a test binary
+/// shares one [`Recording`](metrics::Recording): [`recording`](metrics::recording) installs it on first
+/// call. Tests running beside each other record into it at the same time, so check
+/// attribute *keys*, or filter on a value only your test uses.
+///
+/// ```
+/// use jenny_core::{metrics, testing};
+///
+/// let recording = testing::metrics::recording();
+/// let placed = metrics::counter("orders.placed", "{order}").build();
+/// placed.add(1, &[("channel", "web")]);
+///
+/// let points = recording.points("orders.placed");
+/// assert_eq!(points[0].keys(), ["channel"]);
+/// ```
+pub mod metrics {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use crate::metrics::{
+        Attribute, Descriptor, Instrument, Kind, MetricsRecorder, Scope, Value,
+        install_metrics_recorder,
+    };
+
+    /// One recorded measurement.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Point {
+        pub name: String,
+        pub scope: Scope,
+        pub kind: Kind,
+        pub unit: String,
+        pub value: Value,
+        pub attributes: BTreeMap<&'static str, String>,
+    }
+
+    impl Point {
+        /// The attribute keys, sorted.
+        pub fn keys(&self) -> Vec<&'static str> {
+            self.attributes.keys().copied().collect()
+        }
+
+        /// The value of attribute `key`.
+        pub fn attribute(&self, key: &str) -> Option<&str> {
+            self.attributes.get(key).map(String::as_str)
+        }
+    }
+
+    /// Every measurement recorded in this process since [`recording`] was first called.
+    #[derive(Debug, Default)]
+    pub struct Recording(Mutex<Vec<Point>>);
+
+    impl Recording {
+        /// Every point of the metric `name`, in the order recorded.
+        pub fn points(&self, name: &str) -> Vec<Point> {
+            self.lock()
+                .iter()
+                .filter(|point| point.name == name)
+                .cloned()
+                .collect()
+        }
+
+        /// Every point recorded so far.
+        pub fn all(&self) -> Vec<Point> {
+            self.lock().clone()
+        }
+
+        fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Point>> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+    }
+
+    struct Recorder(Arc<Recording>);
+
+    struct Recorded {
+        descriptor: Descriptor,
+        into: Arc<Recording>,
+    }
+
+    impl MetricsRecorder for Recorder {
+        fn instrument(&self, descriptor: &Descriptor) -> Arc<dyn Instrument> {
+            Arc::new(Recorded {
+                descriptor: descriptor.clone(),
+                into: self.0.clone(),
+            })
+        }
+    }
+
+    impl Instrument for Recorded {
+        fn record(&self, value: Value, attributes: &[Attribute]) {
+            self.into.lock().push(Point {
+                name: self.descriptor.name.to_string(),
+                scope: self.descriptor.scope,
+                kind: self.descriptor.kind,
+                unit: self.descriptor.unit.to_string(),
+                value,
+                attributes: attributes
+                    .iter()
+                    .map(|(key, value)| (*key, value.to_string()))
+                    .collect(),
+            });
+        }
+    }
+
+    static RECORDING: OnceLock<Arc<Recording>> = OnceLock::new();
+
+    /// Install the recording recorder, once per process, and return what it recorded.
+    ///
+    /// Panics when another recorder was installed first: its measurements would never
+    /// reach the recording.
+    pub fn recording() -> &'static Recording {
+        RECORDING.get_or_init(|| {
+            let recording = Arc::new(Recording::default());
+            assert!(
+                install_metrics_recorder(Recorder(recording.clone())),
+                "another metrics recorder was installed before the test recording"
+            );
+            recording
+        })
+    }
+}
+
 /// The contract every [`Lease`](crate::port::Lease) keeps, as one function each adapter's
 /// tests call against its backend. Not API: it panics on the first broken rule.
 #[doc(hidden)]

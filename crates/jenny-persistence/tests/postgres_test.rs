@@ -610,3 +610,136 @@ async fn a_table_without_what_the_store_needs_stops_the_service_at_startup() {
         .await
         .unwrap();
 }
+
+/// Every point of `metric` on `table`, whichever label names it.
+fn points_on(metric: &str, label: &str, table: &str) -> Vec<jenny_core::testing::metrics::Point> {
+    jenny_core::testing::metrics::recording()
+        .points(metric)
+        .into_iter()
+        .filter(|p| p.attribute(label) == Some(table))
+        .collect()
+}
+
+/// No attribute value of `points` is an id or a value the test stored.
+fn assert_no_values(points: &[jenny_core::testing::metrics::Point]) {
+    for point in points {
+        for value in point.attributes.values() {
+            assert!(
+                !["4711", "secret-title", "Ada"]
+                    .iter()
+                    .any(|v| value.contains(v)),
+                "{point:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn store_and_statement_metrics_carry_names_never_ids() {
+    jenny_core::testing::metrics::recording();
+    let Some(db) = Fixture::new().await else {
+        return;
+    };
+    db.notes
+        .insert(Note::new(4711, "secret-title", 1, "Ada"))
+        .await
+        .unwrap();
+    db.notes.change(&4711, Note::archive).await.unwrap();
+    assert!(db.notes.find(&1).await.unwrap().is_none());
+    db.notes.list(&Criteria::default()).await.unwrap();
+    db.notes.remove(&4711, None).await.unwrap();
+    assert!(db.notes.remove(&4711, None).await.is_err());
+
+    let store = points_on("jenny.store.operation.duration", "jenny.store", &db.table);
+    for point in &store {
+        assert_eq!(point.keys(), ["jenny.operation", "jenny.store", "outcome"]);
+    }
+    let operations: std::collections::BTreeSet<_> = store
+        .iter()
+        .map(|p| p.attribute("jenny.operation").unwrap())
+        .collect();
+    assert_eq!(
+        operations,
+        ["insert", "list", "load", "remove", "save"].into()
+    );
+    assert!(
+        store
+            .iter()
+            .any(|p| p.attribute("outcome") == Some("not_found")),
+        "{store:?}"
+    );
+
+    let statements = points_on(
+        "db.client.operation.duration",
+        "db.collection.name",
+        &db.table,
+    );
+    for point in &statements {
+        assert_eq!(
+            point.keys(),
+            ["db.collection.name", "db.operation.name", "outcome"]
+        );
+        assert!(
+            point
+                .attribute("db.operation.name")
+                .unwrap()
+                .starts_with("documents."),
+            "{point:?}"
+        );
+    }
+    assert!(
+        statements
+            .iter()
+            .any(|p| p.attribute("db.operation.name") == Some("documents.load"))
+    );
+    assert_no_values(&store);
+    assert_no_values(&statements);
+
+    db.postgres.record_pool_metrics();
+    let connections =
+        jenny_core::testing::metrics::recording().points("db.client.connection.count");
+    let states: std::collections::BTreeSet<_> = connections
+        .iter()
+        .map(|p| {
+            assert_eq!(p.keys(), ["db.client.connection.state"]);
+            p.attribute("db.client.connection.state").unwrap()
+        })
+        .collect();
+    assert_eq!(states, ["idle", "used"].into());
+    db.drop_table().await;
+}
+
+#[tokio::test]
+async fn a_table_store_is_measured_like_a_document_store() {
+    jenny_core::testing::metrics::recording();
+    let Some(db) = TableFixture::new().await else {
+        return;
+    };
+    db.notes
+        .insert(Note::new(4711, "secret-title", 1, "Ada"))
+        .await
+        .unwrap();
+    db.notes.load(&4711).await.unwrap();
+
+    let store = points_on("jenny.store.operation.duration", "jenny.store", &db.table);
+    assert!(!store.is_empty());
+    for point in &store {
+        assert_eq!(point.keys(), ["jenny.operation", "jenny.store", "outcome"]);
+    }
+    let statements = points_on(
+        "db.client.operation.duration",
+        "db.collection.name",
+        &db.table,
+    );
+    let names: std::collections::BTreeSet<_> = statements
+        .iter()
+        .map(|p| p.attribute("db.operation.name").unwrap())
+        .collect();
+    assert!(
+        names.contains("table.insert") && names.contains("table.load"),
+        "{names:?}"
+    );
+    assert_no_values(&store);
+    assert_no_values(&statements);
+    db.drop_table().await;
+}

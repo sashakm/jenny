@@ -446,7 +446,17 @@ impl topmesys::EventConsumer for BusHandler {
             attempt: u64::from(delivery.attempt()).max(1),
             subject: message.topic().text().to_string(),
         };
-        let outcome = self.dispatcher.dispatch(&self.dispatch, &received).await;
+        // The bus carries only this process's events, so their names are its own.
+        let event = received
+            .header(headers::EVENT_NAME)
+            .unwrap_or(&self.pattern)
+            .to_string();
+        let outcome = crate::metrics::delivery(
+            crate::metrics::BUS,
+            &event,
+            self.dispatcher.dispatch(&self.dispatch, &received),
+        )
+        .await;
         if let Some(reason) = outcome.reason() {
             tracing::warn!(
                 pattern = self.pattern,

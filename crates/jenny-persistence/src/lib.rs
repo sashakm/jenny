@@ -52,6 +52,7 @@ mod error;
 pub mod graph;
 pub mod health;
 mod lease;
+mod metrics;
 mod outbox;
 mod postgres;
 mod query_format;

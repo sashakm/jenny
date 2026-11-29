@@ -148,13 +148,19 @@ where
         let required = self.required;
 
         Box::pin(async move {
+            // What is refused here is counted here; what the authenticator refuses, by
+            // the authenticator, which knows why.
             let credentials = match credentials_from_headers(req.headers()) {
                 Ok(Some(credentials)) => credentials,
                 Ok(None) if !required => return inner.call(req).await,
                 Ok(None) => {
+                    jenny_core::metrics::framework::auth_failure("missing");
                     return Ok(Problem::unauthenticated("credentials required").into_response());
                 }
-                Err(e) => return Ok(Problem::unauthenticated(e.to_string()).into_response()),
+                Err(e) => {
+                    jenny_core::metrics::framework::auth_failure("malformed");
+                    return Ok(Problem::unauthenticated(e.to_string()).into_response());
+                }
             };
 
             match authenticator.authenticate(&credentials).await {
@@ -575,6 +581,35 @@ mod tests {
         twice.append(header::AUTHORIZATION, "Bearer a".parse().unwrap());
         twice.append(header::AUTHORIZATION, "Bearer b".parse().unwrap());
         assert!(credentials_from_headers(&twice).is_err());
+    }
+
+    #[tokio::test]
+    async fn refusals_before_the_authenticator_are_counted_missing_or_malformed() {
+        let recording = jenny_core::testing::metrics::recording();
+        let count = |reason: &str| {
+            recording
+                .points("jenny.auth.failures")
+                .iter()
+                .filter(|p| p.attribute("reason") == Some(reason))
+                .inspect(|p| assert_eq!(p.keys(), ["reason"]))
+                .count()
+        };
+        let (missing, malformed) = (count("missing"), count("malformed"));
+        let app = whoami_app().layer(Authentication::required(Arc::new(StaticAuthenticator)));
+        app.clone()
+            .oneshot(http::Request::get("/whoami").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        app.oneshot(
+            http::Request::get("/whoami")
+                .header(header::AUTHORIZATION, "Basic 4711")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(count("missing") > missing);
+        assert!(count("malformed") > malformed);
     }
 
     #[tokio::test]

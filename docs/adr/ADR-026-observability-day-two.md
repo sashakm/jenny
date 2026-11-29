@@ -1,6 +1,6 @@
 # ADR-026: Observability for Day 2 — Meters, Instrumentation, Log Modes
 
-**Status:** Proposed
+**Status:** Accepted — meters and instrumentation built; trace context and log modes not built yet
 **Date:** 2026-11-20
 
 ## Context
@@ -17,84 +17,165 @@ What ADR-008 built:
 What it did not:
 
 - **Meters for services.** ADR-008 keeps OpenTelemetry out of service code, and jenny
-  offers nothing in its place. A service that wants a counter of its own has no
+  offered nothing in its place. A service that wanted a counter of its own had no
   supported way to make one.
-- **Framework instrumentation** beyond use cases: HTTP metrics are designed but not
-  built, and the stores, the outbox, the bus, authentication and tasks report nothing.
+- **Framework instrumentation** beyond use cases: HTTP metrics were designed but not
+  built, and the stores, the outbox, the bus, authentication and tasks reported nothing.
 - **Trace context across boundaries.** `traceparent` is neither extracted nor injected,
   so a trace stops at the service's edge, and at the outbox.
 - **Log modes per sink.** One `log_format` and one `debug` flag apply to every sink at
   once. Human-readable logs on stdout and full-fidelity records to the collector cannot
   be had together.
 
-## Proposal
+## Decision
 
 ### Meters as a jenny primitive
 
-`jenny::metrics`: counters, histograms, up-down counters and gauges, named under the
-service's meter. They follow the pattern `observe_use_cases` already uses. `jenny-core`
-defines the handles and a process-wide recorder hook, and `jenny-server` installs the
-OTel-backed recorder once the meter provider exists. Two things follow:
+`jenny::metrics` (`jenny_core::metrics`) makes counters, histograms, up-down counters
+and gauges:
 
-- the core takes no OpenTelemetry dependency;
-- an instrument made before telemetry starts still records once it has. One made from
-  the global provider before then would stay a no-op for good.
+```rust
+static ARCHIVED: LazyLock<metrics::Counter> = LazyLock::new(|| {
+    metrics::counter("notes.archived", "{note}")
+        .description("Notes archived, by who asked")
+        .build()
+});
+
+ARCHIVED.add(1, &[("by", "user")]);
+```
+
+- `counter`, `histogram` (with optional `boundaries`), `up_down_counter` and `gauge`
+  take a name and a unit; the unit is required by the signature. Each returns a
+  builder with an optional `description`, and `build` makes a cloneable handle.
+- Recording takes `&[(&'static str, V)]` with `V: Into<Cow<'static, str>>`, so a
+  `&'static str` value costs no allocation and a `String` is accepted. The rustdoc
+  warns that values must come from bounded sets.
+- A service's instruments go under its own meter, named after `service_name`. The
+  framework's go under the meter `jenny`, through the `#[doc(hidden)]`
+  `metrics::framework` entry point.
+- `jenny-core` defines the handles and a process-wide `MetricsRecorder` hook,
+  `install_metrics_recorder`, where the first install wins, like `observe_use_cases`.
+  `jenny-server` installs an OpenTelemetry-backed recorder (`telemetry/metrics.rs`)
+  right after the meter provider exists. The core takes no OpenTelemetry dependency,
+  and no adapter does either: they record through the core.
+- A handle binds to the recorder lazily, on its first recording after the recorder is
+  installed. So an instrument made in a `static`, or before telemetry starts, still
+  records. One made from the OpenTelemetry global provider before then would stay a
+  no-op for good. Without a recorder (no telemetry feature), a service's recording
+  does nothing past building the attributes it passed, and the framework checks
+  `metrics::framework::enabled()` and builds none of its own.
+- `jenny_core::testing::metrics::recording` installs a recorder that keeps every
+  measurement, which is what the cardinality tests below record into.
 
 The `metrics` crate (metrics-rs) was considered and not chosen: services would have one
-metric API and the framework another. Units are required. Names follow OpenTelemetry's semantic
-conventions where one exists.
+metric API and the framework another. Names follow OpenTelemetry's semantic conventions
+where one exists. Every duration is a histogram in seconds with
+`metrics::SECONDS_BOUNDARIES`, the buckets `jenny.usecase.duration` already had, which
+keeps its name, labels and buckets.
 
 ### Instrument what the framework owns
 
-| Area | Metrics | Spans |
-|---|---|---|
-| REST | `http.server.request.duration`, `http.server.active_requests`, body sizes, by method, route template and status | per request (exists), named by route template |
-| gRPC (ADR-021) | `rpc.server.duration` | per call |
-| streams (ADR-022) | open streams, messages, drops | per stream |
-| Postgres | pool size, idle, waiting; query duration | per query, statement name only, never values |
-| outbox | relay lag (age of the oldest undelivered row), delivered, failed | write → relay → publish, linked |
-| NATS KV, objects, graph | operation duration and failures | per operation |
-| event bus | published, delivered, handler failures | per delivery |
-| authentication, authorization | failures by reason; denials by policy id | — |
-| tasks | run duration, failures, time of last success | per run |
-| runtime | build info (service and framework version) | — |
+Labels come from bounded sets only: route templates, policy ids, store names. Never
+ids or raw paths: one label from user input is enough to make a metrics backend fall
+over. Each area has a test that records into the test recorder and asserts that the
+attribute keys are exactly the ones below, and that no id or value appears among
+them. For REST, `GET /notes/123` yields `http.route="/notes/{id}"` and no value
+containing `123`.
 
-Labels come from bounded sets only: route templates, policy ids, store names. Never ids
-or raw paths: one label from user input is enough to make a metrics backend fall over.
-Histograms carry exemplars, the trace id of a sampled request, so a slow bucket leads to
-a trace.
+| Metric | Unit | Kind | Labels | Where each label's values come from |
+|---|---|---|---|---|
+| `jenny.usecase.duration` | `s` | histogram | `use_case`, `outcome` | the `#[use_cases]` method name; `ok` or a `DomainError::kind` |
+| `http.server.request.duration` | `s` | histogram | `http.request.method`, `http.route`, `http.response.status_code` | the nine RFC 9110/5789 methods or `_OTHER`; axum's `MatchedPath` template, or `unmatched`; the status |
+| `http.server.active_requests` | `{request}` | up-down counter | `http.request.method`, `http.route` | as above |
+| `http.server.request.body.size` | `By` | histogram | as the duration | as above; recorded when `Content-Length` is declared |
+| `http.server.response.body.size` | `By` | histogram | as the duration | as above; recorded when the size is known before streaming |
+| `db.client.operation.duration` | `s` | histogram | `db.operation.name`, `db.collection.name`, `outcome` | a fixed statement name in code (`documents.load`, `table.save`, `outbox.insert`, `outbox.lock`, `graph.cypher`, …); the table or graph, named in code; `ok` or a `DomainError::kind` |
+| `db.client.connection.count` | `{connection}` | gauge (sampled; the conventions' up-down counter needs every change) | `db.client.connection.state` | `idle` or `used`, sampled every 10 s by the runtime |
+| `jenny.outbox.lag` | `s` | gauge | — | age of the oldest undelivered row, sampled each relay pass |
+| `jenny.outbox.delivered` | `{event}` | counter | — | counted when published, so a row published again after a failed delete counts twice, as delivery is at least once |
+| `jenny.outbox.failed` | `{event}` | counter | — | |
+| `jenny.store.operation.duration` | `s` | histogram | `jenny.store`, `jenny.operation`, `outcome` | the Postgres table, NATS bucket, AGE graph or S3 bucket (another blob backend: its configured description), all named in code or configuration; `load`, `insert`, `save`, `remove`, `list`, `put`, `get`, `head`, `delete`, `query`; `ok` or a `DomainError::kind` |
+| `jenny.events.published` | `{event}` | counter | `jenny.event.name`, `jenny.events.source` | the event's name, a constant of the code that raised it; `bus`, or `jetstream` for what the gateway forwards |
+| `jenny.events.delivered` | `{event}` | counter | as published | on the bus, the event's name (written by this process); on JetStream, the subject the handler was bound to, because the publisher wrote the name header |
+| `jenny.events.handler_failures` | `{event}` | counter | as delivered | as delivered; a failed or undecodable delivery |
+| `jenny.auth.failures` | `{request}` | counter | `reason` | `missing`, `malformed`, `expired`, `bad_signature`, `unknown_key`, `other` |
+| `jenny.authz.denials` | `{request}` | counter | `policy`, `action` | the determining Cedar policy id, or `default`; an action a policy names by id, else `other`, which is every action under a policy with `action` unconstrained or constrained to an action group |
+| `jenny.task.duration` | `s` | histogram | `task`, `outcome` | the task's name in code; `ok`, a `DomainError::kind`, or `error` |
+| `jenny.task.last_success` | `s` | gauge | `task` | Unix seconds of the last run that succeeded |
+| `jenny.task.skipped` | `{run}` | counter | `task`, `reason` | `overlap`, the previous run is still going; `lease_held`, another replica holds the slot's lease (ADR-029) |
+| `jenny.build.info` | `{build}` | gauge | `service.version`, `jenny.version` | the service identity and the framework's version |
 
-### Trace context everywhere
+Where they come from:
 
-W3C `traceparent` and `tracestate` are extracted on REST, gRPC and streams, written into
-event headers by an enricher (ADR-032), stored with outbox rows, and restored by the
-relay. A trace then spans request → commit → relay → consumer.
+- **REST.** `jenny_rest::HttpMetrics` is a tower layer. The runtime applies it to the
+  REST adapters and the API listener's 404s, and not to the framework's endpoint
+  groups. The request span is named `<METHOD> <route template>` (`otel.name`), or just
+  the method when nothing matched, and records `http.route`.
+- **Postgres.** Every statement of the document and table stores, the outbox and the
+  graph is a span named by its statement name, with no statement text and no bound
+  value. sqlx 0.9 exposes the pool's size and idle count but no count of tasks waiting
+  for a connection, so there is no pending-requests metric. It is left out rather than
+  emulated. `Postgres::record_pool_metrics` samples a pool of your own.
+- **Stores** record `jenny.store.operation.duration` and a span per operation through
+  `metrics::framework::store_operation`. `Memory` and `MemoryBlobs` are test doubles
+  and record nothing.
+- **Authentication.** `AuthenticationConfig` reads the reason off the JWT, JWKS and
+  API-key errors (`FailureReason`) without changing their types. The REST
+  authentication layer counts the `missing` and `malformed` it refuses before any
+  authenticator runs. An `Authenticator` of your own counts its refusals with
+  `jenny_security::authentication::count_failure` and a `FailureReason`.
+- **Authorization.** Only the action ids the loaded policies name are labels.
+  Anything else, such as a method a client made up, is `other`, so a request cannot
+  add series.
+- **Spans** per store operation, statement, delivery (`process <event>`) and relay pass
+  are at `debug` level, like the request span, so a default `info` filter neither
+  prints nor exports them. Task runs are `info`, as use cases are. Which sink gets
+  which level is the log-modes part below.
 
-### Log modes per sink
+gRPC (`rpc.server.duration`, ADR-021) and streams (open streams, messages, drops,
+ADR-022) get their rows when those adapters land.
 
-```yaml
-telemetry:
-  logs:
-    stdout: { format: pretty, level: info }  # pretty | compact | json
-    otlp:   { level: debug }                 # every record, with span context
-```
+### Decided, built in later issues
 
-Each sink gets its own filter, in `RUST_LOG` syntax, and stdout its own format. A
-human-readable line carries a short trace id, so a line on a terminal leads to its
-trace. OTLP can be sent over HTTP/protobuf as well as gRPC (`otlp.protocol`), because
-some proxies and agents only pass HTTP.
+- **Trace context everywhere.** W3C `traceparent` and `tracestate` are extracted on
+  REST, gRPC and streams, written into event headers by an enricher (ADR-032), stored
+  with outbox rows, and restored by the relay. A trace then spans
+  request → commit → relay → consumer. Each scheduled task run starts a root trace of
+  its own rather than linking to whatever scheduled it.
+- **Log modes per sink.**
 
-## Open questions
+  ```yaml
+  telemetry:
+    logs:
+      stdout: { format: pretty, level: info }  # pretty | compact | json
+      otlp:   { level: debug }                 # every record, with span context
+  ```
 
-- Keep `telemetry-loki`? With OTLP through Alloy to Loki as the documented path, direct
-  push is a second way to do the same thing. Proposal: remove it.
-- Head sampling in jenny, or leave sampling to the collector? Proposal: a ratio setting
-  here, and tail sampling at the collector.
-- Do a scheduled task's runs start their own traces, or link to the one that scheduled
-  them?
+  Each sink gets its own filter, in `RUST_LOG` syntax, and stdout its own format. A
+  human-readable line carries a short trace id, so a line on a terminal leads to its
+  trace. OTLP can be sent over HTTP/protobuf as well as gRPC (`otlp.protocol`), because
+  some proxies and agents only pass HTTP.
+- **`telemetry-loki` is removed.** OTLP through Alloy to Loki is the documented path;
+  direct push was a second way to do the same thing.
+- **Sampling:** a parent-based ratio setting in jenny; tail sampling is the collector's.
+- **Exemplars are deferred.** `opentelemetry_sdk` 0.33 records none (histograms always
+  carry `exemplars: vec![]`), and `opentelemetry-prometheus` 0.33 cannot export them.
+  They come once the SDK supports them.
 
 ## Consequences
 
-- Every metric above needs a cardinality review when it is added, not after the bill.
+- A service measures what it likes with one API, with no OpenTelemetry dependency, and
+  without caring whether telemetry is up yet.
+- Every metric needs a cardinality review when it is added, not after the bill: a test
+  that its labels come from bounded sets, and a row in the table above.
+- The framework's metrics cost a little on every request and store operation: a few
+  short strings per measurement, once a recorder is installed. Without one, a check of
+  `enabled()`.
 - `telemetry.prometheus_port` went with ADR-020; the `telemetry` section changes shape
-  again here: breaking.
+  again with log modes: breaking.
+
+## Not built yet
+
+- Trace context propagation and linking spans across the outbox (#22).
+- Log modes per sink, OTLP over HTTP, sampling, and removing `telemetry-loki` (#23).
+- gRPC and stream metrics (ADR-021, ADR-022), exemplars.

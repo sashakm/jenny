@@ -88,6 +88,11 @@ impl NatsGateway {
             )
             .await?
             .await?;
+        crate::metrics::published(
+            crate::metrics::JETSTREAM,
+            msg.header(crate::headers::EVENT_NAME)
+                .unwrap_or_else(|| msg.topic().text()),
+        );
         Ok(())
     }
 

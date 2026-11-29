@@ -465,6 +465,53 @@ UUID is kept, so a gateway's id survives the hop. A failed `Validate` lists each
 an `errors` member (`[{ "field": "title", "message": "must not be empty" }]`). Details of
 5xx failures, with their whole cause chain, are logged rather than sent.
 
+## Observability
+
+Everything instruments with `tracing`; which backends receive it is configuration
+(`telemetry`): stdout, OTLP to a collector (`telemetry-otlp`), or a Prometheus scrape
+at `/j/metrics` (`telemetry-prometheus`). Services never depend on OpenTelemetry
+(ADR-008).
+
+For a metric of your own, `jenny::metrics` makes counters, histograms, up-down counters
+and gauges under your service's meter. Make one wherever is convenient, a `static`
+included: it starts recording once telemetry is up.
+
+```rust,ignore
+use std::sync::LazyLock;
+use jenny::metrics;
+
+static ARCHIVED: LazyLock<metrics::Counter> = LazyLock::new(|| {
+    metrics::counter("notes.archived", "{note}")   // the unit is required
+        .description("Notes archived, by who asked")
+        .build()
+});
+
+ARCHIVED.add(1, &[("by", "user")]);
+```
+
+Attribute values must come from a set fixed in code or configuration. **Never** an id,
+a path or anything else from a request: each distinct value is a time series of its own.
+
+The framework measures what it owns, with bounded labels and a span per operation that
+never carries a value:
+
+| Area | Metrics |
+|---|---|
+| use cases | `jenny.usecase.duration` by use case and outcome |
+| REST | `http.server.request.duration`, `http.server.active_requests`, body sizes, by method, route template (`/api/notes/{id}`) and status |
+| Postgres | `db.client.operation.duration` by statement name and table, `db.client.connection.count` (idle, used) |
+| outbox | `jenny.outbox.lag`, `jenny.outbox.delivered`, `jenny.outbox.failed` |
+| stores | `jenny.store.operation.duration` by table, bucket or graph, operation and outcome |
+| events | `jenny.events.published`, `.delivered`, `.handler_failures`, by event and `bus`/`jetstream` |
+| security | `jenny.auth.failures` by reason, `jenny.authz.denials` by policy id and action |
+| tasks | `jenny.task.duration`, `jenny.task.last_success`, `jenny.task.skipped` |
+| runtime | `jenny.build.info` with both versions |
+
+REST request spans are named `<METHOD> <route template>`. Every metric's unit, kind and
+labels, and where each label's values come from, are in
+[ADR-026](docs/adr/ADR-026-observability-day-two.md). Trace context across services and
+log modes per sink come next.
+
 ## Listings
 
 Collection endpoints take a `Listing` extractor: paging, sorting and filtering, parsed
@@ -613,7 +660,7 @@ design is open for discussion, and each one lists its open questions.
 | [ADR-023](docs/adr/ADR-023-credentials-signed-keys-algorithms-mtls.md) | signed API keys, a key-algorithm policy, mTLS | ADR-011 |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance | ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
-| [ADR-026](docs/adr/ADR-026-observability-day-two.md) | meters, framework instrumentation, log modes | ADR-008 |
+| [ADR-026](docs/adr/ADR-026-observability-day-two.md) | trace context across boundaries, log modes per sink (meters and framework instrumentation are built) | ADR-008 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a container image and Helm charts from the scaffold | ADR-009, ADR-020 |
 | **After day 2** | | |
 | [ADR-028](docs/adr/ADR-028-rust-frontends-with-dioxus.md) | Rust frontends with Dioxus, and a typed `jenny-client` | most of the above |

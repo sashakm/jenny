@@ -318,3 +318,58 @@ async fn raised_events_are_published_after_the_write() {
     assert_eq!(recorded.names(), ["session.closed"]);
     kv.delete_bucket().await;
 }
+
+#[tokio::test]
+async fn operations_are_measured_by_bucket_and_operation_never_by_key() {
+    let recording = jenny_core::testing::metrics::recording();
+    let Some(kv) = Fixture::new().await else {
+        return;
+    };
+    kv.sessions
+        .insert(Session::new("key-4711", "ada", 1))
+        .await
+        .unwrap();
+    kv.sessions
+        .change(&"key-4711".to_string(), |s| {
+            s.visits += 1;
+            Ok::<_, DomainError>(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        kv.sessions
+            .find(&"missing".to_string())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    kv.sessions.list(&Criteria::default()).await.unwrap();
+    kv.sessions
+        .remove(&"key-4711".to_string(), None)
+        .await
+        .unwrap();
+
+    let points: Vec<_> = recording
+        .points("jenny.store.operation.duration")
+        .into_iter()
+        .filter(|p| p.attribute("jenny.store") == Some(kv.bucket.as_str()))
+        .collect();
+    let operations: std::collections::BTreeSet<_> = points
+        .iter()
+        .map(|p| {
+            assert_eq!(p.keys(), ["jenny.operation", "jenny.store", "outcome"]);
+            assert!(
+                p.attributes
+                    .values()
+                    .all(|v| !v.contains("4711") && !v.contains("ada")),
+                "{p:?}"
+            );
+            p.attribute("jenny.operation").unwrap()
+        })
+        .collect();
+    assert_eq!(
+        operations,
+        ["insert", "list", "load", "remove", "save"].into()
+    );
+    kv.delete_bucket().await;
+}

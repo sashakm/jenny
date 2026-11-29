@@ -455,6 +455,27 @@ async fn failures_are_problem_documents(svc: &Service) {
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
+/// The service's own counter, recorded by the archive use case, beside the framework's
+/// HTTP metrics, by route template.
+#[cfg(feature = "telemetry-prometheus")]
+async fn service_and_framework_metrics_are_scraped(svc: &Service) {
+    let response = svc.client.get(svc.url("/j/metrics")).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let text = response.text().await.unwrap();
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("notes_archived_total{") && l.contains(r#"by="user""#)),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(
+            |l| l.starts_with("http_server_request_duration_seconds_count{")
+                && l.contains(r#"http_route="/api/notes/{id}/archive""#)
+        ),
+        "{text}"
+    );
+}
+
 #[tokio::test]
 async fn the_example_service_works_end_to_end() {
     let args = ServerArgs {
@@ -488,6 +509,8 @@ async fn the_example_service_works_end_to_end() {
     a_note_can_carry_an_attachment(&svc).await;
     notes_link_to_each_other(&svc).await;
     failures_are_problem_documents(&svc).await;
+    #[cfg(feature = "telemetry-prometheus")]
+    service_and_framework_metrics_are_scraped(&svc).await;
 
     handle.shutdown();
     serving.await.unwrap().unwrap();
