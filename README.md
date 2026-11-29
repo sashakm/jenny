@@ -600,7 +600,7 @@ reads every key to list; see above.)
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT/API-key authentication, Cedar authorization |
+| `jenny-security` | driven adapter | JWT/API-key authentication, the key-algorithm policy (`KeyPolicy`, ADR-023), Cedar authorization |
 | `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding |
@@ -662,6 +662,25 @@ Scheduled tasks run as `System[my-notes/tasks]` the same way (ADR-033). On JetSt
 failure is retried with backoff, then dead-lettered, as `messaging.inbound` says
 (ADR-006).
 
+## Authentication
+
+`jenny-security` verifies JWTs against the identity provider's JWKS (`OidcConfig`), and
+API keys by their hash. Only the keys and algorithms of one policy (ADR-023) ever verify
+a token:
+
+| Family | Accepted | Refused |
+|---|---|---|
+| EdDSA | Ed25519 | other curves |
+| ECDSA | P-256 (ES256), P-384 (ES384) | other curves |
+| RSA | PS256/384/512, RS256/384/512, modulus ≥ `min_rsa_bits` (2048) | shorter moduli |
+| HMAC, DSA, `none` | — | always: an `oct` key in a published JWKS is a shared secret |
+
+A key outside the policy is dropped from the fetched set with a warning naming its
+`kid`, so one bad key does not take authentication down, and a token's `alg` must fit
+its key's family and curve whether or not the key declares one. A key published for
+encryption (`use: enc`, as Keycloak publishes one) is skipped without a warning. `min_rsa_bits` can be
+raised, never below 2048, which NIST SP 800-57 accepts through 2030.
+
 ## Authorization
 
 The `Authorizer` port asks one question, *may this principal do this action on this
@@ -693,7 +712,8 @@ policy set; ADR-011 has the reasoning.
 ## Roadmap
 
 What comes next is written up as ADRs with the status *Proposed*: the need is agreed, the
-design is open for discussion, and each one lists its open questions.
+design is open for discussion, and each one lists its open questions. ADR-023 is
+accepted and partly built; its *Not built yet* lists the rest.
 
 | ADR | What | Builds on |
 |---|---|---|
@@ -713,7 +733,8 @@ design is open for discussion, and each one lists its open questions.
 The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enriched
 event headers, ADR-020, the management listener, ADR-026, observability for day 2, and
 ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
-replica, are built): ADR-023 (its key-algorithm policy first), then ADR-027, ADR-024 and ADR-025, and finally
+replica, are built): ADR-023 (accepted; its key-algorithm policy is built, signed keys,
+revocation and mTLS next), then ADR-027, ADR-024 and ADR-025, and finally
 ADR-021 and ADR-022.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under

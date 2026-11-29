@@ -2,6 +2,7 @@
 pub mod api_key;
 pub mod jwk;
 pub mod jwt;
+pub mod policy;
 
 use async_trait::async_trait;
 use sha2::Digest;
@@ -74,10 +75,11 @@ pub enum FailureReason {
     Malformed,
     Expired,
     BadSignature,
-    /// A key id no signing key has, or an API key nobody was issued.
+    /// A key id no signing key has (a key the key policy dropped among them), or an API
+    /// key nobody was issued.
     UnknownKey,
-    /// Anything else: a wrong issuer or audience, a mechanism that is not enabled, a
-    /// store that could not be read.
+    /// Anything else: a wrong issuer or audience, an algorithm the key policy refuses for
+    /// its key, a mechanism that is not enabled, a store that could not be read.
     Other,
 }
 

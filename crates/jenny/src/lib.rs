@@ -16,7 +16,7 @@
 //! | `jenny::messaging` | both sides | `EventBus` (driven), `MessagingAdapter` with `inbound` handlers and `consumer::JetStreamConsumer` (driving), `kv::Nats` connection (TLS, credentials) with its `kv::NatsKv` store, `lease::NatsLease` and `NatsGateway` |
 //! | `jenny::objects` | driven adapter | `ObjectBlobs` over S3 and compatibles, files or memory; `ObjectsConfig` |
 //! | `jenny::persistence` | driven adapter | Postgres/sqlx: `Postgres`, `PgDocuments`, `PgTable`, `PgLease`, `OutboxRelay`, criteria to SQL, `QueryFormat`, `DatabaseCheck`; with `graph`, Apache AGE's `Graph` |
-//! | `jenny::security` | driven adapter | JWT/API-key authentication, Cedar authorization |
+//! | `jenny::security` | driven adapter | JWT/API-key authentication, the key-algorithm policy, Cedar authorization |
 //! | [`jenny::task`](task) | driving adapter | the clock: [`Task`](task::Task), [`ScheduledTask`](task::ScheduledTask) (`per_replica`), [`TaskScheduler`](task::TaskScheduler) (`with_lease`) |
 //! | [`jenny::memory`](memory) | driven adapter | [`Memory`](memory::Memory), an in-memory [`Store`]; [`MemoryBlobs`](memory::MemoryBlobs), in-memory [`Blobs`](port::Blobs); [`MemoryLease`](memory::MemoryLease), an in-memory [`Lease`]; and [`Queryable`](memory::Queryable), the criteria evaluator it shares with the NATS store |
 //! | [`jenny::metrics`](metrics) | everywhere | counters, histograms, up-down counters and gauges, and the [`MetricsRecorder`](metrics::MetricsRecorder) hook |

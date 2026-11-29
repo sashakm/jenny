@@ -5,8 +5,11 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use jsonwebtoken::jwk::{Jwk, JwkSet};
+use serde::Deserialize;
 use thiserror::Error;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
+
+use super::policy::{KeyPolicy, Refusal};
 
 static HTTP_CLIENT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 static HTTP_CLIENT_USER_AGENT: &str =
@@ -49,6 +52,11 @@ struct Snapshot {
 /// rotated its keys. Only the very first fetch, when there is nothing to fall back on,
 /// is waited for.
 ///
+/// Every key set is filtered through a [`KeyPolicy`] as it is loaded: a key the policy
+/// refuses (an `oct` key, an RSA modulus under 2048 bits, a curve outside it, a key
+/// that does not even parse) is dropped with a warning naming its `kid` and the reason,
+/// and the rest of the set stays usable. A lookup never returns a refused key.
+///
 /// ```
 /// use jenny_security::authentication::jwk::JwksCache;
 ///
@@ -59,6 +67,7 @@ pub struct JwksCache {
     jwks_url: String,
     ttl: Duration,
     unknown_key_refetch: Duration,
+    policy: KeyPolicy,
     client: reqwest::Client,
     state: ArcSwap<Snapshot>,
     refreshing: tokio::sync::Mutex<()>,
@@ -72,6 +81,7 @@ impl JwksCache {
             jwks_url: jwks_url.to_owned(),
             ttl: Duration::from_secs(ttl),
             unknown_key_refetch: DEFAULT_UNKNOWN_KEY_REFETCH,
+            policy: KeyPolicy::default(),
             client: reqwest::Client::new(),
             state: ArcSwap::from_pointee(Snapshot::default()),
             refreshing: tokio::sync::Mutex::new(()),
@@ -82,6 +92,17 @@ impl JwksCache {
     pub fn with_unknown_key_refetch(mut self, interval: Duration) -> Self {
         self.unknown_key_refetch = interval;
         self
+    }
+
+    /// The key policy loaded key sets are filtered through, instead of the default one.
+    pub fn with_policy(mut self, policy: KeyPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// The key policy loaded key sets are filtered through.
+    pub fn policy(&self) -> &KeyPolicy {
+        &self.policy
     }
 
     /// The key with `kid`, fetching or refreshing the key set first when needed.
@@ -156,7 +177,7 @@ impl JwksCache {
         }
 
         let attempted_at = Instant::now();
-        let fetched = Self::load_jwks_with(&self.client, &self.jwks_url).await;
+        let fetched = Self::load_jwks_with(&self.client, &self.jwks_url, &self.policy).await;
         let next = match &fetched {
             Ok(keys) => Snapshot {
                 keys: keys.clone(),
@@ -172,13 +193,18 @@ impl JwksCache {
         fetched.map(|_| ())
     }
 
-    /// Fetch JWKS from auth provider
+    /// Fetch a key set from the identity provider, keeping only the keys the default
+    /// [`KeyPolicy`] accepts.
     pub async fn load_jwks(jwks_url: &str) -> Result<JwkSet, JwkError> {
-        Self::load_jwks_with(&reqwest::Client::new(), jwks_url).await
+        Self::load_jwks_with(&reqwest::Client::new(), jwks_url, &KeyPolicy::default()).await
     }
 
-    async fn load_jwks_with(client: &reqwest::Client, jwks_url: &str) -> Result<JwkSet, JwkError> {
-        client
+    async fn load_jwks_with(
+        client: &reqwest::Client,
+        jwks_url: &str,
+        policy: &KeyPolicy,
+    ) -> Result<JwkSet, JwkError> {
+        let fetched = client
             .get(jwks_url)
             .header(
                 reqwest::header::USER_AGENT,
@@ -189,8 +215,154 @@ impl JwksCache {
             .await
             .and_then(reqwest::Response::error_for_status)
             .map_err(|e| JwkError::ProviderError(e.to_string()))?
-            .json::<JwkSet>()
+            .json::<RawKeySet>()
             .await
-            .map_err(|e| JwkError::ProviderError(e.to_string()))
+            .map_err(|e| JwkError::ProviderError(e.to_string()))?;
+        Ok(filter(fetched, policy))
+    }
+}
+
+/// A key set as served, each key still unparsed, so one that `jsonwebtoken` cannot read
+/// is dropped on its own rather than failing the whole set.
+#[derive(Deserialize)]
+struct RawKeySet {
+    keys: Vec<serde_json::Value>,
+}
+
+/// The keys of `set` that parse and that `policy` accepts. Each other key is dropped
+/// with one warning naming its `kid`, its declared `alg` and the reason; an encryption
+/// key, which belongs in a key set but not in verifying, only at debug level.
+fn filter(set: RawKeySet, policy: &KeyPolicy) -> JwkSet {
+    let keys = set
+        .keys
+        .into_iter()
+        .filter_map(|raw| {
+            let field = |name: &str| {
+                raw.get(name)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("<none>")
+                    .to_string()
+            };
+            let (kid, alg) = (field("kid"), field("alg"));
+            let jwk = match serde_json::from_value::<Jwk>(raw) {
+                Ok(jwk) => jwk,
+                Err(e) => {
+                    let reason = format!("the key does not parse: {e}");
+                    warn!(kid, alg, reason, "dropping a key from the JWKS");
+                    return None;
+                }
+            };
+            match policy.check_key(&jwk) {
+                Ok(_) => Some(jwk),
+                Err(Refusal::NotForSigning) => {
+                    debug!(kid, alg, "skipping an encryption key in the JWKS");
+                    None
+                }
+                Err(refusal) => {
+                    let reason = refusal.to_string();
+                    warn!(kid, alg, reason, "dropping a key from the JWKS");
+                    None
+                }
+            }
+        })
+        .collect();
+    JwkSet { keys }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// What `f` logs at debug and above, without ANSI colours.
+    fn logs<T>(f: impl FnOnce() -> T) -> (T, String) {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        // Another test may have registered the same callsites while no subscriber was
+        // listening; without a rebuild they could stay disabled here.
+        let out = tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            f()
+        });
+        let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        (out, text)
+    }
+
+    #[test]
+    fn refused_and_unreadable_keys_are_dropped_and_the_rest_kept() {
+        let good: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../docs/data/jwk_rsa.json")).unwrap();
+        let set: RawKeySet = serde_json::from_value(json!({ "keys": [
+            { "kty": "oct", "kid": "shared", "k": "c2VjcmV0" },
+            good,
+            { "kty": "EC", "kid": "k1", "crv": "secp256k1", "x": "AA", "y": "AA" },
+            { "kty": "RSA", "kid": "broken", "n": 7, "e": "AQAB" },
+            "not even an object",
+            // Keycloak publishes one beside its signing keys.
+            { "kty": "RSA", "kid": "enc01", "use": "enc", "alg": "RSA-OAEP",
+              "n": good["n"], "e": "AQAB" },
+            { "kty": "RSA", "kid": "enc-declared-hs", "alg": "HS256", "n": good["n"], "e": "AQAB" },
+        ]}))
+        .unwrap();
+
+        let (kept, logged) = logs(|| filter(set, &KeyPolicy::default()));
+        let warnings: Vec<_> = logged.lines().filter(|l| l.contains("WARN")).collect();
+        assert_eq!(warnings.len(), 5, "one warning per dropped key:\n{logged}");
+        for (kid, reason) in [
+            ("shared", "symmetric"),
+            ("k1", "secp256k1"),
+            ("broken", "malformed key"),
+            ("<none>", "does not parse"),
+            ("enc-declared-hs", "HS256"),
+        ] {
+            assert!(
+                warnings
+                    .iter()
+                    .any(|w| w.contains(&format!("kid=\"{kid}\"")) && w.contains(reason)),
+                "no warning for {kid} ({reason}):\n{logged}"
+            );
+        }
+        assert!(
+            !warnings.iter().any(|w| w.contains("enc01")),
+            "an encryption key is not worth a warning:\n{logged}"
+        );
+        assert!(logged.contains("skipping an encryption key"), "{logged}");
+        let kids: Vec<_> = kept
+            .keys
+            .iter()
+            .map(|k| k.common.key_id.as_deref().unwrap())
+            .collect();
+        assert_eq!(kids, ["rsa01"]);
+    }
+
+    #[test]
+    fn a_raised_floor_drops_shorter_rsa_keys() {
+        let good: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../docs/data/jwk_rsa.json")).unwrap();
+        let set: RawKeySet = serde_json::from_value(json!({ "keys": [good] })).unwrap();
+        let policy = KeyPolicy::default().with_min_rsa_bits(3072).unwrap();
+        // Under a listening subscriber too, so it cannot leave the warning's callsite
+        // disabled for the test above.
+        let (kept, logged) = logs(|| filter(set, &policy));
+        assert!(kept.keys.is_empty());
+        assert!(logged.contains("3072 bits"), "{logged}");
     }
 }

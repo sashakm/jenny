@@ -14,7 +14,7 @@ changes are fine, and removing a low-value feature beats adapting it.
 | `crates/jenny-messaging` | both | `EventBus` (driven, on topmesys), `NatsConnectionConfig` (`messaging.nats`: TLS, credentials), `Nats` (the one connection, its credential-file watcher) + `NatsKv` key-value store + `NatsLease` (bucket `<namespace>-leases`), `NatsGateway` (from `Nats::gateway` or a client of your own), `MessagingAdapter` (`.stream`, `.on`), the inbound dispatch core (`inbound::Handler`, `Dispatcher`, `BusHandler`) and `consumer::JetStreamConsumer` (ack/nak/term, dead letters, `InboundConfig`) |
 | `crates/jenny-persistence` | driven adapter | sqlx/Postgres: `Postgres` pool + `PostgresConfig`, `PgDocuments` and `PgTable` stores, `PgLease` (`jenny_leases`), the outbox + `OutboxRelay`, `SqlCriteria` + `Columns` allowlist, `QueryFormat`, `DatabaseCheck`; Apache AGE `Graph` + `Cypher` (feature `graph`) |
 | `crates/jenny-objects` | driven adapter | `object_store`: `ObjectBlobs` (the `Blobs` port over S3 and compatibles, files, memory), `ObjectsConfig`, `ObjectsCheck` |
-| `crates/jenny-security` | driven adapter | JWT/JWKS + hashed API keys (`AuthenticationConfig`), Cedar policies (`CedarAuthorizer`; system principals are `System::"…"`) |
+| `crates/jenny-security` | driven adapter | JWT/JWKS + hashed API keys (`AuthenticationConfig`), the key-algorithm policy every JWKS and token passes (`KeyPolicy`, ADR-023), Cedar policies (`CedarAuthorizer`; system principals are `System::"…"`) |
 | `crates/jenny-server` | composition root | `JennyServer`: the service identity (`service_name`), config, telemetry (per-sink log filters and stdout formats, OTLP over gRPC or HTTP, parent-based sampling, and the OpenTelemetry recorder behind `jenny::metrics`), `events()` with the configured headers, the W3C propagator behind `jenny_core::trace` (`telemetry-otlp`), bus handlers (`handle`), JetStream consumers, tasks as `System[…/tasks]`, task leases (`tasks.lease`: memory, Postgres or NATS; `lease()`), `with_authorizer`, the framework's endpoint groups (health, public status, metrics, OpenAPI, Swagger: `server.endpoints`) on the API or a management listener (`server.management`), request ids, the Postgres pool (`persistence`), the NATS connection and its `nats_options` hook (`messaging`), the object store (`objects`), hosting, graceful shutdown |
 | `crates/jenny-macros` | — | `#[derive(Dto)]`, `#[derive(QueryFormat)]`, `#[derive(Aggregate)]`, `#[derive(DomainEvent)]`, `#[use_cases]` |
 | `crates/cargo-jenny` | — | `cargo jenny new` / `add resource`; text templates in `templates/` |
@@ -196,10 +196,12 @@ check publishability. Details: `RELEASING.md`.
 
 ## Known gaps (not yet built, recorded in ADRs)
 
-Planned features are ADR stubs with status `Proposed` (ADR-021 to ADR-030), indexed in
-the README's Roadmap with the order agreed. Gaps in what is built:
+Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 024, 025, 027 to
+030), indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in
 the OpenAPI document (ADR-014), events raised with a `remove` and `LISTEN/NOTIFY` for relays (ADR-016), a `migrations/`
 directory in the scaffold (ADR-015), MongoDB (deferred, ADR-013), graph writes committed with the outbox (ADR-019), Azure/GCS, streaming and multipart blobs, signed URLs with conditions, conditional blob writes jenny provides itself whatever the backend (ADR-018), watching a NATS bucket and per-key time-to-live (ADR-017), rotating NATS secrets set as values and files a `nats_options` hook reads (ADR-031), `cargo jenny new --manifest`,
-reloading Cedar policies without a restart, cursor pagination, metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none).
+reloading Cedar policies without a restart, cursor pagination, metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none), signed API keys, their revocation
+list, TLS/mTLS and forwarded client certificates (ADR-023, accepted; the key-algorithm
+policy is built).
