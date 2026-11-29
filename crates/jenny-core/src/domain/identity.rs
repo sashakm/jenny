@@ -60,6 +60,122 @@ impl Display for Credentials {
     }
 }
 
+/// What a [`Principal`] authenticated with.
+///
+/// Set by the authenticator that verified the credential, never by serde, so a stored
+/// record or an event cannot claim one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CredentialKind {
+    /// A JWT from an identity provider.
+    JsonWebToken,
+    /// An API key looked up, hashed, in a store.
+    ApiKey,
+    /// A signed API key the service minted itself (ADR-023): verified against a public
+    /// key in memory, and possibly restricted to scopes and actions.
+    SignedKey,
+}
+
+impl CredentialKind {
+    /// A stable name: `jwt`, `api_key`, `signed_key`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::JsonWebToken => "jwt",
+            Self::ApiKey => "api_key",
+            Self::SignedKey => "signed_key",
+        }
+    }
+}
+
+impl Display for CredentialKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The credential a [`Principal`] authenticated with: its kind, its id where it has one
+/// (a token's or a key's `jti`), and what it is restricted to.
+///
+/// Authenticators set it ([`Principal::with_credential`]), authorizers read it.
+/// `CedarAuthorizer` refuses every request outside a credential's
+/// [`scopes`](Self::scopes) or [`actions`](Self::actions), whatever the service's
+/// policies permit. `None` for either means unrestricted; an empty list allows nothing.
+///
+/// It holds no secret: never the key or token itself.
+///
+/// ```
+/// use jenny_core::domain::{CredentialDescriptor, CredentialKind, Principal};
+///
+/// let key = CredentialDescriptor::new(CredentialKind::SignedKey)
+///     .with_id("k-17")
+///     .with_scopes(["project-1"]);
+/// let principal = Principal::builder("u-1").build().with_credential(key);
+/// let credential = principal.credential().unwrap();
+/// assert_eq!(credential.kind(), CredentialKind::SignedKey);
+/// assert_eq!(credential.scopes(), Some(&["project-1".to_string()][..]));
+/// assert_eq!(credential.actions(), None);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CredentialDescriptor {
+    kind: CredentialKind,
+    id: Option<String>,
+    scopes: Option<Vec<String>>,
+    actions: Option<Vec<String>>,
+}
+
+impl CredentialDescriptor {
+    /// A credential of `kind`, with no id and no restrictions.
+    pub fn new(kind: CredentialKind) -> Self {
+        Self {
+            kind,
+            id: None,
+            scopes: None,
+            actions: None,
+        }
+    }
+
+    /// The credential's own id, such as a `jti`.
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Restrict it to the `Scope` entities with these ids.
+    pub fn with_scopes(mut self, scopes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.scopes = Some(scopes.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Restrict it to the actions with these names.
+    pub fn with_actions(mut self, actions: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.actions = Some(actions.into_iter().map(Into::into).collect());
+        self
+    }
+
+    pub fn kind(&self) -> CredentialKind {
+        self.kind
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
+    /// The ids of the `Scope` entities a request's resource must be in, if restricted.
+    pub fn scopes(&self) -> Option<&[String]> {
+        self.scopes.as_deref()
+    }
+
+    /// The actions a request must be one of, if restricted.
+    pub fn actions(&self) -> Option<&[String]> {
+        self.actions.as_deref()
+    }
+
+    /// Whether it restricts anything at all.
+    pub fn is_restricted(&self) -> bool {
+        self.scopes.is_some() || self.actions.is_some()
+    }
+}
+
 /// Which kind of identity a [`Principal`] is.
 ///
 /// The kind is not part of the id, because an id is a string any credential can carry:
@@ -86,6 +202,9 @@ pub enum PrincipalKind {
 /// authenticator and [`PrincipalBuilder`] builds, or the service itself
 /// ([`Principal::system`]). The kind is never serialised or deserialised, so a stored
 /// API-key record or a JWT always yields a user.
+///
+/// The [`credential`](Self::credential) it authenticated with is not serialised either:
+/// an authenticator sets it, and a principal restored from anywhere else has none.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Principal {
     #[serde(alias = "sub")]
@@ -94,6 +213,8 @@ pub struct Principal {
     id: String,
     #[serde(skip)]
     kind: PrincipalKind,
+    #[serde(skip)]
+    credential: Option<CredentialDescriptor>,
     #[serde(default, flatten)]
     attributes: HashMap<String, Value>,
 }
@@ -118,8 +239,22 @@ impl Principal {
         Self {
             id: format!("{}/{}", service.as_ref(), component.as_ref()),
             kind: PrincipalKind::System,
+            credential: None,
             attributes: HashMap::new(),
         }
+    }
+
+    /// Record the credential this principal authenticated with. Authenticators call it;
+    /// see [`CredentialDescriptor`].
+    pub fn with_credential(mut self, credential: CredentialDescriptor) -> Self {
+        self.credential = Some(credential);
+        self
+    }
+
+    /// The credential this principal authenticated with, if an authenticator said.
+    /// `None` for system principals and for principals built or deserialised directly.
+    pub fn credential(&self) -> Option<&CredentialDescriptor> {
+        self.credential.as_ref()
     }
 
     /// Replace the principal's [`roles`](Self::roles). The runtime gives system
@@ -259,6 +394,7 @@ impl PrincipalBuilder {
         Principal {
             id: self.id,
             kind: PrincipalKind::User,
+            credential: None,
             attributes: self.attributes,
         }
     }
@@ -347,6 +483,33 @@ mod tests {
         // And a system principal serialises without its kind.
         let json = serde_json::to_value(Principal::system("my-notes", "tasks")).unwrap();
         assert_eq!(json, serde_json::json!({ "id": "my-notes/tasks" }));
+    }
+
+    #[test]
+    fn a_credential_is_set_by_its_authenticator_and_never_by_serde() {
+        let principal = Principal::builder("u-1").build();
+        assert_eq!(principal.credential(), None);
+
+        let key = CredentialDescriptor::new(CredentialKind::SignedKey)
+            .with_id("k-1")
+            .with_scopes(["p-1"])
+            .with_actions(["GET"]);
+        let principal = principal.with_credential(key.clone());
+        assert_eq!(principal.credential(), Some(&key));
+        assert_eq!(key.id(), Some("k-1"));
+        assert!(key.is_restricted());
+        assert!(!CredentialDescriptor::new(CredentialKind::ApiKey).is_restricted());
+        assert_eq!(CredentialKind::SignedKey.to_string(), "signed_key");
+
+        let json = serde_json::to_value(&principal).unwrap();
+        assert_eq!(json, serde_json::json!({ "id": "u-1" }));
+        let restored: Principal = serde_json::from_value(serde_json::json!({
+            "id": "u-1",
+            "credential": { "kind": "SignedKey", "scopes": [] },
+        }))
+        .unwrap();
+        assert_eq!(restored.credential(), None);
+        assert!(Principal::system("svc", "tasks").credential().is_none());
     }
 
     #[test]
