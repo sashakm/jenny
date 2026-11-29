@@ -280,6 +280,9 @@ impl AuthenticationConfig {
                     Err(e @ CertificateError::Malformed(_)) => {
                         refuse(FailureReason::Malformed, e.to_string())
                     }
+                    Err(e @ CertificateError::Expired) => {
+                        refuse(FailureReason::Expired, e.to_string())
+                    }
                     Err(e) => refuse(FailureReason::Other, e.to_string()),
                 }
             }

@@ -3,8 +3,11 @@
 //! A [`Credentials::Certificate`](jenny_core::domain::Credentials::Certificate) is a
 //! chain the server's TLS handshake has already verified against its `client_ca` (and
 //! its CRLs): `jenny-server` builds one only from such a connection. So nothing here
-//! verifies a signature or a validity period again. This module reads what the leaf
-//! says and turns it into a [`Principal`]:
+//! verifies a signature again. The validity period is checked on every request, though:
+//! a connection outlives its handshake, and a leaf past its `notAfter` (or before its
+//! `notBefore`) is refused as expired, while one revoked after its connection opened is
+//! not seen (CRLs apply at the handshake). This module reads what the leaf says and
+//! turns it into a [`Principal`]:
 //!
 //! | attribute | value |
 //! |---|---|
@@ -21,6 +24,11 @@
 //! common name. A certificate without that field is refused. The credential is a
 //! [`Certificate`](CredentialKind::Certificate) one whose id is the issuer and the
 //! serial (`<issuer>/<serial>`), which together name one certificate.
+//!
+//! The id shares its namespace with every other credential's: a certificate with
+//! `CN=admin` is the principal `admin`, as a JWT whose `sub` is `admin` is. Trust only CAs
+//! whose names you control for `client_ca`, or tell the two apart in a policy by the
+//! credential's kind (`certificate`).
 //!
 //! ```
 //! use jenny_security::authentication::certificate::{CertificateAuthConfig, PrincipalIdField};
@@ -92,6 +100,12 @@ impl CertificateAuthConfig {
         certificate: &ClientCertificate,
     ) -> Result<Principal, CertificateError> {
         let fields = CertificateFields::parse(certificate.leaf())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        if now > fields.not_after || now < fields.not_before {
+            return Err(CertificateError::Expired);
+        }
         let id = fields
             .principal_id(self.principal_id)
             .ok_or(CertificateError::NoPrincipalId(self.principal_id))?
@@ -121,6 +135,9 @@ pub enum CertificateError {
     /// The leaf has no value for the field that names the principal.
     #[error("the client certificate has no {} to name its principal", .0.as_str())]
     NoPrincipalId(PrincipalIdField),
+    /// The leaf is outside its validity period: its connection outlived it.
+    #[error("the client certificate is outside its validity period")]
+    Expired,
 }
 
 /// What a certificate says, as the attributes carry it.
@@ -200,6 +217,17 @@ mod tests {
     use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair, SanType};
 
     fn issue(cn: Option<&str>, sans: Vec<SanType>) -> ClientCertificate {
+        let mut params = CertificateParams::default();
+        params.distinguished_name = DistinguishedName::new();
+        if let Some(cn) = cn {
+            params.distinguished_name.push(DnType::CommonName, cn);
+        }
+        params.subject_alt_names = sans;
+        params.serial_number = Some(rcgen::SerialNumber::from_slice(&[0x01, 0xa4]));
+        sign(params)
+    }
+
+    fn sign(params: CertificateParams) -> ClientCertificate {
         let ca_key = KeyPair::generate().unwrap();
         let mut ca = CertificateParams::default();
         ca.distinguished_name = DistinguishedName::new();
@@ -209,13 +237,6 @@ mod tests {
         let issuer = rcgen::Issuer::new(ca, ca_key);
 
         let key = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::default();
-        params.distinguished_name = DistinguishedName::new();
-        if let Some(cn) = cn {
-            params.distinguished_name.push(DnType::CommonName, cn);
-        }
-        params.subject_alt_names = sans;
-        params.serial_number = Some(rcgen::SerialNumber::from_slice(&[0x01, 0xa4]));
         let leaf = params.signed_by(&key, &issuer).unwrap();
         ClientCertificate::new(leaf.der().to_vec(), [])
     }
@@ -309,6 +330,26 @@ mod tests {
                 .principal(&anonymous)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_leaf_outside_its_validity_period_is_refused_as_expired() {
+        let mut params = CertificateParams::new(vec!["old.shop.svc".to_string()]).unwrap();
+        params.distinguished_name.push(DnType::CommonName, "old");
+        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        let err = CertificateAuthConfig::default()
+            .principal(&sign(params))
+            .unwrap_err();
+        assert!(matches!(err, CertificateError::Expired), "{err}");
+
+        let mut params = CertificateParams::new(vec!["new.shop.svc".to_string()]).unwrap();
+        params.not_before = rcgen::date_time_ymd(3000, 1, 1);
+        params.not_after = rcgen::date_time_ymd(3001, 1, 1);
+        let err = CertificateAuthConfig::default()
+            .principal(&sign(params))
+            .unwrap_err();
+        assert!(matches!(err, CertificateError::Expired), "{err}");
     }
 
     #[test]
