@@ -144,6 +144,16 @@ persistence:
 #       # - kid: "2026-08"
 #       #   path: /etc/{{project_kebab}}/keys/2026-08.pem
 #       #   verify_only: true
+#     # Without a store, a key is revoked by its expiry or by retiring its `kid`. With
+#     # one, single keys are revoked by `jti`: `DELETE <framework_path>/keys/{jti}` or
+#     # `{{project_kebab}} keys revoke <jti> --expires-at <exp>`. Every replica refreshes
+#     # its copy and, past `max_staleness`, refuses every signed key (or, `open`, accepts).
+#     # revocation:
+#     #   store: memory                 # one replica; postgres (with `persistence`) or
+#     #                                 # nats (with `messaging`) across replicas
+#     #   refresh_interval: 30s
+#     #   max_staleness: 5m
+#     #   on_stale: closed              # or open
 {{/if}}
 
 applications:
