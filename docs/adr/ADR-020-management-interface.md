@@ -163,6 +163,9 @@ no listener serves. On shutdown:
    ADR-016's order;
 5. the management listener closes last, before telemetry is dropped.
 
+A TLS listener (ADR-023) goes through the same steps: axum's graceful shutdown drains
+its connections like plain ones, and closing it aborts the handshakes in progress.
+
 During steps 2–4 the management listener keeps answering, so a load balancer or kubelet
 sees `/health/ready` report `stopping` with a 503 rather than a refused connection. The
 deadline that bounded the drain (`shutdown_delay + shutdown_timeout`) also bounds the
@@ -181,7 +184,9 @@ business. An old key is now an unknown key, ignored like any other.
 - Whether the management listener is on by default in the Helm chart is ADR-027's call;
   the generated `config.yaml` leaves it commented out, so `cargo run` keeps one port.
 - gRPC health and reflection become groups like these with ADR-021.
-- A client certificate on the management listener comes with ADR-023's mTLS.
+- TLS and client certificates on the management listener are `server.management.tls`,
+  set apart from the API's `server.tls` (ADR-023): a management port may require client
+  certificates the API does not.
 
 ### Alternatives considered
 

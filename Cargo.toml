@@ -112,6 +112,10 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12", "logging"] }
 # Test certificates, CAs and CRLs made in-process.
 rcgen = "0.14"
+# The TLS tests' HTTP/1.1 and HTTP/2 client, on the hyper axum already uses.
+hyper = "1"
+hyper-util = "0.1"
+http-body-util = "0.1"
 reqwest = { version = "0.13", features = ["json"] }
 syn = "3"
 quote = "1.0"

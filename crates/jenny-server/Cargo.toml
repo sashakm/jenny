@@ -13,8 +13,10 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow = { workspace = true }
+arc-swap = { workspace = true }
 async-trait = { workspace = true }
-axum = { workspace = true }
+# http2: ALPN offers h2 on TLS listeners (and plain listeners accept h2c).
+axum = { workspace = true, features = ["http2"] }
 clap = { workspace = true }
 config = { workspace = true }
 futures = { workspace = true }
@@ -23,6 +25,7 @@ jenny-rest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["net", "signal"] }
+tower = { workspace = true }
 tower-http = { workspace = true }
 tracing = { workspace = true }
 tracing-opentelemetry = { workspace = true }
@@ -30,6 +33,9 @@ tracing-subscriber = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 url = { workspace = true }
+# TLS termination and client certificates (`server.tls`, ADR-023).
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
 
 # Optional: the in-process event bus and messaging adapters.
 jenny-messaging = { workspace = true, optional = true }
@@ -82,6 +88,13 @@ telemetry-otlp = ["dep:opentelemetry-otlp", "dep:opentelemetry-appender-tracing"
 telemetry-prometheus = ["dep:opentelemetry-prometheus", "dep:prometheus"]
 
 [dev-dependencies]
+# Certificates, CAs and CRLs for the TLS tests, made in-process.
+rcgen = { workspace = true }
+# An HTTPS client for the TLS tests, on the same rustls.
+tokio-rustls = { workspace = true }
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body-util = { workspace = true }
 async-nats = { workspace = true }
 # The in-memory span exporter of `tests/trace_context.rs`.
 opentelemetry_sdk = { workspace = true, features = ["testing"] }

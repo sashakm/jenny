@@ -82,6 +82,7 @@ mod metrics;
 mod openapi;
 mod server;
 pub mod telemetry;
+pub mod tls;
 
 #[cfg(feature = "persistence")]
 #[doc(inline)]
@@ -101,3 +102,4 @@ pub use health::{CheckReport, FRAMEWORK_VERSION, HealthCheck, HealthRegistry, Re
 #[cfg(feature = "telemetry-prometheus")]
 pub use metrics::metrics_handler;
 pub use server::{JennyServer, ServerHandle, ServerParts};
+pub use tls::{ClientAuth, TlsConfig};

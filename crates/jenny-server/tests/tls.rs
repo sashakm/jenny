@@ -1,0 +1,819 @@
+//! TLS termination and client certificates (ADR-023, 4/5), against real listeners on
+//! port 0 with certificates, CAs and CRLs made in-process.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Extension;
+use http_body_util::{BodyExt, Empty};
+use hyper::body::Bytes;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use jenny_core::domain::ClientCertificate;
+use jenny_rest::{RestAdapter, Routes};
+use jenny_server::{ConfigSource, JennyServer, ServerArgs, ServerParts};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertificateRevocationListParams, CertifiedIssuer,
+    DistinguishedName, DnType, IsCa, KeyIdMethod, KeyPair, KeyUsagePurpose, RevokedCertParams,
+    SanType, SerialNumber,
+};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+
+/// A CA that issues server and client certificates and CRLs.
+struct Ca(CertifiedIssuer<'static, KeyPair>);
+
+/// A certificate and its key, as PEM.
+struct Issued {
+    cert: String,
+    key: String,
+}
+
+impl Ca {
+    fn new(name: &str) -> Self {
+        let mut params = CertificateParams::default();
+        params.distinguished_name = DistinguishedName::new();
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            KeyUsagePurpose::KeyCertSign,
+            KeyUsagePurpose::CrlSign,
+            KeyUsagePurpose::DigitalSignature,
+        ];
+        Self(CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap())
+    }
+
+    fn pem(&self) -> String {
+        self.0.pem()
+    }
+
+    fn issue(&self, params: CertificateParams) -> Issued {
+        let key = KeyPair::generate().unwrap();
+        let cert = params.signed_by(&key, &self.0).unwrap();
+        Issued {
+            cert: cert.pem(),
+            key: key.serialize_pem(),
+        }
+    }
+
+    fn server(&self) -> Issued {
+        self.issue(CertificateParams::new(vec!["localhost".to_string()]).unwrap())
+    }
+
+    /// A client certificate named `cn`, with a URI SAN if given, and serial `serial`.
+    fn client(&self, cn: &str, uri: Option<&str>, serial: u64) -> Issued {
+        let mut params = CertificateParams::default();
+        params.distinguished_name = DistinguishedName::new();
+        params.distinguished_name.push(DnType::CommonName, cn);
+        params.subject_alt_names = uri
+            .map(|uri| SanType::URI(uri.try_into().unwrap()))
+            .into_iter()
+            .collect();
+        params.serial_number = Some(SerialNumber::from(serial));
+        self.issue(params)
+    }
+
+    /// A CRL revoking `serials`.
+    fn crl(&self, serials: &[u64]) -> String {
+        CertificateRevocationListParams {
+            this_update: rcgen::date_time_ymd(2020, 1, 1),
+            next_update: rcgen::date_time_ymd(2100, 1, 1),
+            crl_number: SerialNumber::from(1u64),
+            issuing_distribution_point: None,
+            revoked_certs: serials
+                .iter()
+                .map(|serial| RevokedCertParams {
+                    serial_number: SerialNumber::from(*serial),
+                    revocation_time: rcgen::date_time_ymd(2021, 1, 1),
+                    reason_code: None,
+                    invalidity_date: None,
+                })
+                .collect(),
+            key_identifier_method: KeyIdMethod::Sha256,
+        }
+        .signed_by(&self.0)
+        .unwrap()
+        .pem()
+        .unwrap()
+    }
+}
+
+/// Write `contents` to `path` the way a secret mount rotates: a new file renamed over
+/// the old one.
+fn put(path: &Path, contents: &str) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, contents).unwrap();
+    std::fs::rename(&next, path).unwrap();
+}
+
+/// The server's files in a directory of their own: `server.crt`, `server.key`, and with
+/// a client CA `ca.crt`.
+struct Files {
+    dir: tempfile::TempDir,
+}
+
+impl Files {
+    fn new(server_ca: &Ca, client_ca: Option<&Ca>) -> Self {
+        let files = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        files.serve(&server_ca.server());
+        if let Some(ca) = client_ca {
+            put(&files.path("ca.crt"), &ca.pem());
+        }
+        files
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn serve(&self, issued: &Issued) {
+        put(&self.path("server.key"), &issued.key);
+        put(&self.path("server.crt"), &issued.cert);
+    }
+
+    /// The `tls:` block, indented for `server:`, with `extra` lines inside it.
+    fn yaml(&self, extra: &str) -> String {
+        let mut yaml = format!(
+            "    cert: {}\n    key: {}\n    refresh_interval: 1\n",
+            self.path("server.crt").display(),
+            self.path("server.key").display()
+        );
+        for line in extra.lines() {
+            yaml.push_str(&format!("    {line}\n"));
+        }
+        yaml
+    }
+
+    fn client_ca(&self) -> String {
+        format!("client_ca: {}", self.path("ca.crt").display())
+    }
+}
+
+fn server(yaml: &str, routes: Routes) -> anyhow::Result<JennyServer> {
+    let file = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
+    std::fs::write(file.path(), yaml).unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".into()),
+        config_path: Some(file.path().to_string_lossy().into_owned()),
+        env_prefix: Some("JENNY_TEST_TLS_NONE".into()),
+        ..Default::default()
+    };
+    let source = ConfigSource::load(&args)?;
+    let config = source.server_config(&args)?;
+    JennyServer::from_config(
+        config,
+        source,
+        jenny_core::Service::new("tls-test", "1.0.0"),
+    )?
+    .register(RestAdapter::new("tls-test")?.mount(routes)?)
+}
+
+/// `/api/peer` answers whether the request carried a client certificate.
+fn peer_routes() -> Routes {
+    Routes::new("peer").get(
+        "/peer",
+        |certificate: Option<Extension<ClientCertificate>>| async move {
+            match certificate {
+                Some(_) => "certificate",
+                None => "anonymous",
+            }
+        },
+    )
+}
+
+async fn bind(tls: &str, routes: Routes) -> ServerParts {
+    server(&format!("server:\n  tls:\n{tls}"), routes)
+        .unwrap()
+        .bind()
+        .await
+        .unwrap()
+}
+
+/// What a request over TLS found.
+#[derive(Debug)]
+struct Answer {
+    status: u16,
+    body: String,
+    alpn: Option<Vec<u8>>,
+    /// The leaf the server presented, as DER.
+    served: Vec<u8>,
+}
+
+/// `GET path` over TLS, trusting `trust`, presenting `client` if given and offering
+/// `alpn`. A refused handshake (or, under TLS 1.3, the alert that follows it) is `Err`.
+async fn get(
+    addr: SocketAddr,
+    path: &str,
+    trust: &Ca,
+    client: Option<&Issued>,
+    alpn: &[&[u8]],
+) -> Result<Answer, String> {
+    let tls = connect(addr, trust, client, alpn).await?;
+    let (_, connection) = tls.get_ref();
+    let alpn = connection.alpn_protocol().map(<[u8]>::to_vec);
+    let served = connection.peer_certificates().unwrap()[0].to_vec();
+
+    let io = TokioIo::new(tls);
+    let response = if alpn.as_deref() == Some(b"h2") {
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), io)
+                .await
+                .map_err(|e| chain(&e))?;
+        tokio::spawn(connection);
+        sender.send_request(request(path)).await
+    } else {
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(io)
+            .await
+            .map_err(|e| chain(&e))?;
+        tokio::spawn(connection);
+        sender.send_request(request(path)).await
+    }
+    .map_err(|e| chain(&e))?;
+    let status = response.status().as_u16();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| chain(&e))?
+        .to_bytes();
+    Ok(Answer {
+        status,
+        body: String::from_utf8_lossy(&body).into_owned(),
+        alpn,
+        served,
+    })
+}
+
+fn request(path: &str) -> hyper::Request<Empty<Bytes>> {
+    hyper::Request::get(format!("https://localhost{path}"))
+        .header(hyper::header::HOST, "localhost")
+        .body(Empty::<Bytes>::new())
+        .unwrap()
+}
+
+/// A TLS connection, handshaken.
+async fn connect(
+    addr: SocketAddr,
+    trust: &Ca,
+    client: Option<&Issued>,
+    alpn: &[&[u8]],
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(trust.pem().as_bytes()).unwrap())
+        .unwrap();
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots);
+    let mut config = match client {
+        Some(issued) => builder
+            .with_client_auth_cert(
+                vec![CertificateDer::from_pem_slice(issued.cert.as_bytes()).unwrap()],
+                PrivateKeyDer::from_pem_slice(issued.key.as_bytes()).unwrap(),
+            )
+            .unwrap(),
+        None => builder.with_no_client_auth(),
+    };
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    let tcp = TcpStream::connect(addr).await.map_err(|e| chain(&e))?;
+    TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .map_err(|e| chain(&e))
+}
+
+/// An HTTP/1.1 connection over TLS, kept open for several requests.
+async fn keep_alive(
+    addr: SocketAddr,
+    trust: &Ca,
+) -> hyper::client::conn::http1::SendRequest<Empty<Bytes>> {
+    let tls = connect(addr, trust, None, &[b"http/1.1"]).await.unwrap();
+    let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    sender
+}
+
+/// An error with its sources, where hyper keeps the TLS alert.
+fn chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    text
+}
+
+fn der(pem: &str) -> Vec<u8> {
+    CertificateDer::from_pem_slice(pem.as_bytes())
+        .unwrap()
+        .to_vec()
+}
+
+#[tokio::test]
+async fn https_is_served_over_h2_and_http1_by_alpn() {
+    let ca = Ca::new("server CA");
+    let files = Files::new(&ca, None);
+    let parts = bind(&files.yaml(""), peer_routes()).await;
+    let addr = parts.local_addr().unwrap();
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+
+    let h2 = get(addr, "/api/peer", &ca, None, &[b"h2", b"http/1.1"])
+        .await
+        .unwrap();
+    assert_eq!((h2.status, h2.body.as_str()), (200, "anonymous"));
+    assert_eq!(h2.alpn.as_deref(), Some(&b"h2"[..]));
+    let h1 = get(addr, "/api/peer", &ca, None, &[b"http/1.1"])
+        .await
+        .unwrap();
+    assert_eq!(h1.status, 200);
+    assert_eq!(h1.alpn.as_deref(), Some(&b"http/1.1"[..]));
+    // Without ALPN, HTTP/1.1.
+    assert_eq!(
+        get(addr, "/api/peer", &ca, None, &[]).await.unwrap().status,
+        200
+    );
+    // The framework's endpoints are on the same TLS listener.
+    let ready = get(addr, "/j/health/ready", &ca, None, &[]).await.unwrap();
+    assert_eq!(ready.status, 200);
+
+    // A client that does not trust the server's CA gives up.
+    assert!(
+        get(addr, "/api/peer", &Ca::new("other"), None, &[])
+            .await
+            .is_err()
+    );
+
+    // Shutting down drains and closes the TLS listener like a plain one.
+    handle.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), serving)
+        .await
+        .expect("the server stops")
+        .unwrap()
+        .unwrap();
+    assert!(
+        TcpStream::connect(addr).await.is_err(),
+        "the listener is closed"
+    );
+}
+
+#[tokio::test]
+async fn required_refuses_no_certificate_and_one_of_another_ca() {
+    let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+    let files = Files::new(&server_ca, Some(&client_ca));
+    let parts = bind(
+        &files.yaml(&format!("{}\nclient_auth: required", files.client_ca())),
+        peer_routes(),
+    )
+    .await;
+    let addr = parts.local_addr().unwrap();
+    tokio::spawn(parts.serve());
+
+    let err = get(addr, "/api/peer", &server_ca, None, &[])
+        .await
+        .unwrap_err();
+    assert!(err.to_lowercase().contains("certificate"), "{err}");
+    let stranger = Ca::new("client CA").client("mallory", None, 7);
+    assert!(
+        get(addr, "/api/peer", &server_ca, Some(&stranger), &[])
+            .await
+            .is_err()
+    );
+
+    let ok = get(
+        addr,
+        "/api/peer",
+        &server_ca,
+        Some(&client_ca.client("orders", None, 1)),
+        &[b"h2"],
+    )
+    .await
+    .unwrap();
+    assert_eq!((ok.status, ok.body.as_str()), (200, "certificate"));
+}
+
+#[tokio::test]
+async fn optional_serves_both_and_refuses_a_certificate_that_does_not_verify() {
+    let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+    let files = Files::new(&server_ca, Some(&client_ca));
+    let parts = bind(
+        &files.yaml(&format!("{}\nclient_auth: optional", files.client_ca())),
+        peer_routes(),
+    )
+    .await;
+    let addr = parts.local_addr().unwrap();
+    tokio::spawn(parts.serve());
+
+    let anonymous = get(addr, "/api/peer", &server_ca, None, &[]).await.unwrap();
+    assert_eq!(anonymous.body, "anonymous");
+    let client = client_ca.client("orders", None, 1);
+    let with = get(addr, "/api/peer", &server_ca, Some(&client), &[])
+        .await
+        .unwrap();
+    assert_eq!(with.body, "certificate");
+    let stranger = Ca::new("client CA").client("mallory", None, 7);
+    assert!(
+        get(addr, "/api/peer", &server_ca, Some(&stranger), &[])
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_certificate_a_crl_lists_is_refused() {
+    let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+    let files = Files::new(&server_ca, Some(&client_ca));
+    put(&files.path("ca.crl"), &client_ca.crl(&[13]));
+    let parts = bind(
+        &files.yaml(&format!(
+            "{}\nclient_auth: required\ncrls: [{}]",
+            files.client_ca(),
+            files.path("ca.crl").display()
+        )),
+        peer_routes(),
+    )
+    .await;
+    let addr = parts.local_addr().unwrap();
+    tokio::spawn(parts.serve());
+
+    let revoked = client_ca.client("revoked", None, 13);
+    let err = get(addr, "/api/peer", &server_ca, Some(&revoked), &[])
+        .await
+        .unwrap_err();
+    assert!(err.to_lowercase().contains("revoked"), "{err}");
+    let fine = client_ca.client("fine", None, 14);
+    let ok = get(addr, "/api/peer", &server_ca, Some(&fine), &[])
+        .await
+        .unwrap();
+    assert_eq!(ok.body, "certificate");
+}
+
+/// Ask until `check` holds, for at most ten seconds.
+async fn eventually(mut check: impl AsyncFnMut() -> bool) {
+    for _ in 0..100 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("not within ten seconds");
+}
+
+#[tokio::test]
+async fn rotated_files_switch_the_served_certificate_and_broken_ones_keep_the_old() {
+    let ca = Ca::new("server CA");
+    let files = Files::new(&ca, None);
+    let parts = bind(&files.yaml(""), peer_routes()).await;
+    let addr = parts.local_addr().unwrap();
+    tokio::spawn(parts.serve());
+    let first = std::fs::read_to_string(files.path("server.crt")).unwrap();
+    assert_eq!(
+        get(addr, "/api/peer", &ca, None, &[]).await.unwrap().served,
+        der(&first)
+    );
+
+    // Rotated, by a new CA even: new connections get the new certificate, on the same
+    // listener.
+    let next_ca = Ca::new("next server CA");
+    let next = next_ca.server();
+    files.serve(&next);
+    eventually(async || {
+        matches!(
+            get(addr, "/api/peer", &next_ca, None, &[]).await,
+            Ok(answer) if answer.served == der(&next.cert)
+        )
+    })
+    .await;
+
+    // A half-written certificate does not load: the previous configuration stays.
+    put(&files.path("server.crt"), &next.cert[..next.cert.len() / 2]);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let kept = get(addr, "/api/peer", &next_ca, None, &[]).await.unwrap();
+    assert_eq!(kept.served, der(&next.cert));
+    // A key of another certificate does not either.
+    let third = next_ca.server();
+    put(&files.path("server.crt"), &third.cert);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let kept = get(addr, "/api/peer", &next_ca, None, &[]).await.unwrap();
+    assert_eq!(kept.served, der(&next.cert), "the key does not match yet");
+
+    // Complete again: loaded.
+    put(&files.path("server.key"), &third.key);
+    eventually(async || {
+        matches!(
+            get(addr, "/api/peer", &next_ca, None, &[]).await,
+            Ok(answer) if answer.served == der(&third.cert)
+        )
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rotated_client_ca_and_crl_apply_to_new_connections() {
+    let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+    let files = Files::new(&server_ca, Some(&client_ca));
+    put(&files.path("ca.crl"), &client_ca.crl(&[]));
+    let parts = bind(
+        &files.yaml(&format!(
+            "{}\nclient_auth: required\ncrls: [{}]",
+            files.client_ca(),
+            files.path("ca.crl").display()
+        )),
+        peer_routes(),
+    )
+    .await;
+    let addr = parts.local_addr().unwrap();
+    tokio::spawn(parts.serve());
+    let client = client_ca.client("orders", None, 21);
+    assert!(
+        get(addr, "/api/peer", &server_ca, Some(&client), &[])
+            .await
+            .is_ok()
+    );
+
+    put(&files.path("ca.crl"), &client_ca.crl(&[21]));
+    eventually(async || {
+        get(addr, "/api/peer", &server_ca, Some(&client), &[])
+            .await
+            .is_err()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_management_listener_has_tls_of_its_own() {
+    let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+    let files = Files::new(&server_ca, Some(&client_ca));
+    let tls = files.yaml(&format!("{}\nclient_auth: required", files.client_ca()));
+    let indented: String = tls.lines().map(|line| format!("  {line}\n")).collect();
+    let yaml =
+        format!("server:\n  management:\n    address: \"127.0.0.1:0\"\n    tls:\n{indented}");
+    let parts = server(&yaml, peer_routes()).unwrap().bind().await.unwrap();
+    let api = parts.local_addr().unwrap();
+    let management = parts.management_addr().unwrap().unwrap();
+    tokio::spawn(parts.serve());
+
+    // The API stays plain HTTP.
+    let mut stream = TcpStream::connect(api).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream
+        .write_all(b"GET /api/peer HTTP/1.0\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    assert!(
+        response.starts_with("HTTP/1.0 200") && response.ends_with("anonymous"),
+        "{response}"
+    );
+
+    // The management listener requires a client certificate.
+    assert!(
+        get(management, "/j/health/ready", &server_ca, None, &[])
+            .await
+            .is_err()
+    );
+    let probe = client_ca.client("kubelet", None, 3);
+    let ready = get(management, "/j/health/ready", &server_ca, Some(&probe), &[])
+        .await
+        .unwrap();
+    assert_eq!(ready.status, 200);
+}
+
+#[tokio::test]
+async fn tls_that_does_not_load_stops_the_service_naming_its_section() {
+    let ca = Ca::new("server CA");
+    let files = Files::new(&ca, None);
+    let bind_err = async |yaml: String| match server(&yaml, peer_routes()).unwrap().bind().await {
+        Ok(_) => panic!("must not bind"),
+        Err(e) => format!("{e:#}"),
+    };
+
+    let err = bind_err(format!(
+        "server:\n  tls:\n{}",
+        files.yaml("client_auth: optional")
+    ))
+    .await;
+    assert!(
+        err.contains("`server.tls`") && err.contains("client_ca"),
+        "{err}"
+    );
+
+    put(&files.path("server.key"), &ca.server().key);
+    let err = bind_err(format!("server:\n  tls:\n{}", files.yaml(""))).await;
+    assert!(
+        err.contains("`server.tls`") && err.contains("does not belong"),
+        "{err}"
+    );
+
+    let indented: String = files
+        .yaml("")
+        .lines()
+        .map(|line| format!("  {line}\n"))
+        .collect();
+    let err = bind_err(format!(
+        "server:\n  management:\n    address: \"127.0.0.1:0\"\n    tls:\n{indented}"
+    ))
+    .await;
+    assert!(err.contains("`server.management.tls`"), "{err}");
+
+    // An unknown key in the block is refused before anything is read.
+    let err = match server(
+        &format!("server:\n  tls:\n{}", files.yaml("client-auth: required")),
+        peer_routes(),
+    ) {
+        Ok(_) => panic!("must not load"),
+        Err(e) => format!("{e:#}"),
+    };
+    assert!(err.contains("client-auth"), "{err}");
+}
+
+#[tokio::test]
+async fn a_client_that_never_finishes_its_handshake_holds_up_no_one() {
+    let ca = Ca::new("server CA");
+    let files = Files::new(&ca, None);
+    let parts = bind(&files.yaml(""), peer_routes()).await;
+    let addr = parts.local_addr().unwrap();
+    tokio::spawn(parts.serve());
+
+    // Connected, and silent: no ClientHello, ever.
+    let _silent: Vec<_> = futures::future::join_all((0..8).map(|_| TcpStream::connect(addr)))
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(5),
+        get(addr, "/api/peer", &ca, None, &[]),
+    )
+    .await
+    .expect("served beside the silent clients")
+    .unwrap();
+    assert_eq!(answer.status, 200);
+}
+
+#[tokio::test]
+async fn a_connection_opened_before_a_rotation_keeps_working_after_it() {
+    let ca = Ca::new("server CA");
+    let files = Files::new(&ca, None);
+    let parts = bind(&files.yaml(""), peer_routes()).await;
+    let addr = parts.local_addr().unwrap();
+    tokio::spawn(parts.serve());
+    let mut open = keep_alive(addr, &ca).await;
+    assert_eq!(again(&mut open, "/api/peer").await, 200);
+
+    let next = ca.server();
+    files.serve(&next);
+    eventually(async || {
+        matches!(
+            get(addr, "/api/peer", &ca, None, &[]).await,
+            Ok(answer) if answer.served == der(&next.cert)
+        )
+    })
+    .await;
+    assert_eq!(
+        again(&mut open, "/api/peer").await,
+        200,
+        "the open connection stays"
+    );
+}
+
+/// `GET path` again on a connection kept open, its status.
+async fn again(
+    sender: &mut hyper::client::conn::http1::SendRequest<Empty<Bytes>>,
+    path: &str,
+) -> u16 {
+    sender.ready().await.unwrap();
+    sender
+        .send_request(request(path))
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[cfg(feature = "security")]
+mod authentication {
+    use super::*;
+    use jenny_rest::Ctx;
+    use jenny_rest::security::Authentication;
+    use jenny_security::AuthenticationConfig;
+    use jenny_security::authentication::certificate::CertificateAuthConfig;
+
+    /// `/api/whoami` answers the principal's id and attributes, or `anonymous`.
+    fn whoami() -> Routes {
+        whoami_with(
+            AuthenticationConfig::default()
+                .with_certificates_enabled(CertificateAuthConfig::default()),
+        )
+    }
+
+    fn whoami_with(authentication: AuthenticationConfig) -> Routes {
+        Routes::new("whoami")
+            .get("/whoami", |cx: Ctx| async move {
+                match cx.principal() {
+                    Some(principal) => serde_json::json!({
+                        "id": principal.id(),
+                        "subject": principal.attribute::<String>("subject").unwrap(),
+                        "san_uri": principal.attribute::<Vec<String>>("san_uri").unwrap(),
+                        "serial": principal.attribute::<String>("serial").unwrap(),
+                        "credential": principal.credential().unwrap().kind().as_str(),
+                    })
+                    .to_string(),
+                    None => "anonymous".to_string(),
+                }
+            })
+            .layer(Authentication::optional(Arc::new(authentication)))
+    }
+
+    #[tokio::test]
+    async fn optional_authenticates_the_connection_with_a_certificate_by_its_spiffe_id() {
+        let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+        let files = Files::new(&server_ca, Some(&client_ca));
+        let parts = bind(
+            &files.yaml(&format!("{}\nclient_auth: optional", files.client_ca())),
+            whoami(),
+        )
+        .await;
+        let addr = parts.local_addr().unwrap();
+        tokio::spawn(parts.serve());
+
+        let anonymous = get(addr, "/api/whoami", &server_ca, None, &[])
+            .await
+            .unwrap();
+        assert_eq!(anonymous.body, "anonymous");
+
+        let spiffe = "spiffe://cluster.local/ns/shop/sa/orders";
+        let client = client_ca.client("orders", Some(spiffe), 0x2a);
+        for alpn in [&b"h2"[..], b"http/1.1"] {
+            let answer = get(addr, "/api/whoami", &server_ca, Some(&client), &[alpn])
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+            assert_eq!(body["id"], spiffe);
+            assert_eq!(body["subject"], "CN=orders");
+            assert_eq!(body["san_uri"], serde_json::json!([spiffe]));
+            assert_eq!(body["serial"], "2A");
+            assert_eq!(body["credential"], "certificate");
+        }
+
+        // Without a URI SAN, the common name.
+        let plain = client_ca.client("billing", None, 5);
+        let answer = get(addr, "/api/whoami", &server_ca, Some(&plain), &[])
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(body["id"], "billing");
+    }
+
+    #[tokio::test]
+    async fn a_verified_certificate_that_names_no_one_is_answered_401_not_anonymously() {
+        let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+        let files = Files::new(&server_ca, Some(&client_ca));
+        let tls = files.yaml(&format!("{}\nclient_auth: optional", files.client_ca()));
+
+        // No CN and no URI SAN: nothing to name the principal by.
+        let parts = bind(&tls, whoami()).await;
+        let addr = parts.local_addr().unwrap();
+        tokio::spawn(parts.serve());
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name = DistinguishedName::new();
+        let nameless = client_ca.issue(params);
+        let answer = get(addr, "/api/whoami", &server_ca, Some(&nameless), &[])
+            .await
+            .unwrap();
+        assert_eq!(answer.status, 401, "{}", answer.body);
+
+        // An authenticator without certificates enabled refuses them too.
+        let parts = bind(&tls, whoami_with(AuthenticationConfig::default())).await;
+        let addr = parts.local_addr().unwrap();
+        tokio::spawn(parts.serve());
+        let client = client_ca.client("orders", None, 1);
+        let answer = get(addr, "/api/whoami", &server_ca, Some(&client), &[])
+            .await
+            .unwrap();
+        assert_eq!(answer.status, 401);
+        assert!(
+            answer
+                .body
+                .contains("certificate authentication is not enabled"),
+            "{}",
+            answer.body
+        );
+        // Without a certificate, still anonymous.
+        let anonymous = get(addr, "/api/whoami", &server_ca, None, &[])
+            .await
+            .unwrap();
+        assert_eq!(anonymous.body, "anonymous");
+    }
+}

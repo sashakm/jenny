@@ -409,6 +409,7 @@ mod tests {
         HttpConfig {
             management: Some(ManagementConfig {
                 address: "127.0.0.1:0".into(),
+                tls: None,
             }),
             ..HttpConfig::default()
         }

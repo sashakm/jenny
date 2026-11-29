@@ -135,8 +135,8 @@ Listings take REST's filter syntax (ADR-010) in a string field, parsed by the sa
 into the same `Criteria`.
 
 REST and gRPC share a listener by default, routed by `content-type: application/grpc`.
-That takes HTTP/2: h2c inside a cluster, or ALPN once the server terminates TLS
-(ADR-023). `server.grpc.address` gives gRPC a port of its own, for load balancers and
+That takes HTTP/2: h2c inside a cluster, or ALPN `h2`, which a `server.tls` listener
+offers (ADR-023). `server.grpc.address` gives gRPC a port of its own, for load balancers and
 ingresses that need one.
 
 ### Where proto-first still applies

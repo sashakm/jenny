@@ -598,13 +598,13 @@ reads every key to list; see above.)
 | Crate | Ring | Role |
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
-| `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers |
+| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
+| `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers (an `Authorization` header, else the connection's verified client certificate) |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT, hashed and signed API-key authentication (`SignedKeys`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh |
+| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced |
+| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding |
 
@@ -758,6 +758,39 @@ other than a signed or otherwise restricted one, and Cedar's permit for
 every signed key is refused, the one in the `authorization` header too: authenticate
 with a hashed key or a JWT then.
 
+### TLS and client certificates
+
+`server.tls` serves HTTPS (rustls, TLS 1.2 and up, ALPN `h2` and `http/1.1`), and with
+a `client_ca` asks for client certificates. `server.management.tls` does the same for
+the management listener on its own. The files are reloaded when they change, the way
+cert-manager rotates them, and a change that does not load keeps the previous
+certificate:
+
+```yaml
+server:
+  tls:
+    cert: /etc/tls/tls.crt
+    key: /etc/tls/tls.key
+    client_ca: /etc/tls/ca.crt
+    client_auth: optional      # none | optional (anonymous too) | required
+    crls: [/etc/tls/ca.crl]    # a listed certificate is refused at the handshake
+```
+
+A verified certificate authenticates the requests of its connection that carry no
+`Authorization` header (a header wins):
+
+```rust,ignore
+let auth = AuthenticationConfig::default()
+    .with_certificates_enabled(CertificateAuthConfig::default());
+```
+
+The principal's id is the first URI SAN, so a SPIFFE id, else the subject's common name
+(`principal_id` picks another field), and `subject`, `san_dns`, `san_email`, `san_uri`,
+`issuer`, `serial`, `not_before` and `not_after` are its attributes. A leaf past its
+`notAfter` is refused, even on a connection opened before; a CRL reloaded applies to
+new connections. Without `with_certificates_enabled`, a connection that presents a
+certificate and no header is answered 401, not served anonymously.
+
 ## Authorization
 
 The `Authorizer` port asks one question, *may this principal do this action on this
@@ -811,8 +844,9 @@ built yet* lists the rest.
 The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enriched
 event headers, ADR-020, the management listener, ADR-026, observability for day 2, and
 ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
-replica, are built): ADR-023 (accepted; its key-algorithm policy and signed API keys
-and their revocation list are built, mTLS next), then ADR-027, ADR-024 and ADR-025, and finally
+replica, are built): ADR-023 (accepted; its key-algorithm policy, signed API keys and
+their revocation list, and TLS with client certificates are built, forwarded client
+certificates next), then ADR-027, ADR-024 and ADR-025, and finally
 ADR-021 and ADR-022.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under
