@@ -370,7 +370,7 @@ cargo jenny add resource order
 
 `new` writes a project that compiles and passes `cargo test` immediately — the full
 ring structure, a starter resource, `Cargo.toml`, `config.yaml`, `justfile`,
-`Containerfile` (ADR-027) with a `.dockerignore`, a `compose.yaml` carrying only
+`Containerfile` (ADR-027) with a `.dockerignore` and a `renovate.json`, a `compose.yaml` carrying only
 the services your features actually need, and an end-to-end test that boots the real
 composition root.
 

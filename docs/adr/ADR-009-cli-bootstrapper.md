@@ -24,7 +24,7 @@ A cargo plugin, `cargo jenny`, in `crates/cargo-jenny`.
 
 Generates a project that compiles and passes `cargo test` immediately: the full ring
 structure, one starter resource, `Cargo.toml`, `config.yaml`, a `justfile`, a
-`Containerfile` (ADR-027) with a `.dockerignore`, a `compose.yaml`,
+`Containerfile` (ADR-027) with a `.dockerignore`, a `renovate.json`, a `compose.yaml`,
 `.gitignore`, a `README.md`, and an end-to-end test that boots the real composition
 root.
 

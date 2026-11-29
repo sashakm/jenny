@@ -262,6 +262,7 @@ pub fn plan_project(
         ("justfile", project_template!("justfile.tmpl")),
         ("Containerfile", project_template!("Containerfile.tmpl")),
         (".dockerignore", project_template!("dockerignore.tmpl")),
+        ("renovate.json", project_template!("renovate.json.tmpl")),
         ("compose.yaml", project_template!("compose.yaml.tmpl")),
         ("README.md", project_template!("README.md.tmpl")),
         ("src/lib.rs", project_template!("lib.rs.tmpl")),
@@ -454,6 +455,7 @@ mod tests {
             "Containerfile",
             ".dockerignore",
             ".gitignore",
+            "renovate.json",
             "compose.yaml",
             "README.md",
             "src/main.rs",
@@ -516,6 +518,10 @@ mod tests {
             let ignored = plan.contents(".dockerignore").unwrap();
             for excluded in ["target/", ".dev/", ".git/"] {
                 assert!(ignored.lines().any(|l| l == excluded), "{excluded}");
+            }
+            let renovate = plan.contents("renovate.json").unwrap();
+            for preset in ["config:recommended", "customManagers:dockerfileVersions"] {
+                assert!(renovate.contains(preset), "{renovate}");
             }
             assert!(
                 plan.contents("justfile")

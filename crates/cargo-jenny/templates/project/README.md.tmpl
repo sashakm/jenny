@@ -80,6 +80,10 @@ It exposes 8000, the API, and 8081, the management listener, which is only used 
 `server.management.address` is set. `--target dev` builds the development stage instead:
 the same toolchain plus `watchexec`, for running from mounted sources.
 
+`renovate.json` has [Renovate](https://docs.renovatebot.com/) keep the dependencies in
+`Cargo.toml`, the images in `Containerfile` and `compose.yaml`, and the tool versions
+pinned in `Containerfile` current.
+
 ## Adding a resource
 
 ```sh
