@@ -59,6 +59,7 @@ just test-all           # every test, all features
 just test               # what CI runs: doc tests + all tests under llvm-cov
 just test-cli           # scaffold a default project; it must build, test and lint clean
 just test-cli-features  # the same once per optional feature (slow; shared target dir)
+just test-image         # build the generated Containerfile (default, all features) and probe it (docker)
 just test-postgres      # database tests + the example against a disposable Postgres 18 (docker)
 just test-nats          # key-value, TLS, inbound and lease tests + the example against two disposable NATS (docker)
 just test-objects       # object-storage tests + the example against a disposable S3 (RustFS, docker)
