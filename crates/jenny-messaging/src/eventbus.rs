@@ -166,6 +166,8 @@ mod tests {
         let envelope = EventEnvelope::new("note.created", b"{}".to_vec())
             .correlated_with(&cx)
             .with_header("tenant", "acme")
+            .with_header(jenny_core::port::TRACEPARENT, TRACEPARENT)
+            .with_header(jenny_core::port::TRACESTATE, "vendor=1")
             // A header of the envelope's own cannot pass itself off as the event id.
             .with_header(headers::EVENT_ID, "forged");
         let id = envelope.id();
@@ -180,7 +182,12 @@ mod tests {
         );
         assert!(msg.header(headers::OCCURRED_AT).is_some());
         assert_eq!(msg.header("tenant"), Some("acme"));
+        // The trace context is the envelope's: the bus never writes its own (ADR-026).
+        assert_eq!(msg.header(jenny_core::port::TRACEPARENT), Some(TRACEPARENT));
+        assert_eq!(msg.header(jenny_core::port::TRACESTATE), Some("vendor=1"));
     }
+
+    const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
     #[tokio::test]
     async fn a_reserved_header_an_enricher_wrote_is_overwritten() {

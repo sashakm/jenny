@@ -575,19 +575,24 @@ impl JetStreamConsumer {
         };
         // Labelled with the subject the handler was bound to: the event name header was
         // written by whoever published, and is no bounded set.
-        let outcome = crate::metrics::delivery(crate::metrics::JETSTREAM, &route.subject, async {
-            // Tell JetStream the handler is still at it, so it does not redeliver meanwhile.
-            let handling = route.dispatcher.dispatch(&route.dispatch, &received);
-            tokio::pin!(handling);
-            let mut progress = tokio::time::interval(self.ack_wait / 2);
-            progress.tick().await;
-            loop {
-                tokio::select! {
-                    outcome = &mut handling => break outcome,
-                    _ = progress.tick() => self.settle(&message, AckKind::Progress).await,
+        let outcome = crate::metrics::delivery(
+            crate::metrics::JETSTREAM,
+            &route.subject,
+            &received.headers,
+            async {
+                // Tell JetStream the handler is still at it, so it does not redeliver meanwhile.
+                let handling = route.dispatcher.dispatch(&route.dispatch, &received);
+                tokio::pin!(handling);
+                let mut progress = tokio::time::interval(self.ack_wait / 2);
+                progress.tick().await;
+                loop {
+                    tokio::select! {
+                        outcome = &mut handling => break outcome,
+                        _ = progress.tick() => self.settle(&message, AckKind::Progress).await,
+                    }
                 }
-            }
-        })
+            },
+        )
         .await;
         let event_id = received.headers.get(crate::headers::EVENT_ID).cloned();
         let event = received.headers.get(crate::headers::EVENT_NAME).cloned();

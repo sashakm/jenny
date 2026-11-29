@@ -6,6 +6,7 @@
 //! handler was bound to instead, which configuration fixes.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::LazyLock;
 
@@ -45,9 +46,13 @@ pub(crate) fn published(source: &'static str, event: &str) {
 }
 
 /// Run one delivery inside its span, and count it and, if it failed, its failure.
+///
+/// The span continues the trace in the message's `traceparent`, when it has one
+/// (ADR-026), so the handler's spans join the trace of the request that raised it.
 pub(crate) async fn delivery(
     source: &'static str,
     event: &str,
+    headers: &BTreeMap<String, String>,
     handling: impl Future<Output = Outcome>,
 ) -> Outcome {
     let span = tracing::debug_span!(
@@ -57,6 +62,7 @@ pub(crate) async fn delivery(
         jenny.events.source = source,
         outcome = tracing::field::Empty,
     );
+    jenny_core::trace::continue_from(&span, |name| headers.get(name).map(String::as_str));
     let outcome = handling.instrument(span.clone()).await;
     let labels = labels(source, event);
     DELIVERED.add(1, &labels);
@@ -113,12 +119,15 @@ mod tests {
     #[tokio::test]
     async fn a_delivery_counts_and_so_does_its_failure() {
         let recording = recording();
-        delivery(BUS, "metrics.delivered", async { Outcome::Handled }).await;
-        delivery(BUS, "metrics.delivered", async {
+        delivery(BUS, "metrics.delivered", &BTreeMap::new(), async {
+            Outcome::Handled
+        })
+        .await;
+        delivery(BUS, "metrics.delivered", &BTreeMap::new(), async {
             Outcome::Failed(DomainError::internal("no"))
         })
         .await;
-        delivery(BUS, "metrics.delivered", async {
+        delivery(BUS, "metrics.delivered", &BTreeMap::new(), async {
             Outcome::Undecodable("garbage".into())
         })
         .await;
