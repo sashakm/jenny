@@ -13,10 +13,10 @@ things are missing:
 - **API keys depend on their store.** Every request looks its key up. With the store in
   a database, authentication becomes exactly as available as that database. A key that
   carries its own proof verifies against a public key held in memory.
-- **There is no algorithm policy.** `verify_token` accepts any key the JWKS serves, with
-  the algorithm the token's header names, unless the JWK declares one.
-  `DecodingKey::from_jwk` accepts symmetric `oct` keys, so a JWKS containing one turns a
-  published document into a shared secret. RSA moduli are not checked. `jsonwebtoken` 12
+- **There was no algorithm policy** (before this ADR). `verify_token` accepted any key the JWKS serves, with
+  the algorithm the token's header names, unless the JWK declared one.
+  `DecodingKey::from_jwk` accepts symmetric `oct` keys, so a JWKS containing one turned a
+  published document into a shared secret. RSA moduli were not checked. `jsonwebtoken` 12
   itself refuses `none`, has no DSA, and refuses an algorithm from another key family.
   It offers HS256/384/512, RS256/384/512, PS256/384/512, ES256, ES384 and EdDSA
   (Ed25519).
@@ -28,7 +28,7 @@ things are missing:
 
 | Family | Accepted | Refused |
 |---|---|---|
-| EdDSA | Ed25519 | — |
+| EdDSA | Ed25519 | other curves |
 | ECDSA | P-256 (ES256), P-384 (ES384) | other curves |
 | RSA | PS256/384/512, RS256/384/512, modulus ≥ 2048 bits | shorter moduli |
 | HMAC | — | `oct` keys in a fetched JWKS |
@@ -51,7 +51,8 @@ own parameters (`kty`, `crv`, the coordinates' and the modulus' lengths), never 
 signed API keys reuse it. A JWK that declares an `alg` must declare one of its own
 family, and is held to it. `JwksCache` parses each fetched key on its own and drops
 every key that does not parse or that the policy refuses, with one warning naming its
-`kid` and the reason; `verify_token` checks the token's `alg` against its key before the
+`kid` and the reason (an encryption key, `use: enc`, only at debug level: Keycloak
+publishes one in every realm); `verify_token` checks the token's `alg` against its key before the
 signature, whether or not the key declares one. `OidcConfig::min_rsa_bits` raises the
 floor; a value below 2048 fails `auth_context_config()`.
 
@@ -161,7 +162,7 @@ copies the owner's `Principal` attributes as they are at minting, without proven
 ## Consequences
 
 - Refusing `oct` keys from a fetched JWKS and checking RSA sizes is a hardening that
-  stands on its own, and can land before the rest.
+  stands on its own, and landed first, before the rest (1/5).
 - The runtime gains TLS configuration and certificate reloading.
 - Minting needs a signing key in every deployment that mints, and a rotation procedure.
 - Scoped keys need ADR-025's scopes as entities, though not a store for them.

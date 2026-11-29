@@ -196,10 +196,12 @@ check publishability. Details: `RELEASING.md`.
 
 ## Known gaps (not yet built, recorded in ADRs)
 
-Planned features are ADR stubs with status `Proposed` (ADR-021 to ADR-030), indexed in
-the README's Roadmap with the order agreed. Gaps in what is built:
+Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 024, 025, 027 to
+030), indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in
 the OpenAPI document (ADR-014), events raised with a `remove` and `LISTEN/NOTIFY` for relays (ADR-016), a `migrations/`
 directory in the scaffold (ADR-015), MongoDB (deferred, ADR-013), graph writes committed with the outbox (ADR-019), Azure/GCS, streaming and multipart blobs, signed URLs with conditions, conditional blob writes jenny provides itself whatever the backend (ADR-018), watching a NATS bucket and per-key time-to-live (ADR-017), rotating NATS secrets set as values and files a `nats_options` hook reads (ADR-031), `cargo jenny new --manifest`,
-reloading Cedar policies without a restart, cursor pagination, metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none).
+reloading Cedar policies without a restart, cursor pagination, metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none), signed API keys, their revocation
+list, TLS/mTLS and forwarded client certificates (ADR-023, accepted; the key-algorithm
+policy is built).
