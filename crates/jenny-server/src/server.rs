@@ -1184,8 +1184,9 @@ impl JennyServer {
         // Checks for what the runtime itself owns, the Postgres pool among them (above).
         // Anything it does not own is registered by the composition root.
         #[cfg(feature = "telemetry-otlp")]
-        if let Some(endpoint) = config.telemetry.otlp_endpoint.as_deref()
-            && let Some(check) = crate::health::Reachable::from_url("otlp", "telemetry", endpoint)
+        if let Some(otlp) = config.telemetry.otlp.as_ref()
+            && let Some(check) =
+                crate::health::Reachable::from_url("otlp", "telemetry", &otlp.endpoint)
         {
             info!(target = check.authority(), "watching otlp endpoint");
             checks.push(Arc::new(check));
@@ -2936,7 +2937,6 @@ mod tests {
             tracer_provider: None,
             logger_provider: None,
             prometheus_registry: Some(prometheus::Registry::new()),
-            loki_task: None,
         });
         server
     }

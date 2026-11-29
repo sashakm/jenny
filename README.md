@@ -468,9 +468,31 @@ an `errors` member (`[{ "field": "title", "message": "must not be empty" }]`). D
 ## Observability
 
 Everything instruments with `tracing`; which backends receive it is configuration
-(`telemetry`): stdout, OTLP to a collector (`telemetry-otlp`), or a Prometheus scrape
-at `/j/metrics` (`telemetry-prometheus`). Services never depend on OpenTelemetry
-(ADR-008).
+(`telemetry`): stdout, OTLP to a collector over gRPC or HTTP (`telemetry-otlp`), or a
+Prometheus scrape at `/j/metrics` (`telemetry-prometheus`). Services never depend on
+OpenTelemetry (ADR-008). Logs reach Loki over OTLP, through Alloy or an OpenTelemetry
+Collector; there is no direct push.
+
+Each sink has a filter of its own, so a terminal shows readable `info` lines while the
+collector gets `debug` records and spans:
+
+```yaml
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }  # pretty | compact | json; RUST_LOG syntax
+    otlp:   { level: debug }                 # log records and spans exported over OTLP
+  otlp:
+    endpoint: "http://otel-collector:4317"
+    protocol: grpc                           # or http (http/protobuf, port 4318)
+  sampling:
+    ratio: 1.0                               # parent-based; 0.0..=1.0
+```
+
+`RUST_LOG`, when set, replaces `logs.stdout.level` and nothing else; `--debug` sets it to
+`debug`. A filter that does not parse, or a ratio outside `0.0..=1.0`, stops the service
+at startup with the key named. With `telemetry-otlp`, a `pretty` or `compact` line inside
+a span carries the first 8 hex digits of its trace id after the timestamp, and a `json`
+line carries `trace_id` and `span_id` in full.
 
 For a metric of your own, `jenny::metrics` makes counters, histograms, up-down counters
 and gauges under your service's meter. Make one wherever is convenient, a `static`
@@ -528,9 +550,9 @@ trace 0af7651916cd43dd8448eb211c80319c
 
 A malformed `traceparent` is ignored and the request starts a new trace; each scheduled
 run starts one of its own. The request, relay and delivery spans are at `debug` level,
-and the context hangs on them: until log modes per sink come, the trace links across
-hops only with `telemetry.debug: true` or a `RUST_LOG` such as
-`info,jenny_server=debug,jenny_persistence=debug,jenny_messaging=debug`.
+and the context hangs on them: the trace links across hops with `telemetry.logs.otlp.level:
+debug` (or `info,jenny_server=debug,jenny_persistence=debug,jenny_messaging=debug`),
+which leaves stdout at its own level.
 
 ## Listings
 
@@ -681,7 +703,6 @@ design is open for discussion, and each one lists its open questions.
 | [ADR-023](docs/adr/ADR-023-credentials-signed-keys-algorithms-mtls.md) | signed API keys, a key-algorithm policy, mTLS | ADR-011 |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance | ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
-| [ADR-026](docs/adr/ADR-026-observability-day-two.md) | log modes per sink and sampling (meters, framework instrumentation and trace context are built) | ADR-008 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a container image and Helm charts from the scaffold | ADR-009, ADR-020 |
 | **After day 2** | | |
 | [ADR-028](docs/adr/ADR-028-rust-frontends-with-dioxus.md) | Rust frontends with Dioxus, and a typed `jenny-client` | most of the above |
@@ -690,9 +711,9 @@ design is open for discussion, and each one lists its open questions.
 | [ADR-029](docs/adr/ADR-029-clustered-deployments.md) | clustered deployments: Raft-replicated state, then several services | everything |
 
 The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enriched
-event headers, ADR-020, the management listener, and ADR-029's step 1, leases so a
-scheduled task runs once per slot rather than once per replica, are built): ADR-026, then
-ADR-023 (its key-algorithm policy first), then ADR-027, ADR-024 and ADR-025, and finally
+event headers, ADR-020, the management listener, ADR-026, observability for day 2, and
+ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
+replica, are built): ADR-023 (its key-algorithm policy first), then ADR-027, ADR-024 and ADR-025, and finally
 ADR-021 and ADR-022.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under

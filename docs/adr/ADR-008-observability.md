@@ -1,6 +1,6 @@
 # ADR-008: Observability
 
-**Status:** Accepted — use-case and framework metrics and W3C trace-context propagation built (ADR-012, ADR-026); where the scrape is served is ADR-020's
+**Status:** Accepted — use-case and framework metrics, W3C trace-context propagation, per-sink log modes and sampling built (ADR-012, ADR-026); direct Loki push removed (ADR-026); where the scrape is served is ADR-020's
 **Date:** 2026-08-24
 
 ## Context
@@ -36,16 +36,19 @@ builds each backend and each pair on its own (ADR-002).
 
 | Signal | Backend | Feature |
 |---|---|---|
-| Logs | stdout, pretty or JSON | always |
-| Logs + traces | OTLP → OTel Collector | `telemetry-otlp` |
-| Logs | direct Loki push | `telemetry-loki` |
+| Logs | stdout, pretty, compact or JSON | always |
+| Logs + traces | OTLP (gRPC or HTTP/protobuf) → Alloy or an OTel Collector → Loki, Tempo | `telemetry-otlp` |
 | Metrics (pull) | Prometheus scrape, the `metrics` endpoint group (ADR-020) | `telemetry-prometheus` |
 | Metrics (push) | OTLP → Collector | `telemetry-otlp` |
 
-The **recommended production path is OTLP to an OpenTelemetry Collector**, which fans out
-to whatever is downstream and provides buffering, retry and sampling without the service
-knowing. Direct Loki push and Prometheus scraping exist as simpler alternatives when
-there is no Collector.
+The **recommended production path is OTLP to an OpenTelemetry Collector** (or Grafana
+Alloy, which is one), which fans out to whatever is downstream and provides buffering,
+retry and tail sampling without the service knowing. Logs reach Loki that way: OTLP to
+Alloy, and Alloy's Loki exporter (or Loki's own OTLP endpoint) from there. Direct Loki
+push (`telemetry-loki`) was removed by ADR-026 as a second way of doing the same thing.
+Prometheus scraping remains the simpler alternative for metrics when there is no
+Collector. Which sink receives which level, the stdout format, the OTLP protocol and
+head sampling are configured per sink (ADR-026).
 
 A note, because the requirement is often phrased this way: **metrics do not go to Loki.**
 Loki ingests log streams, not time series. Prometheus (or Mimir/Thanos for long-term

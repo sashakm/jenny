@@ -1,6 +1,6 @@
 # ADR-026: Observability for Day 2 — Meters, Instrumentation, Log Modes
 
-**Status:** Accepted — meters, instrumentation and trace context built; log modes not built yet
+**Status:** Accepted — built, except exemplars and the gRPC and stream rows (ADR-021, ADR-022)
 **Date:** 2026-11-20
 
 ## Context
@@ -8,7 +8,8 @@
 What ADR-008 built:
 
 - `tracing` as the one instrumentation API;
-- logs to stdout (pretty or JSON), over OTLP to a collector, or pushed to Loki;
+- logs to stdout (pretty or JSON), over OTLP to a collector, or pushed to Loki
+  (removed below);
 - traces over OTLP;
 - metrics pulled by Prometheus or pushed over OTLP;
 - use-case metrics, through the `observe_use_cases` hook that `jenny-server` installs
@@ -180,10 +181,9 @@ jenny:
 Restoring a parent works on a span only before it is first entered, which is why every
 adapter does it right after creating the span. The spans the context hangs on (request,
 `publish`, `process`) are at `debug`, as above: under an `info` filter they do not
-exist, the use case becomes a root, and the trace does not link across hops. Until
-per-sink levels (below) give OTLP `debug` while stdout stays at `info`, the end-to-end
-trace needs `telemetry.debug: true` or a `RUST_LOG` that enables `debug` for
-`jenny_server`, `jenny_persistence` and `jenny_messaging`.
+exist, the use case becomes a root, and the trace does not link across hops. With
+per-sink levels (below), `telemetry.logs.otlp.level: debug` exports them while stdout
+stays at `info`.
 
 On NATS, header names are matched exactly, so a publisher that is not jenny must send
 `traceparent` and `tracestate` in lower case, as W3C Trace Context recommends; HTTP
@@ -192,27 +192,63 @@ headers are case-insensitive as always.
 gRPC and stream extraction come with those adapters (ADR-021, ADR-022), and outbound
 HTTP clients are left to the service.
 
-### Decided, built in later issues
+### Log modes per sink
 
-- **Log modes per sink.**
+```yaml
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }  # pretty | compact | json; RUST_LOG syntax
+    otlp:   { level: info }                  # log records and spans exported over OTLP
+  otlp:
+    endpoint: "http://otel-collector:4317"
+    protocol: grpc                           # grpc | http (http/protobuf)
+  sampling:
+    ratio: 1.0                               # parent-based; 0.0..=1.0
+```
 
-  ```yaml
-  telemetry:
-    logs:
-      stdout: { format: pretty, level: info }  # pretty | compact | json
-      otlp:   { level: debug }                 # every record, with span context
-  ```
-
-  Each sink gets its own filter, in `RUST_LOG` syntax, and stdout its own format. A
-  human-readable line carries a short trace id, so a line on a terminal leads to its
-  trace. OTLP can be sent over HTTP/protobuf as well as gRPC (`otlp.protocol`), because
-  some proxies and agents only pass HTTP.
-- **`telemetry-loki` is removed.** OTLP through Alloy to Loki is the documented path;
+- **A filter per sink.** The stdout layer and the two OTLP layers (spans through
+  `tracing-opentelemetry`, log records through `opentelemetry-appender-tracing`) each
+  sit behind their own filter (`Layer::with_filter`), not one global `EnvFilter`. Spans
+  and log records share `logs.otlp.level`, so one knob decides what the collector gets.
+  The OTLP filter always turns off `hyper`, `h2`, `tonic`, `reqwest` and
+  `opentelemetry`, so that an export does not report on itself.
+- **`RUST_LOG`**, when set, replaces `logs.stdout.level` and nothing else: it is the
+  developer's knob for the terminal, not the operator's for the collector. The CLI's
+  `--debug` sets `logs.stdout.level` to `debug`.
+- **Errors at startup.** A level (or `RUST_LOG`) that does not parse, or a ratio outside
+  `0.0..=1.0`, is an error naming the key, when the configuration loads and again in
+  `TelemetryConfig::init`.
+- **Stdout formats.** `pretty` is the format stdout always had (target, file, line, span
+  fields, span open and close events); `compact` is one line per event; `json` one
+  object per event. With `telemetry-otlp` and a span context, `pretty` and `compact`
+  lines carry the trace id's first 8 hex digits after the timestamp, and `json` objects
+  carry `trace_id` and `span_id` in full, so a line on a terminal or in a log store
+  leads to its trace. The ids are those of the OpenTelemetry context the OTel layer
+  activates when a span is entered; reading it starts no span, so it does not get in the
+  way of `trace::continue_from`.
+- **OTLP over HTTP.** `otlp.protocol: http` sends traces, logs and metrics as
+  http/protobuf (conventionally port 4318), for proxies and agents that only pass HTTP;
+  `grpc` stays the default. The endpoint is the collector's base URL, and jenny appends
+  `/v1/traces`, `/v1/logs` and `/v1/metrics` for HTTP, as the OTLP specification does
+  for `OTEL_EXPORTER_OTLP_ENDPOINT`. The HTTP client is `opentelemetry-otlp`'s default,
+  blocking reqwest on rustls, which the batch processors run on their own threads.
+- **Sampling** is `ParentBased(TraceIdRatioBased(ratio))`: the ratio decides for new
+  traces, and a span with a parent, a remote one from `traceparent` included, follows
+  the parent's decision. Tail sampling is the collector's.
+- **The old keys** (`log_format`, `debug`, `otlp_endpoint`, `loki_url`) and their builder
+  methods are removed without a compatibility shim, as nothing had been released. Like
+  every unknown key in the runtime's configuration, they are now ignored rather than
+  refused. The builder mirrors the new shape: `with_stdout_format`, `with_stdout_level`,
+  `with_otlp_level`, `with_otlp(OtlpConfig)`, `with_sampling_ratio`.
+- **`telemetry-loki` is removed**, from `jenny-server` and the facade, with the
+  `tracing-loki` dependency. OTLP through Alloy to Loki is the documented path (ADR-008);
   direct push was a second way to do the same thing.
-- **Sampling:** a parent-based ratio setting in jenny; tail sampling is the collector's.
-- **Exemplars are deferred.** `opentelemetry_sdk` 0.33 records none (histograms always
-  carry `exemplars: vec![]`), and `opentelemetry-prometheus` 0.33 cannot export them.
-  They come once the SDK supports them.
+
+### Deferred
+
+- **Exemplars.** `opentelemetry_sdk` 0.33 records none (histograms always carry
+  `exemplars: vec![]`), and `opentelemetry-prometheus` 0.33 cannot export them. They
+  come once the SDK supports them.
 
 ## Consequences
 
@@ -223,11 +259,13 @@ HTTP clients are left to the service.
 - The framework's metrics cost a little on every request and store operation: a few
   short strings per measurement, once a recorder is installed. Without one, a check of
   `enabled()`.
-- `telemetry.prometheus_port` went with ADR-020; the `telemetry` section changes shape
-  again with log modes: breaking.
+- `telemetry.prometheus_port` went with ADR-020, and the `telemetry` section changed
+  shape again with log modes (`log_format`, `debug`, `otlp_endpoint` and `loki_url`
+  removed), as did the features (`telemetry-loki` removed): breaking.
+- A level that is wrong stops the service rather than falling back to `info` silently,
+  as an unparsable `RUST_LOG` used to.
 
 ## Not built yet
 
 - Trace context on gRPC and streams (ADR-021, ADR-022) and outbound HTTP clients.
-- Log modes per sink, OTLP over HTTP, sampling, and removing `telemetry-loki` (#23).
 - gRPC and stream metrics (ADR-021, ADR-022), exemplars.

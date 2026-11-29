@@ -22,7 +22,14 @@ service_name: basic-example
 server:
   address: "[::]:8000"
 telemetry:
-  log_format: pretty
+  logs:
+    stdout: { format: pretty, level: info }  # pretty | compact | json; RUST_LOG replaces the level
+    otlp: { level: debug }                   # with telemetry-otlp: debug spans link the trace
+  # otlp:
+  #   endpoint: "http://localhost:4318"
+  #   protocol: http                         # or grpc (port 4317), the default
+  # sampling:
+  #   ratio: 1.0
 messaging:
   events:
     headers:

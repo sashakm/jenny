@@ -15,7 +15,7 @@ changes are fine, and removing a low-value feature beats adapting it.
 | `crates/jenny-persistence` | driven adapter | sqlx/Postgres: `Postgres` pool + `PostgresConfig`, `PgDocuments` and `PgTable` stores, `PgLease` (`jenny_leases`), the outbox + `OutboxRelay`, `SqlCriteria` + `Columns` allowlist, `QueryFormat`, `DatabaseCheck`; Apache AGE `Graph` + `Cypher` (feature `graph`) |
 | `crates/jenny-objects` | driven adapter | `object_store`: `ObjectBlobs` (the `Blobs` port over S3 and compatibles, files, memory), `ObjectsConfig`, `ObjectsCheck` |
 | `crates/jenny-security` | driven adapter | JWT/JWKS + hashed API keys (`AuthenticationConfig`), Cedar policies (`CedarAuthorizer`; system principals are `System::"…"`) |
-| `crates/jenny-server` | composition root | `JennyServer`: the service identity (`service_name`), config, telemetry (and the OpenTelemetry recorder behind `jenny::metrics`), `events()` with the configured headers, the W3C propagator behind `jenny_core::trace` (`telemetry-otlp`), bus handlers (`handle`), JetStream consumers, tasks as `System[…/tasks]`, task leases (`tasks.lease`: memory, Postgres or NATS; `lease()`), `with_authorizer`, the framework's endpoint groups (health, public status, metrics, OpenAPI, Swagger: `server.endpoints`) on the API or a management listener (`server.management`), request ids, the Postgres pool (`persistence`), the NATS connection and its `nats_options` hook (`messaging`), the object store (`objects`), hosting, graceful shutdown |
+| `crates/jenny-server` | composition root | `JennyServer`: the service identity (`service_name`), config, telemetry (per-sink log filters and stdout formats, OTLP over gRPC or HTTP, parent-based sampling, and the OpenTelemetry recorder behind `jenny::metrics`), `events()` with the configured headers, the W3C propagator behind `jenny_core::trace` (`telemetry-otlp`), bus handlers (`handle`), JetStream consumers, tasks as `System[…/tasks]`, task leases (`tasks.lease`: memory, Postgres or NATS; `lease()`), `with_authorizer`, the framework's endpoint groups (health, public status, metrics, OpenAPI, Swagger: `server.endpoints`) on the API or a management listener (`server.management`), request ids, the Postgres pool (`persistence`), the NATS connection and its `nats_options` hook (`messaging`), the object store (`objects`), hosting, graceful shutdown |
 | `crates/jenny-macros` | — | `#[derive(Dto)]`, `#[derive(QueryFormat)]`, `#[derive(Aggregate)]`, `#[derive(DomainEvent)]`, `#[use_cases]` |
 | `crates/cargo-jenny` | — | `cargo jenny new` / `add resource`; text templates in `templates/` |
 
@@ -118,8 +118,10 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   jenny-server's telemetry installs with `telemetry-otlp`; adapters call
   `trace::continue_from` on a span *right after creating it* (a started span cannot
   change parent) and never name OpenTelemetry. The spans it hangs on (request, relay
-  `publish`, delivery `process`) are `debug`, so under an `info` filter they do not exist
-  and the trace does not link. Tests that export spans live in
+  `publish`, delivery `process`) are `debug`, so under an `info` `telemetry.logs.otlp.level`
+  they are not exported and the trace does not link. The stdout trace ids read the
+  OpenTelemetry context activated on span entry; never read one through a span's
+  `context()` while formatting, which starts the span before its parent is set. Tests that export spans live in
   `jenny-server/tests/trace_context.rs`, with the global subscriber.
 - **`Memory<A>` stores JSON documents, not aggregates**, so a value object that cannot
   round-trip fails in unit tests. Nothing is queryable until `.queryable([...])`.
@@ -200,4 +202,4 @@ the README's Roadmap with the order agreed. Gaps in what is built:
 JSON Merge Patch and PATCH in
 the OpenAPI document (ADR-014), events raised with a `remove` and `LISTEN/NOTIFY` for relays (ADR-016), a `migrations/`
 directory in the scaffold (ADR-015), MongoDB (deferred, ADR-013), graph writes committed with the outbox (ADR-019), Azure/GCS, streaming and multipart blobs, signed URLs with conditions, conditional blob writes jenny provides itself whatever the backend (ADR-018), watching a NATS bucket and per-key time-to-live (ADR-017), rotating NATS secrets set as values and files a `nats_options` hook reads (ADR-031), `cargo jenny new --manifest`,
-reloading Cedar policies without a restart, cursor pagination, log modes per sink (ADR-026), metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none).
+reloading Cedar policies without a restart, cursor pagination, metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none).
