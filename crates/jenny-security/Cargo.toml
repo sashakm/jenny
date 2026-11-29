@@ -26,6 +26,8 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
 url = { workspace = true }
+# The `jti` of a minted key.
+uuid = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

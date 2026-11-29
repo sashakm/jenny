@@ -329,7 +329,7 @@ fn modulus_bits(n: &[u8]) -> u32 {
 ///
 /// Lenient about trailing `=` and the unused bits of the last character: it only has to
 /// measure keys, and `jsonwebtoken` decodes them strictly before any is used.
-fn base64url(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64url(text: &str) -> Option<Vec<u8>> {
     let text = text.trim_end_matches('=');
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     let (mut buffer, mut bits) = (0u32, 0u32);
