@@ -36,3 +36,10 @@ action "GET", "HEAD", "OPTIONS" in [read]
   appliesTo { principal: [User], resource: [Route], context: HttpContext };
 action "POST", "PUT", "PATCH", "DELETE" in [write]
   appliesTo { principal: [User], resource: [Route], context: HttpContext };
+
+// With signed API keys (ADR-023): a key's scopes are `Scope` entities a resource is in,
+// and `POST /j/keys` asks about `mint-key` on `Service::"<service_name>"`. A scoped
+// resource then names `Scope` as a parent: `entity Resource in [Adapter, Scope];`.
+// entity Scope;
+// entity Service;
+// action "mint-key" appliesTo { principal: [User], resource: [Service] };

@@ -118,6 +118,14 @@ Without a schema, attribute values are converted literally: a JSON object become
 record, never an entity reference, and values Cedar has no type for (null, fractions)
 are dropped.
 
+### Restricted credentials
+
+A principal whose credential is restricted to scopes or actions, as a scoped signed API
+key is (ADR-023), is held to them by a policy set of jenny's own, evaluated before the
+service's, without its schema, over the request's entities, with a context holding only
+`credential`. A forbid there denies whatever the service's policies say, and a failure to
+evaluate it denies too. Principals without a restricted credential are not affected.
+
 ### Failures deny
 
 Anything that keeps a request from being evaluated (an unrepresentable id, a request

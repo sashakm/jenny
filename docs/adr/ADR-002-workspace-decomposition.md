@@ -19,13 +19,13 @@ rather than along topics.
 
 | Crate | Ring | Contains |
 |---|---|---|
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `DomainEvent`, `Changes`, `Validate`, `Principal`, `Credentials`, `Urn`, `Label`, `Criteria`; `Store`/`StoreExt`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`), `Context` and its inbound extensions, `PrincipalKind`, `EventPublisher`, `Authenticator`, `Authorizer`, `Lease`/`HeldLease`/`TaskLease`; `Memory`, `Queryable`, `Blobs`, `MemoryBlobs`, `MemoryLease`; tasks; `service!()` |
+| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `DomainEvent`, `Changes`, `Validate`, `Principal`, `CredentialDescriptor`, `Credentials`, `Urn`, `Label`, `Criteria`; `Store`/`StoreExt`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`), `Context` and its inbound extensions, `PrincipalKind`, `EventPublisher`, `Authenticator`, `Authorizer`, `Lease`/`HeldLease`/`TaskLease`; `Memory`, `Queryable`, `Blobs`, `MemoryBlobs`, `MemoryLease`; tasks; `service!()` |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter` (plain or JSON Patch mode), `Routes`, `Problem`, `Ctx`, `Versioned`/`IfMatch`, auth and CORS layers |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter`, the `inbound` dispatch core and `consumer::JetStreamConsumer` (driving), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: the pool, `PgDocuments` and `PgTable` stores, `PgLease`, the outbox and its relay, criteria to SQL, Apache AGE graphs (feature `graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: the `Blobs` port over `object_store` (S3 and compatibles, files, memory) |
-| `jenny-security` | driven adapter | JWT/JWKS and API-key authentication, the key-algorithm policy (ADR-023), Cedar authorization |
-| `jenny-server` | composition root | runtime, the service identity, configuration, telemetry, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), hosting; bus handlers, JetStream consumers, system principals for tasks and handlers, task leases (`tasks.lease`, `lease()`) |
+| `jenny-security` | driven adapter | JWT/JWKS, hashed and signed API-key authentication, the key-algorithm policy (ADR-023), Cedar authorization with a credential's scopes enforced |
+| `jenny-server` | composition root | runtime, the service identity, configuration, telemetry, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), hosting; bus handlers, JetStream consumers, system principals for tasks and handlers, task leases (`tasks.lease`, `lease()`); with `security`, signing keys (`security.signed_keys`), their JWKS, the mint endpoint, `with_authenticator` and `keys mint` |
 | `jenny-macros` | — | `#[derive(Dto)]`, `#[derive(QueryFormat)]`, `#[derive(Aggregate)]`, `#[derive(DomainEvent)]`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` — scaffolding (ADR-009) |
 | `jenny` | — | facade of feature-gated re-exports |
@@ -45,6 +45,7 @@ jenny (facade)
                        → jenny-messaging   (feature `messaging`)
                        → jenny-persistence (feature `persistence`)
                        → jenny-objects     (feature `objects`)
+                       → jenny-security    (feature `security`)
 
 cargo-jenny                         (standalone binary; depends on none of the above)
 ```
@@ -76,7 +77,7 @@ messaging    = ["dep:jenny-messaging", "jenny-server?/messaging"]
 persistence  = ["dep:jenny-persistence", "jenny-server?/persistence"]
 graph        = ["persistence", "jenny-persistence/graph"]
 objects      = ["dep:jenny-objects", "jenny-server?/objects"]
-security     = ["dep:jenny-security"]
+security     = ["dep:jenny-security", "jenny-server?/security"]
 openapi      = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]
 swagger-ui   = ["openapi", "jenny-server?/swagger-ui"]
 telemetry-otlp / telemetry-prometheus   # each implies `server` (telemetry-loki went with ADR-026)

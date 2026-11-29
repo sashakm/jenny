@@ -35,7 +35,9 @@ Other limitations were:
 is on one listener, which suits `cargo run` and tests. Set, `JennyServer::bind` builds two
 routers and binds two sockets, and the framework's endpoints move to the management
 listener unless configured otherwise. The API router then holds the REST adapters only,
-and answers `/j/…` with the usual 404 problem document, whatever sits in front of it.
+and answers `/j/…` with the usual 404 problem document, whatever sits in front of it,
+except for the signed-key groups `jwks` and `keys` (ADR-023), which other services and
+callers need.
 `ServerParts::management_addr()` reports the resolved address, as `local_addr()` does for
 the API; startup logs both.
 
@@ -61,10 +63,13 @@ ends up broken in exactly one environment, and every tool takes a path.
 | `openapi` | `<fp>/openapi.json` | true (with `openapi`, when an adapter supplies a document) | true |
 | `swagger` | `<fp>/swagger`, Swagger UI | **false**; follows `openapi` (with `swagger-ui`) | true |
 | `public_status` | `<fp>/health/public`: `up`, `degraded` or `down` | **false** | false |
+| `jwks` | `<fp>/jwks.json`: the public signing keys (ADR-023) | true (with `security`, when `security.signed_keys` is set) | false |
+| `keys` | `POST <fp>/keys`: mint a signed API key (ADR-023) | true (the same, with an authenticator and an authorizer) | true |
 
 `<fp>` is `server.framework_path`. Without `management` every group defaults to the API
-listener; with it, to the management listener. `swagger` is the exception: unset, it goes
-wherever `openapi` is.
+listener; with it, to the management listener. `swagger` is one exception: unset, it goes
+wherever `openapi` is. `jwks` and `keys` are the others: unset, they stay on the API
+listener.
 
 ```yaml
 server:
@@ -79,7 +84,7 @@ server:
 ```
 
 `path` replaces the default path outright, `framework_path` included. For `status`,
-`metrics`, `openapi` and `public_status` it is the full path of the one route; for
+`metrics`, `openapi`, `public_status`, `jwks` and `keys` it is the full path of the one route; for
 `probes` and `swagger` it is a prefix (`<path>/live` and `<path>/ready`; the UI under
 `<path>`). A group can thus be served on the API listener at a path of its own, so an
 API's documentation, or a status page for its users, can be public while probes and
@@ -122,7 +127,7 @@ take two settings for no gain.
 
 ### No access log for probes and scrapes, by default
 
-`probes`, `status`, `public_status` and `metrics` produce no request span and no
+`probes`, `status`, `public_status`, `metrics` and `jwks` produce no request span and no
 access-log line; `log_requests: true` restores both. They still pass through
 `RequestIdLayer`, so the response carries an `x-request-id`, and the framework's own
 handlers that log (the scrape, when encoding fails) put that id in the line themselves.

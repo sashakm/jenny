@@ -1,6 +1,6 @@
 # ADR-023: Credentials — Signed API Keys, Key Algorithms and mTLS
 
-**Status:** Accepted — the key-algorithm policy is built; signed keys, revocation and TLS are not yet (see *Not built yet*)
+**Status:** Accepted — the key-algorithm policy and signed API keys are built; revocation and TLS are not yet (see *Not built yet*)
 **Date:** 2026-11-20 (accepted 2026-11-29)
 
 ## Context
@@ -91,6 +91,30 @@ The scopes are entity references, and `in` follows the resource's parents, which
 request supplies. So a scoped key works without a store of scopes, too. Letting a holder
 narrow a key further, offline, is what Biscuit tokens do; that stays open (below).
 
+As built (`jenny_security::authentication::signed_key`): a signed key is a compact JWS
+whose header carries `kid` and `typ: "jenny-key+jwt"`, with the claims `jti`, `sub`
+(the owner), `iss` (the service name), `iat`, `exp` (required), optional `nbf`,
+`scopes` (`Scope` entity ids), `actions` (action names) and `attrs` (the owner's
+`Principal` attributes at minting). It travels as `Authorization: ApiKey <jws>`;
+`Credentials` did not change. `AuthenticationConfig::with_signed_keys_enabled` verifies
+an `ApiKey` whose header has that `typ` (read without parsing `alg`, so `none` counts)
+against `SignedKeys` in memory: a known `kid`, the `alg` the key was configured with
+and the `KeyPolicy` allows, the signature, `iss`, `exp`, `nbf`, and `exp - iat` within
+`max_ttl`, with a minute of leeway. One that fails is refused and never tried as a
+hashed key; any other `ApiKey` goes to the hashed store. As a bearer token it is
+refused outright, by its `typ`: a JWT verifier trusting the service's JWKS would
+otherwise accept it without its scopes. The principal is the owner with the `attrs`, and a
+`CredentialDescriptor` (a plain, unserialised field of `Principal` in `jenny-core`)
+records the kind, the `jti`, the scopes and the actions. JWTs and hashed keys set the
+kind, and their `jti` when they have one.
+
+`CedarAuthorizer` evaluates the two forbids above (`jenny::credential-scopes`, and
+`jenny::credential-actions` for `unless { action in context.credential.actions }`) as a
+policy set of their own, with a `permit` so that only a forbid decides, without the
+service's schema and over the request's entities, with a context holding only
+`credential`. So a schema needs no `context.credential`, and declares `Scope` only if
+its entities name it as a parent. Principals without a restricted credential skip it.
+
 ### Minting, rotation and revocation
 
 Signing keys come from configuration (a PEM, through a secret). They are never generated
@@ -110,6 +134,27 @@ A signed key is good until it expires unless something says otherwise:
 - **With a store** (Postgres or NATS KV, through a `Store`), there is also a revocation
   list of `jti`s, cached in every replica and refreshed on an interval. A configured
   bound says how stale that cache may get, and whether to fail open or closed beyond it.
+
+As built (`jenny-server`, feature `security`, which the facade's `security` turns on):
+`security.signed_keys` lists `keys` (`kid`, `path` to a PEM, `verify_only`, an optional
+`algorithm`, defaulting to EdDSA, ES256/ES384 by curve, or PS256), `max_ttl` (default
+30 days) and `min_rsa_bits`. Exactly one key signs, every key verifies, each passes the
+`KeyPolicy`, and a `verify_only` key may be a public PEM. A key that is missing,
+unreadable or refused stops `from_config`, naming its `kid`. `JennyServer::signed_keys`
+hands them to the service's `AuthenticationConfig`. The endpoint groups `jwks`
+(`GET <framework_path>/jwks.json`) and `keys` (`POST <framework_path>/keys`) stay on the
+API listener even with a management one. Minting needs `with_authenticator` and
+`with_authorizer`; without them the `keys` group is not served, with a warning. It
+mints for the caller as owner with the caller's attributes, after Cedar permits
+`Action::"mint-key"` on `Service::"<service_name>"`, refuses callers with a signed key
+(or any other restricted credential) before asking, and the service's own system
+principals, and logs only the `jti`. The subcommand `keys mint --owner --scope --action
+--expires --attr` runs in `from_parsed_args` before telemetry and every backend, reads
+only `service_name` and `security.signed_keys`, prints the key and exits 0.
+
+Rotation: add the new `kid` as `verify_only`, make it the signer and mark the old one
+`verify_only`, wait out the last `exp` the old one signed (at most `max_ttl`), then
+remove it.
 
 Alternatives considered:
 
@@ -169,8 +214,6 @@ copies the owner's `Principal` attributes as they are at minting, without proven
 
 ## Not built yet
 
-- Signed API keys: minting, signing keys from configuration, the published JWKS, the
-  `keys mint` subcommand, scopes enforced by `CedarAuthorizer` (2/5).
 - The revocation list of `jti`s, its cache, the stale bound and fail-closed default (3/5).
 - TLS and mTLS termination, `Credentials::Certificate`, certificate reloading (4/5).
 - Forwarded client certificates from configured proxies (5/5).
