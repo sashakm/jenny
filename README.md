@@ -518,7 +518,7 @@ default), through the outbox, to every consumer:
 
 ```text
 trace 0af7651916cd43dd8448eb211c80319c
-└─ GET /api/notes/{id}              the request span, child of the caller's span
+└─ POST /api/notes/{id}/archive     the request span, child of the caller's span
    └─ notes.archive                 the use case; its context goes into the event
       ├─ documents.save             the commit, with the outbox row
       ├─ publish note.archived      the relay, a moment later, maybe on another replica

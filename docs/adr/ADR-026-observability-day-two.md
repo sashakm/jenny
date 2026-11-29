@@ -166,8 +166,9 @@ jenny:
   row may be relayed minutes later by another replica. **The `publish` span links to the
   relay pass** (`outbox.relay`), and not the other way round: a pass handles rows from
   many traces, and a link on each `publish` span keeps the pass a short trace of its own
-  while every event's trace shows which pass delivered it. The envelope is replayed
-  unchanged, never enriched again.
+  while every event's trace shows which pass delivered it. A row with no trace context
+  (stored with `trace: false`, or before this) is published in a child span of the
+  pass, with no link. The envelope is replayed unchanged, never enriched again.
 - **Consumers.** The `process <event>` span of a bus handler and of a JetStream consumer
   takes the message's context as its parent, so the handler, its use case and what it
   raises join the trace.

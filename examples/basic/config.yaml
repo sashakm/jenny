@@ -28,6 +28,7 @@ messaging:
     headers:
       caller: true   # caller-subject, and caller-actor when delegated
       source: true   # source-service, source-version
+      trace: true    # traceparent, tracestate (the default)
   # inbound:         # how event handlers run, and what becomes of a failed message
   #   principal: system
   #   max_deliver: 5

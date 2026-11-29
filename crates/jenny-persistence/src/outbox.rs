@@ -151,7 +151,8 @@ impl OutboxRelay {
     /// Each pass is a span, `outbox.relay`, and first samples `jenny.outbox.lag`: how
     /// long the oldest row still waiting has waited, `0` when none is. Each row is
     /// published in a span of its own, `publish <event>`, whose parent is the trace
-    /// context stored in the row's headers, linked to the pass (ADR-026).
+    /// context stored in the row's headers, linked to the pass (ADR-026); a row with no
+    /// trace context is published in a child span of the pass, with no link.
     pub async fn drain(&self) -> usize {
         let span = tracing::debug_span!(
             "outbox.relay",
