@@ -1,6 +1,6 @@
 # ADR-023: Credentials — Signed API Keys, Key Algorithms and mTLS
 
-**Status:** Accepted — the key-algorithm policy, signed API keys and their revocation list are built; TLS is not yet (see *Not built yet*)
+**Status:** Accepted — the key-algorithm policy, signed API keys, their revocation list, and TLS with client certificates are built; forwarded client certificates are not yet (see *Not built yet*)
 **Date:** 2026-11-20 (accepted 2026-11-29)
 
 ## Context
@@ -20,7 +20,8 @@ things are missing:
   itself refuses `none`, has no DSA, and refuses an algorithm from another key family.
   It offers HS256/384/512, RS256/384/512, PS256/384/512, ES256, ES384 and EdDSA
   (Ed25519).
-- **There are no certificates.** The server does not terminate TLS at all.
+- **There were no certificates** (before this ADR). The server did not terminate TLS
+  at all.
 
 ## Decision
 
@@ -217,6 +218,64 @@ client certificates (ADR-020).
 This section is about callers presenting certificates to the service. The service
 presenting its own certificate to NATS is the other direction, and is covered by ADR-031.
 
+As built (`jenny_server::tls`, `jenny_security::authentication::certificate`):
+`server.tls` and `server.management.tls` (each listener its own) take `cert` and `key`
+(PEM), an optional `client_ca`, `client_auth: none | optional | required` (default
+`none`; the other two need `client_ca`), optional `crls` (PEM or DER, which need
+`client_ca`) and `refresh_interval` (seconds, default 10). Unknown keys are refused, so a
+typo cannot leave client authentication off. Without the block a listener is plain HTTP,
+as before. TLS is rustls with the process's default crypto provider if one is installed,
+else ring, the one async-nats already builds rustls with: with `messaging` no provider
+is added, without it ring is, beside any aws-lc-rs reqwest brings. TLS 1.2 is the minimum, and ALPN offers `h2` and `http/1.1` (axum's `http2`
+feature is on, so h2c works on a plain listener too).
+
+The listener is axum's `serve` over a `Listener` of jenny's own: a task accepts TCP
+connections and runs each handshake on its own task with a 10-second timeout, so a slow
+client holds up nobody, and hands the finished ones to `serve`; at most 1024 are between
+accepting and serving at once. Graceful shutdown is
+`serve`'s, the same for TLS as for plain connections, so the drain order (ADR-016,
+ADR-020) did not change; dropping the listener aborts the handshakes in progress. A
+make-service reads each connection's verified chain (`peer_certificates`) and puts it,
+as `jenny_core::domain::ClientCertificate` (the leaf and the intermediates as DER; the
+core parses nothing), into every request's extensions. `required` refuses a connection
+without a chain that verifies during the handshake; `optional` serves anonymous ones; a
+presented chain that does not verify is refused under both. With CRLs, every
+certificate of the chain below the trust anchor needs its issuer's CRL (rustls'
+defaults: unknown status is refused, and a CRL past `nextUpdate` is still used).
+
+The rustls `ServerConfig` sits behind an `ArcSwap`. A watcher, the NATS credential
+watcher's approach (ADR-031), looks at the files' modification time and length every
+`refresh_interval` (following symlinks, so a secret mount swapping `..data` counts),
+and when they changed loads them again: new connections get the new configuration,
+open ones keep theirs. So a CRL reloaded applies to new connections only; a certificate
+revoked while its connection is open keeps that connection. A change that does not load (half-written, a key of another
+certificate, a CRL that does not parse) keeps the previous configuration and logs one
+error per change. At startup, `bind` loads both blocks first, so files that do not load
+stop the service naming `server.tls` or `server.management.tls`, before any backend is
+connected.
+
+`Credentials::Certificate(ClientCertificate)` is never serialised or deserialised: it
+means "the transport verified this". `jenny-rest`'s `Authentication` layer uses it only
+when the request has no `Authorization` header: a header always wins, and a malformed one
+is still refused rather than falling back to the certificate
+(`credentials_from_request`). `AuthenticationConfig::with_certificates_enabled(
+CertificateAuthConfig)` turns it into a principal: the id from `principal_id`
+(`uri_san_or_common_name`, the default, so a SPIFFE id; or `uri_san`, `dns_san`,
+`email_san`, `common_name`, `subject`), refused without one; the attributes `subject`
+and `issuer` (RFC 4514), `san_dns`, `san_email`, `san_uri` (lists), `serial` (hex
+bytes joined by colons) and `not_before`, `not_after` (Unix seconds), whose names ADR-024
+may refine; and a `CredentialDescriptor` of kind `certificate` with id `<issuer>/<serial>`.
+The leaf is read with `x509-cert`, on the `der` 0.8 jsonwebtoken's keys already bring;
+its signature is not checked again, but its validity period is, on every request, so a
+connection that outlives its leaf's `notAfter` is refused (`expired`). The id shares
+its namespace with other credentials' (`CN=admin` is the principal `admin`, as a JWT
+`sub` of `admin` is), and Cedar policies do not see the credential's kind: the
+`client_ca` should name principals the service trusts, and code tells the two apart by
+`Principal::credential`. An
+authenticator without certificates enabled refuses one like any unknown credential:
+behind `Authentication::optional` too, a connection presenting a certificate and no
+header gets 401.
+
 ## Decisions
 
 The questions this ADR left open, as answered on acceptance:
@@ -239,7 +298,7 @@ copies the owner's `Principal` attributes as they are at minting, without proven
 
 - Refusing `oct` keys from a fetched JWKS and checking RSA sizes is a hardening that
   stands on its own, and landed first, before the rest (1/5).
-- The runtime gains TLS configuration and certificate reloading.
+- The runtime gains TLS configuration and certificate reloading (4/5).
 - Minting needs a signing key in every deployment that mints, and a rotation procedure.
 - Scoped keys need ADR-025's scopes as entities, though not a store for them.
 
@@ -247,5 +306,6 @@ copies the owner's `Principal` attributes as they are at minting, without proven
 
 - Push-based invalidation of the revocation list (`LISTEN/NOTIFY`, a KV watch): every
   replica polls.
-- TLS and mTLS termination, `Credentials::Certificate`, certificate reloading (4/5).
 - Forwarded client certificates from configured proxies (5/5).
+- OCSP stapling and automatic certificates (ACME): certificates come from files, which
+  cert-manager or an operator rotates.

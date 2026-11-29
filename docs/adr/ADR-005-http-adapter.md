@@ -178,7 +178,8 @@ failure a client can provoke has one content type and one shape.
 ### Security layers take ports, not mechanisms
 
 `Authentication::required(Arc<dyn Authenticator>)` lifts credentials off the
-`Authorization` header, verifies them through the port, and puts the `Principal` into
+`Authorization` header (without one, the connection's verified client certificate,
+ADR-023), verifies them through the port, and puts the `Principal` into
 request extensions where the `Ctx` extractor finds it. `Authentication::optional` allows
 anonymous callers **but still rejects an `Authorization` header that is present and
 invalid**, whether the token is bad or the header is malformed —
@@ -196,7 +197,8 @@ it into the `Context` for use cases.
 
 Unknown `Authorization` schemes are an authentication *failure*, not a silent pass, so a
 typo in a scheme name can never be mistaken for an anonymous request. That holds for
-`Authentication::optional` too: only a missing header is anonymous. Scheme names are
+`Authentication::optional` too: only a request with neither a header nor a verified
+client certificate is anonymous. Scheme names are
 case-insensitive, as RFC 9110 has them.
 
 CORS defaults are provided but **no origins are set** — that is a security decision the

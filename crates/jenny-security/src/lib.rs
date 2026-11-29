@@ -6,7 +6,7 @@
 //!
 //! | Port | Implementation here |
 //! |---|---|
-//! | [`Authenticator`] | [`AuthenticationConfig`] — OIDC/JWT verification against a JWKS, hashed API-key lookup, and [signed API keys](authentication::signed_key) verified in memory |
+//! | [`Authenticator`] | [`AuthenticationConfig`] — OIDC/JWT verification against a JWKS, hashed API-key lookup, [signed API keys](authentication::signed_key) verified in memory, and [client certificates](authentication::certificate) the TLS handshake verified |
 //! | [`Authorizer`] | [`CedarAuthorizer`] — [Cedar](https://www.cedarpolicy.com) policies, optionally validated against a schema |
 //!
 //! Tokens verify only with the keys and algorithms of one [`KeyPolicy`](authentication::policy::KeyPolicy) (ADR-023):
@@ -36,8 +36,8 @@ pub use authorization::*;
 
 // Re-exported so that wiring code needs one `use jenny_security::…` rather than two.
 pub use jenny_core::domain::{
-    AuthenticationError, AuthorizationError, CredentialDescriptor, CredentialKind, Credentials,
-    Principal, PrincipalBuilder,
+    AuthenticationError, AuthorizationError, ClientCertificate, CredentialDescriptor,
+    CredentialKind, Credentials, Principal, PrincipalBuilder,
 };
 pub use jenny_core::port::outbound::{AccessRequest, Authenticator, Authorizer, Resource};
 

@@ -30,20 +30,29 @@ pub struct AuthorizationError(pub String);
 /// Raw credentials lifted off an inbound request, before they mean anything.
 ///
 /// Extracting these is a per-protocol job (an HTTP `Authorization` header, a message
-/// header, a CLI flag); verifying them is the job of an
+/// header, a CLI flag, a TLS handshake); verifying them is the job of an
 /// [`Authenticator`](crate::port::outbound::Authenticator) implementation in a driven
 /// adapter. This type is the handover point between the two.
+///
+/// A [`Certificate`](Self::Certificate) is never serialised or deserialised: it means
+/// "the transport verified this chain", which no stored record or message may claim.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum Credentials {
     JsonWebToken(String),
     ApiKey(String),
+    /// A client certificate chain the connection's TLS handshake verified against the
+    /// server's client CA (ADR-023). Only the server's listener builds one.
+    #[serde(skip)]
+    Certificate(ClientCertificate),
 }
 
 impl Credentials {
-    /// The credential material itself, without the scheme.
-    pub fn secret(&self) -> &str {
+    /// The credential material itself, without the scheme: the token or the key.
+    /// `None` for a [`Certificate`](Self::Certificate), which has no secret.
+    pub fn secret(&self) -> Option<&str> {
         match self {
-            Credentials::ApiKey(value) | Credentials::JsonWebToken(value) => value,
+            Credentials::ApiKey(value) | Credentials::JsonWebToken(value) => Some(value),
+            Credentials::Certificate(_) => None,
         }
     }
 }
@@ -55,8 +64,64 @@ impl Display for Credentials {
         let scheme = match self {
             Credentials::ApiKey(_) => "ApiKey",
             Credentials::JsonWebToken(_) => "JsonWebToken",
+            Credentials::Certificate(_) => "Certificate",
         };
         write!(f, "{scheme}")
+    }
+}
+
+/// A client certificate chain, as the TLS handshake received and verified it: the leaf
+/// first, then whatever intermediates the client sent, each as DER.
+///
+/// The core keeps the raw bytes only and parses nothing (ADR-001): what a certificate
+/// says (its subject, SANs, issuer) is read by the authenticator that interprets it,
+/// `jenny-security`'s among them. `jenny-server` puts one into the extensions of every
+/// request on a connection that presented a verified client certificate. Cloning it is
+/// cheap.
+///
+/// ```
+/// use jenny_core::domain::{ClientCertificate, Credentials};
+///
+/// let certificate = ClientCertificate::new(vec![0x30, 0x03], [vec![0x30, 0x01]]);
+/// assert_eq!(certificate.leaf(), &[0x30, 0x03]);
+/// assert_eq!(certificate.intermediates().len(), 1);
+/// assert_eq!(Credentials::Certificate(certificate).to_string(), "Certificate");
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClientCertificate(std::sync::Arc<CertificateChain>);
+
+#[derive(PartialEq, Eq)]
+struct CertificateChain {
+    leaf: Vec<u8>,
+    intermediates: Vec<Vec<u8>>,
+}
+
+impl ClientCertificate {
+    /// The leaf's DER and the intermediates' DER that followed it, in the order sent.
+    pub fn new(leaf: impl Into<Vec<u8>>, intermediates: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        Self(std::sync::Arc::new(CertificateChain {
+            leaf: leaf.into(),
+            intermediates: intermediates.into_iter().collect(),
+        }))
+    }
+
+    /// The end-entity certificate, as DER.
+    pub fn leaf(&self) -> &[u8] {
+        &self.0.leaf
+    }
+
+    /// The intermediates the client sent after the leaf, as DER; often none.
+    pub fn intermediates(&self) -> &[Vec<u8>] {
+        &self.0.intermediates
+    }
+}
+
+impl std::fmt::Debug for ClientCertificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientCertificate")
+            .field("leaf_bytes", &self.0.leaf.len())
+            .field("intermediates", &self.0.intermediates.len())
+            .finish()
     }
 }
 
@@ -74,15 +139,18 @@ pub enum CredentialKind {
     /// A signed API key the service minted itself (ADR-023): verified against a public
     /// key in memory, and possibly restricted to scopes and actions.
     SignedKey,
+    /// A client certificate the TLS handshake verified (ADR-023).
+    Certificate,
 }
 
 impl CredentialKind {
-    /// A stable name: `jwt`, `api_key`, `signed_key`.
+    /// A stable name: `jwt`, `api_key`, `signed_key`, `certificate`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::JsonWebToken => "jwt",
             Self::ApiKey => "api_key",
             Self::SignedKey => "signed_key",
+            Self::Certificate => "certificate",
         }
     }
 }
@@ -94,7 +162,7 @@ impl Display for CredentialKind {
 }
 
 /// The credential a [`Principal`] authenticated with: its kind, its id where it has one
-/// (a token's or a key's `jti`), and what it is restricted to.
+/// (a token's or a key's `jti`, a certificate's `<issuer>/<serial>`), and what it is restricted to.
 ///
 /// Authenticators set it ([`Principal::with_credential`]), authorizers read it.
 /// `CedarAuthorizer` refuses every request outside a credential's
@@ -517,10 +585,28 @@ mod tests {
         let key = Credentials::ApiKey("super-secret".to_string());
         assert_eq!(key.to_string(), "ApiKey");
         assert!(!key.to_string().contains("super-secret"));
-        assert_eq!(key.secret(), "super-secret");
+        assert_eq!(key.secret(), Some("super-secret"));
         assert_eq!(
             Credentials::JsonWebToken("eyJ".into()).to_string(),
             "JsonWebToken"
         );
+        let certificate = Credentials::Certificate(ClientCertificate::new(vec![1, 2, 3], []));
+        assert_eq!(certificate.to_string(), "Certificate");
+        assert_eq!(certificate.secret(), None);
+        assert_eq!(
+            format!("{certificate:?}"),
+            "Certificate(ClientCertificate { leaf_bytes: 3, intermediates: 0 })"
+        );
+    }
+
+    #[test]
+    fn a_certificate_credential_never_comes_from_or_goes_to_serde() {
+        let certificate = Credentials::Certificate(ClientCertificate::new(vec![1], []));
+        assert!(serde_json::to_string(&certificate).is_err());
+        assert!(serde_json::from_str::<Credentials>(r#"{"Certificate":[1]}"#).is_err());
+        // The other variants still round-trip.
+        let key = Credentials::ApiKey("k".into());
+        let json = serde_json::to_string(&key).unwrap();
+        assert_eq!(serde_json::from_str::<Credentials>(&json).unwrap(), key);
     }
 }

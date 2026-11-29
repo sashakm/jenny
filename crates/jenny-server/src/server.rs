@@ -23,6 +23,7 @@ use crate::{
     endpoints::{AdapterRoutes, Available, Group},
     health::{AdapterSummary, HealthCheck, HealthRegistry, StatusInfo},
     telemetry::TelemetryHandle,
+    tls::{Tls, TlsListener, WithClientCertificates},
 };
 
 /// The one place that knows every layer.
@@ -151,16 +152,67 @@ async fn shutdown_signal() {
     }
 }
 
+/// A bound socket: plain HTTP, or TLS (`server.tls`) with its handshakes and its
+/// certificate watcher running.
+enum Bound {
+    Plain(TcpListener),
+    Tls(TlsListener),
+}
+
+type Serving = std::pin::Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
+
+impl Bound {
+    /// Bind `address` and, with `tls`, terminate TLS on it. `section` names the address
+    /// in an error.
+    async fn bind(section: &str, address: &str, tls: Option<Tls>) -> anyhow::Result<Self> {
+        let tcp = TcpListener::bind(address).await.map_err(|e| {
+            anyhow::Error::from(e).context(format!("binding `{section}` (`{address}`)"))
+        })?;
+        Ok(match tls {
+            Some(tls) => Bound::Tls(tls.listen(tcp)?),
+            None => Bound::Plain(tcp),
+        })
+    }
+
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        match self {
+            Bound::Plain(listener) => listener.local_addr(),
+            Bound::Tls(listener) => axum::serve::Listener::local_addr(listener),
+        }
+    }
+
+    fn is_tls(&self) -> bool {
+        matches!(self, Bound::Tls(_))
+    }
+
+    /// Serve until `signal`, then stop accepting and wait for the open connections, the
+    /// same way for either kind.
+    fn serve(self, router: Router, signal: impl Future<Output = ()> + Send + 'static) -> Serving {
+        match self {
+            Bound::Plain(listener) => Box::pin(
+                axum::serve(listener, router)
+                    .with_graceful_shutdown(signal)
+                    .into_future(),
+            ),
+            Bound::Tls(listener) => Box::pin(
+                axum::serve(listener, WithClientCertificates(router))
+                    .with_graceful_shutdown(signal)
+                    .into_future(),
+            ),
+        }
+    }
+}
+
 /// A bound-but-not-yet-serving server.
 ///
 /// [`JennyServer::bind`] stops one step short of serving so tests and embedders can
 /// take the socket's real address before any traffic flows — which is what makes
 /// binding to port `0` practical instead of hard-coding a port and hoping it is free.
 pub struct ServerParts {
-    listener: TcpListener,
+    listener: Bound,
     router: Router,
     /// The management listener and what it serves, with `server.management`.
-    management: Option<(TcpListener, Router)>,
+    management: Option<(Bound, Router)>,
     shutdown: watch::Sender<bool>,
     shutdown_delay: Duration,
     shutdown_timeout: Duration,
@@ -260,19 +312,13 @@ impl ServerParts {
         // Serving beside the API from the start, and closed only at the very end.
         let management = management.map(|(listener, router)| {
             let (close, mut closing) = watch::channel(false);
-            let serving = tokio::spawn(
-                axum::serve(listener, router)
-                    .with_graceful_shutdown(async move {
-                        let _ = closing.wait_for(|close| *close).await;
-                    })
-                    .into_future(),
-            );
+            let serving = tokio::spawn(listener.serve(router, async move {
+                let _ = closing.wait_for(|close| *close).await;
+            }));
             (close, serving)
         });
 
-        let serving = axum::serve(listener, router)
-            .with_graceful_shutdown(close_listener)
-            .into_future();
+        let serving = listener.serve(router, close_listener);
         let abort_scheduler = scheduler.as_ref().map(|handle| handle.abort_handle());
         #[cfg(feature = "messaging")]
         let abort_consumers: Vec<_> = consumers.iter().map(|c| c.abort_handle()).collect();
@@ -1111,6 +1157,22 @@ impl JennyServer {
 
     /// Assemble the router and bind the socket, without serving yet.
     pub async fn bind(mut self) -> anyhow::Result<ServerParts> {
+        // The certificates first: files that do not load stop the service before it
+        // connects to anything.
+        let api_tls = match self.config.server.tls.as_ref() {
+            Some(tls) => Some(Tls::load("server.tls", tls).await?),
+            None => None,
+        };
+        let management_tls = match self
+            .config
+            .server
+            .management
+            .as_ref()
+            .and_then(|management| management.tls.as_ref())
+        {
+            Some(tls) => Some(Tls::load("server.management.tls", tls).await?),
+            None => None,
+        };
         // Whenever NATS is configured, even if nothing asked for the connection: a
         // server that refuses it should stop the service now, not at its first event.
         #[cfg(feature = "messaging")]
@@ -1578,22 +1640,15 @@ impl JennyServer {
 
         // Both sockets before the server counts as started; if either cannot be bound,
         // neither serves.
-        let listener = TcpListener::bind(&config.server.address)
-            .await
-            .map_err(|e| {
-                anyhow::Error::from(e).context(format!(
-                    "binding `server.address` (`{}`)",
-                    config.server.address
-                ))
-            })?;
+        let listener = Bound::bind("server.address", &config.server.address, api_tls).await?;
         let management = match (config.server.management.as_ref(), management) {
             (Some(settings), Some(router)) => Some((
-                TcpListener::bind(&settings.address).await.map_err(|e| {
-                    anyhow::Error::from(e).context(format!(
-                        "binding `server.management.address` (`{}`)",
-                        settings.address
-                    ))
-                })?,
+                Bound::bind(
+                    "server.management.address",
+                    &settings.address,
+                    management_tls,
+                )
+                .await?,
                 router,
             )),
             _ => None,
@@ -1625,10 +1680,16 @@ impl JennyServer {
         match management.as_ref() {
             Some((management, _)) => info!(
                 address = %listener.local_addr()?,
+                tls = listener.is_tls(),
                 management = %management.local_addr()?,
+                management_tls = management.is_tls(),
                 "jenny server bound"
             ),
-            None => info!(address = %listener.local_addr()?, "jenny server bound"),
+            None => info!(
+                address = %listener.local_addr()?,
+                tls = listener.is_tls(),
+                "jenny server bound"
+            ),
         }
         health.mark_started();
         // Constant 1, so a dashboard can join on which versions are running.
@@ -1906,6 +1967,7 @@ mod tests {
         let mut server = server_with("127.0.0.1:0");
         server.config.server.management = Some(crate::config::ManagementConfig {
             address: "127.0.0.1:0".into(),
+            tls: None,
         });
         server
     }
@@ -2027,6 +2089,7 @@ mod tests {
         let mut server = server_with(&free.to_string());
         server.config.server.management = Some(crate::config::ManagementConfig {
             address: taken.local_addr().unwrap().to_string(),
+            tls: None,
         });
         let Err(err) = server.bind().await else {
             panic!("the management port is in use");

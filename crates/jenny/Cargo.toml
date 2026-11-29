@@ -40,7 +40,7 @@ graph = ["persistence", "jenny-persistence/graph"]
 # Blob storage: S3 and compatibles, local files or memory, behind the `Blobs` port;
 # with `server`, a store from `objects`.
 objects = ["dep:jenny-objects", "jenny-server?/objects"]
-# Authentication (JWT, hashed and signed API keys) and Cedar policy authorization; with
+# Authentication (JWT, hashed and signed API keys, client certificates) and Cedar policy authorization; with
 # `server`, signing keys from `security.signed_keys`, their JWKS, the mint endpoint and
 # the `keys mint` subcommand.
 security = ["dep:jenny-security", "jenny-server?/security"]

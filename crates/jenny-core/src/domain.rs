@@ -12,7 +12,7 @@
 //! | [`changes`] | [`Changes`] — what changed between two states, as a JSON Patch |
 //! | [`error`] | [`DomainError`] — the failure vocabulary every adapter maps to a protocol status |
 //! | [`event`] | [`DomainEvent`] — the marker for event types defined in `domain/event/` |
-//! | [`identity`] | [`Principal`], [`CredentialDescriptor`] (what it authenticated with), [`Credentials`] and the two authentication/authorization failures |
+//! | [`identity`] | [`Principal`], [`CredentialDescriptor`] (what it authenticated with), [`Credentials`] (with [`ClientCertificate`], a verified chain as DER) and the two authentication/authorization failures |
 //! | [`label`] | [`Urn`] and [`Label`] — identity and categorisation of resources |
 //! | [`query`] | [`Criteria`] — transport-neutral paging, sorting and filtering |
 //! | [`validation`] | [`Validate`] — business/invariant validation, reusable by every adapter |
@@ -40,8 +40,8 @@ pub use error::{DomainError, DomainResult, ErrorSource};
 pub use event::DomainEvent;
 #[doc(inline)]
 pub use identity::{
-    AuthenticationError, AuthorizationError, CredentialDescriptor, CredentialKind, Credentials,
-    Principal, PrincipalBuilder, PrincipalKind,
+    AuthenticationError, AuthorizationError, ClientCertificate, CredentialDescriptor,
+    CredentialKind, Credentials, Principal, PrincipalBuilder, PrincipalKind,
 };
 #[doc(inline)]
 pub use label::{Label, Urn};

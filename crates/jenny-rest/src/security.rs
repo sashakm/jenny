@@ -22,7 +22,7 @@ use tower::{Layer, Service};
 use tower_http::cors::{Any, CorsLayer};
 use tracing::debug;
 
-use jenny_core::domain::{AuthenticationError, Credentials, Principal};
+use jenny_core::domain::{AuthenticationError, ClientCertificate, Credentials, Principal};
 use jenny_core::port::outbound::{AccessRequest, Authenticator, Authorizer, Resource};
 
 use crate::adapter::RouteTable;
@@ -65,8 +65,33 @@ pub fn credentials_from_headers(
     }
 }
 
+/// The credentials a request presents: its `Authorization` header, else the client
+/// certificate its connection's TLS handshake verified.
+///
+/// The certificate is the [`ClientCertificate`] in the request's extensions, which
+/// `jenny-server` puts there for every request on a connection whose client presented a
+/// chain its `client_ca` verified (`server.tls`, ADR-023). An `Authorization` header
+/// takes precedence: a caller on an mTLS connection that sends a token or a key is
+/// authenticated by that, and the certificate is not looked at. A malformed header is
+/// still an error, never a fallback to the certificate.
+pub fn credentials_from_request(
+    headers: &header::HeaderMap,
+    extensions: &http::Extensions,
+) -> Result<Option<Credentials>, AuthenticationError> {
+    match credentials_from_headers(headers)? {
+        Some(credentials) => Ok(Some(credentials)),
+        None => Ok(extensions
+            .get::<ClientCertificate>()
+            .cloned()
+            .map(Credentials::Certificate)),
+    }
+}
+
 /// Verifies credentials and puts the resulting [`Principal`] into the request
 /// extensions, where [`Ctx`](crate::Ctx) picks it up.
+///
+/// The credentials are those of [`credentials_from_request`]: the `Authorization`
+/// header, or, without one, the connection's verified client certificate.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -94,7 +119,7 @@ impl Authentication {
     }
 
     /// Attach a principal when credentials are present and valid; carry on anonymously
-    /// when there is no `Authorization` header at all.
+    /// when there is no `Authorization` header and no verified client certificate.
     ///
     /// Note the asymmetry: *absent* credentials are fine, but a header that is present
     /// and **invalid** (a bad token, an unknown scheme, a malformed value) still fails
@@ -150,7 +175,7 @@ where
         Box::pin(async move {
             // What is refused here is counted here; what the authenticator refuses, by
             // the authenticator, which knows why.
-            let credentials = match credentials_from_headers(req.headers()) {
+            let credentials = match credentials_from_request(req.headers(), req.extensions()) {
                 Ok(Some(credentials)) => credentials,
                 Ok(None) if !required => return inner.call(req).await,
                 Ok(None) => {
@@ -499,8 +524,14 @@ mod tests {
             &self,
             credentials: &Credentials,
         ) -> Result<Principal, AuthenticationError> {
+            if let Credentials::Certificate(certificate) = credentials {
+                return match certificate.leaf() {
+                    b"good" => Ok(Principal::builder("cert-1").build()),
+                    _ => Err(AuthenticationError("bad certificate".to_string())),
+                };
+            }
             match credentials.secret() {
-                "good" => Ok(Principal::builder("u-1")
+                Some("good") => Ok(Principal::builder("u-1")
                     .with_attribute("roles", vec!["Reader"])
                     .build()),
                 _ => Err(AuthenticationError("bad credentials".to_string())),
@@ -610,6 +641,68 @@ mod tests {
         .unwrap();
         assert!(count("missing") > missing);
         assert!(count("malformed") > malformed);
+    }
+
+    fn with_certificate(leaf: &[u8], authorization: Option<&str>) -> http::Request<Body> {
+        let mut request = http::Request::get("/whoami");
+        if let Some(value) = authorization {
+            request = request.header(header::AUTHORIZATION, value);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        request
+            .extensions_mut()
+            .insert(ClientCertificate::new(leaf.to_vec(), []));
+        request
+    }
+
+    #[test]
+    fn a_certificate_counts_only_without_an_authorization_header() {
+        let mut extensions = http::Extensions::new();
+        extensions.insert(ClientCertificate::new(b"leaf".to_vec(), []));
+        let none = header::HeaderMap::new();
+        assert_eq!(
+            credentials_from_request(&none, &extensions).unwrap(),
+            Some(Credentials::Certificate(ClientCertificate::new(
+                b"leaf".to_vec(),
+                []
+            )))
+        );
+        let mut bearer = header::HeaderMap::new();
+        bearer.insert(header::AUTHORIZATION, "Bearer t".parse().unwrap());
+        assert_eq!(
+            credentials_from_request(&bearer, &extensions).unwrap(),
+            Some(Credentials::JsonWebToken("t".into()))
+        );
+        // A malformed header is refused, not replaced by the certificate.
+        let mut basic = header::HeaderMap::new();
+        basic.insert(header::AUTHORIZATION, "Basic x".parse().unwrap());
+        assert!(credentials_from_request(&basic, &extensions).is_err());
+        assert_eq!(
+            credentials_from_request(&none, &http::Extensions::new()).unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_verified_client_certificate_authenticates_unless_a_header_wins() {
+        let app = whoami_app().layer(Authentication::required(Arc::new(StaticAuthenticator)));
+        let response = app
+            .clone()
+            .oneshot(with_certificate(b"good", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_string(response).await, "cert-1");
+
+        let response = app
+            .clone()
+            .oneshot(with_certificate(b"good", Some("Bearer good")))
+            .await
+            .unwrap();
+        assert_eq!(body_string(response).await, "u-1", "the header wins");
+
+        let response = app.oneshot(with_certificate(b"other", None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

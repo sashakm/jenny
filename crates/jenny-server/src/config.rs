@@ -32,8 +32,14 @@
 //!   framework_path: /j    # the default prefix of health, metrics and OpenAPI
 //!   shutdown_delay_seconds: 5     # keep serving, reported not ready, before closing
 //!   shutdown_timeout_seconds: 30  # then wait at most this long for in-flight requests
+//!   tls:                  # optional: HTTPS, and client certificates (see jenny_server::tls)
+//!     cert: /etc/tls/tls.crt
+//!     key: /etc/tls/tls.key
+//!     client_ca: /etc/tls/ca.crt
+//!     client_auth: optional        # none | optional | required
 //!   management:           # optional: the framework's endpoints on a port of their own
 //!     address: "[::]:8081"
+//!     tls: { cert: /etc/tls/tls.crt, key: /etc/tls/tls.key }   # its own, if any
 //!   endpoints:            # per group: enabled, listener (api | management), path, log_requests
 //!     metrics:
 //!       auth:             # optional; omit to leave the scrape endpoint open
@@ -173,6 +179,9 @@ pub struct HttpConfig {
     /// your service wanted. `/j` is short because it appears in every probe URL. A
     /// group's own [`path`](EndpointConfig::path) replaces its default outright.
     pub framework_path: String,
+    /// Serve HTTPS on [`address`](Self::address), and optionally ask for client
+    /// certificates (ADR-023). Unset, the listener is plain HTTP. See [`crate::tls`].
+    pub tls: Option<crate::tls::TlsConfig>,
     /// A second listener for the framework's endpoints (ADR-020). Unset, everything is
     /// served on [`address`](Self::address).
     pub management: Option<ManagementConfig>,
@@ -202,6 +211,7 @@ impl Default for HttpConfig {
             body_limit: DEFAULT_BODY_LIMIT,
             api_path: DEFAULT_API_PATH.to_string(),
             framework_path: DEFAULT_FRAMEWORK_PATH.to_string(),
+            tls: None,
             management: None,
             endpoints: EndpointsConfig::default(),
             shutdown_delay_seconds: 0,
@@ -219,6 +229,10 @@ impl Default for HttpConfig {
 pub struct ManagementConfig {
     /// Socket address to bind, e.g. `[::]:8081`. Port `0` picks a free one.
     pub address: String,
+    /// TLS for this listener, set apart from `server.tls`: a management port may
+    /// require client certificates the API does not. See [`crate::tls`].
+    #[serde(default)]
+    pub tls: Option<crate::tls::TlsConfig>,
 }
 
 /// Which listener an endpoint group is served on.
