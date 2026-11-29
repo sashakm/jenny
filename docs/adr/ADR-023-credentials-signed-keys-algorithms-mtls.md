@@ -1,7 +1,7 @@
 # ADR-023: Credentials — Signed API Keys, Key Algorithms and mTLS
 
-**Status:** Proposed
-**Date:** 2026-11-20
+**Status:** Accepted — the key-algorithm policy is built; signed keys, revocation and TLS are not yet (see *Not built yet*)
+**Date:** 2026-11-20 (accepted 2026-11-29)
 
 ## Context
 
@@ -22,7 +22,7 @@ things are missing:
   (Ed25519).
 - **There are no certificates.** The server does not terminate TLS at all.
 
-## Proposal
+## Decision
 
 ### One algorithm policy, for what jenny mints and what it verifies
 
@@ -43,6 +43,17 @@ identity providers commonly sign with keys of that size: Google, Microsoft Entra
 Keycloak's default realm keys, for instance. A higher floor would refuse their tokens.
 `min_rsa_bits` can be raised, and the default is revisited before 2030. The keys jenny
 mints default to Ed25519.
+
+As built (`jenny_security::authentication::policy`): `KeyPolicy` decides on the key's
+own parameters (`kty`, `crv`, the coordinates' and the modulus' lengths), never on an
+`alg` alone, and answers two questions, *may this JWK verify anything* (`check_key`) and
+*may this algorithm verify with this JWK* (`check_algorithm`), so the signing keys of
+signed API keys reuse it. A JWK that declares an `alg` must declare one of its own
+family, and is held to it. `JwksCache` parses each fetched key on its own and drops
+every key that does not parse or that the policy refuses, with one warning naming its
+`kid` and the reason; `verify_token` checks the token's `alg` against its key before the
+signature, whether or not the key declares one. `OidcConfig::min_rsa_bits` raises the
+floor; a value below 2048 fails `auth_context_config()`.
 
 ### Signed API keys
 
@@ -119,9 +130,9 @@ client verifier, and short-lived certificates make revocation matter less.
 
 TLS often ends at the ingress or the mesh instead, which forwards the client certificate
 in a header (`x-forwarded-client-cert` from Envoy and Istio, `ssl-client-cert` from
-ingress-nginx). That header can only be trusted from that hop. Proposal: off by default;
+ingress-nginx). That header can only be trusted from that hop, so it is off by default;
 when on, it is accepted only from configured proxy addresses and refused from anyone
-else.
+else (Decisions, 1).
 
 TLS also gives gRPC its ALPN (ADR-021) and the management listener a way to require
 client certificates (ADR-020).
@@ -129,12 +140,23 @@ client certificates (ADR-020).
 This section is about callers presenting certificates to the service. The service
 presenting its own certificate to NATS is the other direction, and is covered by ADR-031.
 
-## Open questions
+## Decisions
 
-- With an external proxy, trust the forwarded certificate header, or require TLS
-  passthrough to the service?
-- Past the stale bound, fail open or closed?
-- May a scoped key mint keys itself, within its own scopes?
+The questions this ADR left open, as answered on acceptance:
+
+1. **A forwarded client-certificate header is supported**, off by default, and trusted
+   only from configured proxy addresses; from any other peer it is refused. TLS
+   passthrough to the service works too, through the server's own mTLS.
+2. **Past the revocation cache's stale bound, the default is fail closed**: a signed key
+   is refused while the list cannot be refreshed. It is configurable, for deployments
+   that prefer availability.
+3. **A scoped key may not mint keys.** Minting needs a credential other than a signed
+   key, so a leaked key cannot multiply itself. Narrowing a key offline stays with
+   Biscuit, and open.
+
+Until ADR-024 and ADR-025 are built, a key's scopes are `Scope::"…"` entity references,
+enforced by the `forbid` above without a store of scopes, and the attribute snapshot
+copies the owner's `Principal` attributes as they are at minting, without provenance.
 
 ## Consequences
 
@@ -143,3 +165,11 @@ presenting its own certificate to NATS is the other direction, and is covered by
 - The runtime gains TLS configuration and certificate reloading.
 - Minting needs a signing key in every deployment that mints, and a rotation procedure.
 - Scoped keys need ADR-025's scopes as entities, though not a store for them.
+
+## Not built yet
+
+- Signed API keys: minting, signing keys from configuration, the published JWKS, the
+  `keys mint` subcommand, scopes enforced by `CedarAuthorizer` (2/5).
+- The revocation list of `jti`s, its cache, the stale bound and fail-closed default (3/5).
+- TLS and mTLS termination, `Credentials::Certificate`, certificate reloading (4/5).
+- Forwarded client certificates from configured proxies (5/5).
