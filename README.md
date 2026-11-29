@@ -370,8 +370,9 @@ cargo jenny add resource order
 
 `new` writes a project that compiles and passes `cargo test` immediately — the full
 ring structure, a starter resource, `Cargo.toml`, `config.yaml`, `justfile`,
-`Dockerfile`, a `compose.yaml` carrying only the services your features actually need,
-and an end-to-end test that boots the real composition root.
+`Dockerfile` (a `Containerfile` from [#31](https://github.com/sashakm/jenny/issues/31), ADR-027), a `compose.yaml` carrying only
+the services your features actually need, and an end-to-end test that boots the real
+composition root.
 
 `add resource` stubs a vertical slice across every ring — aggregate, store port, use
 cases, REST routes, tests — inserts the `mod` declarations, and prints the wiring
@@ -844,8 +845,9 @@ policy set; ADR-011 has the reasoning.
 
 ## Roadmap
 
-What comes next is written up as ADRs with the status *Proposed*: the need is agreed, the
-design is open for discussion, and each one lists its open questions.
+What comes next is written up as ADRs. Most have the status *Proposed*: the need is
+agreed, the design is open for discussion, and each one lists its open questions. Those
+marked *accepted* are decided and wait for the issues named.
 
 | ADR | What | Builds on |
 |---|---|---|
@@ -854,7 +856,8 @@ design is open for discussion, and each one lists its open questions.
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance | ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
-| [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a container image and Helm charts from the scaffold | ADR-009, ADR-020 |
+| [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; [#31](https://github.com/sashakm/jenny/issues/31), [#35](https://github.com/sashakm/jenny/issues/35), [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-020, ADR-023, ADR-031 |
+| [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33), [#34](https://github.com/sashakm/jenny/issues/34), [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
 | **After day 2** | | |
 | [ADR-028](docs/adr/ADR-028-rust-frontends-with-dioxus.md) | Rust frontends with Dioxus, and a typed `jenny-client` | most of the above |
 | [ADR-030](docs/adr/ADR-030-server-side-wasm-components.md) | server-side WebAssembly components | ADR-023, ADR-025 |
@@ -865,7 +868,7 @@ The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enr
 event headers, ADR-020, the management listener, ADR-026, observability for day 2,
 ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
 replica, and ADR-023, signed API keys, a key-algorithm policy and mTLS, are built):
-ADR-027, ADR-024 and ADR-025, and finally ADR-021 and ADR-022.
+ADR-027 with ADR-034 (the series [#30](https://github.com/sashakm/jenny/issues/30)–[#36](https://github.com/sashakm/jenny/issues/36)), ADR-024 and ADR-025, and finally ADR-021 and ADR-022.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under
 *Not built yet*.

@@ -1,6 +1,6 @@
 # ADR-031: Authenticating to NATS, mTLS First
 
-**Status:** Accepted — implemented
+**Status:** Accepted — implemented; its section "The scaffold's development NATS stays plain" is reversed by ADR-034 (the dev PKI, implemented by #33)
 **Date:** 2026-11-25
 
 ## Context
@@ -173,6 +173,8 @@ has stopped, since its listeners (a gateway among them) may still be publishing;
 order is HTTP drain, outbox relay, broker, NATS, Postgres pool.
 
 ### The scaffold's development NATS stays plain
+
+*Reversed by ADR-034's dev PKI (implemented by #33), with cert-manager issuing in a cluster (ADR-027).*
 
 The scaffold's `compose.yaml` (ADR-009) runs NATS without TLS, and a generated project
 gets no certificates: generating and trusting a CA is more than a first `just up`
