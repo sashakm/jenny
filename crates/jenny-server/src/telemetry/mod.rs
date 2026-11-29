@@ -308,6 +308,14 @@ impl TelemetryConfig {
     /// [`init`](Self::init) calls it, and the runtime calls it when it loads the
     /// configuration. `RUST_LOG` is checked by `init`.
     pub fn validate(&self) -> anyhow::Result<()> {
+        for (key, level) in [
+            ("telemetry.logs.stdout.level", &self.logs.stdout.level),
+            ("telemetry.logs.otlp.level", &self.logs.otlp.level),
+        ] {
+            if level.trim().is_empty() {
+                anyhow::bail!("`{key}` is empty: name a level such as `info`, or `off`");
+            }
+        }
         logging::parse_filter("telemetry.logs.stdout.level", &self.logs.stdout.level)?;
         logging::parse_filter("telemetry.logs.otlp.level", &self.logs.otlp.level)?;
         let ratio = self.sampling.ratio;

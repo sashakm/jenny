@@ -555,6 +555,13 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("telemetry.logs.otlp.level"), "{error}");
+
+        let error = TelemetryConfig::default()
+            .with_otlp_level("  ")
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("telemetry.logs.otlp.level"), "{error}");
     }
 
     #[test]
