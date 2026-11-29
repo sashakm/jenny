@@ -16,6 +16,9 @@
 //! - **Health** — `<framework_path>/health/live`, `…/ready`, `…/status`, and an opt-in
 //!   public `…/public` ([`HealthCheck`]); `framework_path` defaults to `/j`.
 //! - **Metrics** — `<framework_path>/metrics`, with the `telemetry-prometheus` feature.
+//! - **TLS** — with `server.tls` and `server.management.tls`, HTTPS on either listener,
+//!   client certificates (none, optional, required; CRLs) put into each request's
+//!   extensions, and the files reloaded when they change ([`tls`]).
 //! - **A management listener** — with `server.management.address`, the framework's
 //!   endpoints move to a port of their own at the same paths, and the API's port
 //!   answers them with 404, all but the signed-key groups `jwks` and `keys`. Each group

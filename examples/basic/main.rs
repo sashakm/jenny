@@ -256,6 +256,8 @@ fn security(server: &mut JennyServer, config: &NotesConfig) -> anyhow::Result<Op
     let Some(keys) = server.signed_keys() else {
         return Ok(None);
     };
+    // With `server.tls` and `client_auth`, add `.with_certificates_enabled(…)` too, or a
+    // client that presents a certificate and no header is answered 401.
     let mut authentication = AuthenticationConfig::default().with_signed_keys_enabled(keys);
     if let Some(api_keys) = &config.api_keys {
         authentication = authentication.with_api_key_enabled(api_keys.auth_context_config()?);

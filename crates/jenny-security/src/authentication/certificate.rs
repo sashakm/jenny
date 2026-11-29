@@ -26,9 +26,9 @@
 //! serial (`<issuer>/<serial>`), which together name one certificate.
 //!
 //! The id shares its namespace with every other credential's: a certificate with
-//! `CN=admin` is the principal `admin`, as a JWT whose `sub` is `admin` is. Trust only CAs
-//! whose names you control for `client_ca`, or tell the two apart in a policy by the
-//! credential's kind (`certificate`).
+//! `CN=admin` is the principal `admin`, as a JWT whose `sub` is `admin` is, and a Cedar
+//! policy does not see the credential's kind. Trust only CAs whose names you control for
+//! `client_ca`, or tell the two apart in code by `principal.credential()`'s kind.
 //!
 //! ```
 //! use jenny_security::authentication::certificate::{CertificateAuthConfig, PrincipalIdField};

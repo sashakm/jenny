@@ -20,7 +20,8 @@ things are missing:
   itself refuses `none`, has no DSA, and refuses an algorithm from another key family.
   It offers HS256/384/512, RS256/384/512, PS256/384/512, ES256, ES384 and EdDSA
   (Ed25519).
-- **There are no certificates.** The server does not terminate TLS at all.
+- **There were no certificates** (before this ADR). The server did not terminate TLS
+  at all.
 
 ## Decision
 
@@ -268,7 +269,9 @@ The leaf is read with `x509-cert`, on the `der` 0.8 jsonwebtoken's keys already 
 its signature is not checked again, but its validity period is, on every request, so a
 connection that outlives its leaf's `notAfter` is refused (`expired`). The id shares
 its namespace with other credentials' (`CN=admin` is the principal `admin`, as a JWT
-`sub` of `admin` is); a policy tells them apart by the credential's kind. An
+`sub` of `admin` is), and Cedar policies do not see the credential's kind: the
+`client_ca` should name principals the service trusts, and code tells the two apart by
+`Principal::credential`. An
 authenticator without certificates enabled refuses one like any unknown credential:
 behind `Authentication::optional` too, a connection presenting a certificate and no
 header gets 401.

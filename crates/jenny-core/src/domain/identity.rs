@@ -162,7 +162,7 @@ impl Display for CredentialKind {
 }
 
 /// The credential a [`Principal`] authenticated with: its kind, its id where it has one
-/// (a token's or a key's `jti`), and what it is restricted to.
+/// (a token's or a key's `jti`, a certificate's `<issuer>/<serial>`), and what it is restricted to.
 ///
 /// Authenticators set it ([`Principal::with_credential`]), authorizers read it.
 /// `CedarAuthorizer` refuses every request outside a credential's

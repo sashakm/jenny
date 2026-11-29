@@ -761,7 +761,7 @@ with a hashed key or a JWT then.
 ### TLS and client certificates
 
 `server.tls` serves HTTPS (rustls, TLS 1.2 and up, ALPN `h2` and `http/1.1`), and with
-a `client_ca` asks for client certificates. `server.management.tls` does the same for
+a `client_ca` and `client_auth: optional` or `required` asks for client certificates. `server.management.tls` does the same for
 the management listener on its own. The files are reloaded when they change, the way
 cert-manager rotates them, and a change that does not load keeps the previous
 certificate:
@@ -823,8 +823,8 @@ policy set; ADR-011 has the reasoning.
 
 What comes next is written up as ADRs with the status *Proposed*: the need is agreed, the
 design is open for discussion, and each one lists its open questions. ADR-023 is
-accepted and partly built (the key-algorithm policy and signed API keys); its *Not
-built yet* lists the rest.
+accepted and partly built (the key-algorithm policy, signed API keys and their
+revocation list, and TLS with client certificates); its *Not built yet* lists the rest.
 
 | ADR | What | Builds on |
 |---|---|---|

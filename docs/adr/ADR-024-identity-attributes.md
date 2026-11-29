@@ -47,7 +47,7 @@ identity:
   attributes:
     email:
       type: string
-      from: [{ claim: email, if: email_verified }, { userinfo: email }, { certificate: san.email }]
+      from: [{ claim: email, if: email_verified }, { userinfo: email }, { certificate: san_email }]
     department:
       type: string
       from: [{ claim: dept }, { profile: department }]
