@@ -99,7 +99,7 @@ containing `123`.
 | `jenny.events.published` | `{event}` | counter | `jenny.event.name`, `jenny.events.source` | the event's name, a constant of the code that raised it; `bus`, or `jetstream` for what the gateway forwards |
 | `jenny.events.delivered` | `{event}` | counter | as published | on the bus, the event's name (written by this process); on JetStream, the subject the handler was bound to, because the publisher wrote the name header |
 | `jenny.events.handler_failures` | `{event}` | counter | as delivered | as delivered; a failed or undecodable delivery |
-| `jenny.auth.failures` | `{request}` | counter | `reason` | `missing`, `malformed`, `expired`, `bad_signature`, `unknown_key`, `revoked`, `revocation_stale`, `other` |
+| `jenny.auth.failures` | `{request}` | counter | `reason` | `missing`, `malformed`, `untrusted_proxy`, `expired`, `bad_signature`, `unknown_key`, `revoked`, `revocation_stale`, `other` |
 | `jenny.authz.denials` | `{request}` | counter | `policy`, `action` | the determining Cedar policy id, or `default`; an action a policy names by id, else `other`, which is every action under a policy with `action` unconstrained or constrained to an action group |
 | `jenny.task.duration` | `s` | histogram | `task`, `outcome` | the task's name in code; `ok`, a `DomainError::kind`, or `error` |
 | `jenny.task.last_success` | `s` | gauge | `task` | Unix seconds of the last run that succeeded |
@@ -122,8 +122,9 @@ Where they come from:
   and record nothing.
 - **Authentication.** `AuthenticationConfig` reads the reason off the JWT, JWKS and
   API-key errors (`FailureReason`) without changing their types. The REST
-  authentication layer counts the `missing` and `malformed` it refuses before any
-  authenticator runs. An `Authenticator` of your own counts its refusals with
+  authentication layer counts the `missing`, `malformed` and `untrusted_proxy` (a
+  forwarded client certificate from a peer outside `trusted_proxies`, ADR-023) it
+  refuses before any authenticator runs. An `Authenticator` of your own counts its refusals with
   `jenny_security::authentication::count_failure` and a `FailureReason`.
 - **Authorization.** Only the action ids the loaded policies name are labels.
   Anything else, such as a method a client made up, is `other`, so a request cannot
