@@ -34,11 +34,27 @@ server:
   # shutdown_delay_seconds: 5
   # Then wait at most this long for in-flight requests and scheduled runs.
   # shutdown_timeout_seconds: 30
+  # HTTPS on `address`, unset here so `cargo run` serves plain HTTP. Files are PEM and
+  # are reloaded when they change (cert-manager rotates them); a change that does not
+  # load keeps the previous certificate. With client_ca, client certificates: none |
+  # optional (anonymous connections are served too) | required (refused without one).
+  # A verified certificate authenticates a request that sends no Authorization header
+  # (AuthenticationConfig::with_certificates_enabled, with the security feature).
+  # tls:
+  #   cert: /etc/tls/tls.crt
+  #   key: /etc/tls/tls.key
+  #   client_ca: /etc/tls/ca.crt
+  #   client_auth: optional
+  #   crls: [/etc/tls/ca.crl]
+  #   refresh_interval: 10   # seconds between looks at the files
   # A second port for health, metrics and OpenAPI, at the same paths. The API port
   # then answers /j/... with 404, so no ingress can publish them by accident. Off
   # here, so `cargo run` keeps one port.
   # management:
   #   address: "[::]:8081"
+  #   # Its own TLS, if any, with the keys of `server.tls`. `required` refuses callers
+  #   # without a certificate, kubelet probes among them: use `optional` if they probe here.
+  #   tls: { cert: /etc/tls/tls.crt, key: /etc/tls/tls.key, client_ca: /etc/tls/ca.crt, client_auth: required }
   # Each group of the framework's endpoints (probes, status, metrics, openapi,
   # swagger, public_status): enabled, listener (api | management), path, log_requests.
   # Probes, status and metrics are not access-logged unless log_requests is true.
