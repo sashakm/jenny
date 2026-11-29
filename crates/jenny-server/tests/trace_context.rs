@@ -183,7 +183,11 @@ async fn a_request_continues_its_callers_trace_into_the_events_it_raises() {
         handled_in, trace_id,
         "the handler runs in the caller's trace"
     );
-    assert_ne!(process.parent_span_id, SpanId::INVALID);
+    assert_eq!(
+        process.parent_span_id,
+        request.span_context.span_id(),
+        "the event carries the context it was raised in"
+    );
 
     handle.shutdown();
     serving.await.unwrap().unwrap();
@@ -313,9 +317,10 @@ async fn the_relay_publishes_each_event_in_the_trace_that_raised_it() {
     let serving = tokio::spawn(parts.serve());
 
     let raising = tracing::info_span!("use_case");
-    jenny_core::trace::continue_from(&raising, |name| {
+    assert!(jenny_core::trace::continue_from(&raising, |name| {
         (name == TRACEPARENT).then_some(traceparent.as_str())
-    });
+    }));
+    let raised_in = raising.context().span().span_context().span_id();
     async {
         store
             .add(Note { id: 1 }, Recorded)
@@ -330,8 +335,15 @@ async fn the_relay_publishes_each_event_in_the_trace_that_raised_it() {
         .await
         .remove(0);
     assert_eq!(publish.span_context.trace_id(), trace_id);
+    // The stored context, not one the relay wrote: a replay is never enriched again.
+    assert_eq!(publish.parent_span_id, raised_in);
     assert_eq!(publish.links.len(), 1, "linked to the relay pass");
+    let pass = publish.links.links[0].span_context.span_id();
     assert_ne!(publish.links.links[0].span_context.trace_id(), trace_id);
+    let pass = exported(|s| s.span_context.span_id() == pass)
+        .await
+        .remove(0);
+    assert_eq!(pass.name, "outbox.relay");
 
     jenny_persistence::sqlx::query(jenny_persistence::sqlx::AssertSqlSafe(format!(
         "DROP TABLE \"{table}\""
