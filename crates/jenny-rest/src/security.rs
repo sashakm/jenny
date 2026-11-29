@@ -28,6 +28,13 @@ use jenny_core::port::outbound::{AccessRequest, Authenticator, Authorizer, Resou
 use crate::adapter::RouteTable;
 use crate::problem::Problem;
 
+mod forwarded;
+
+pub use forwarded::{
+    ForwardedCertificateFormat, ForwardedClientCertificates, NGINX_HEADER, NoTrustedProxies,
+    XFCC_HEADER,
+};
+
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Read `Authorization: Bearer …` or `Authorization: ApiKey …` off a request.
@@ -66,32 +73,65 @@ pub fn credentials_from_headers(
 }
 
 /// The credentials a request presents: its `Authorization` header, else the client
-/// certificate its connection's TLS handshake verified.
+/// certificate a trusted proxy forwarded, else the one its connection's TLS handshake
+/// verified.
 ///
-/// The certificate is the [`ClientCertificate`] in the request's extensions, which
-/// `jenny-server` puts there for every request on a connection whose client presented a
-/// chain its `client_ca` verified (`server.tls`, ADR-023). An `Authorization` header
-/// takes precedence: a caller on an mTLS connection that sends a token or a key is
-/// authenticated by that, and the certificate is not looked at. A malformed header is
-/// still an error, never a fallback to the certificate.
+/// The verified certificate is the [`ClientCertificate`] in the request's extensions,
+/// which `jenny-server` puts there for every request on a connection whose client
+/// presented a chain its `client_ca` verified (`server.tls`, ADR-023). A forwarded one
+/// comes from the header that [`ForwardedClientCertificates`] in the extensions names,
+/// and only when the connection's peer (`ConnectInfo<SocketAddr>`, never
+/// `X-Forwarded-For`) is one of its trusted proxies; then the connection's own
+/// certificate, the proxy's, is not used. The header from any other peer, or either
+/// default header (`x-forwarded-client-cert`, `ssl-client-cert`) without a
+/// [`ForwardedClientCertificates`], is an error with a warning naming the peer: see
+/// [`ForwardedClientCertificates`].
+///
+/// An `Authorization` header takes precedence over either certificate: a caller that
+/// sends a token or a key is authenticated by that, and no certificate is looked at. A
+/// malformed header is still an error, never a fallback to a certificate.
 pub fn credentials_from_request(
     headers: &header::HeaderMap,
     extensions: &http::Extensions,
 ) -> Result<Option<Credentials>, AuthenticationError> {
-    match credentials_from_headers(headers)? {
-        Some(credentials) => Ok(Some(credentials)),
-        None => Ok(extensions
+    lift(headers, extensions).map_err(|refusal| refusal.error)
+}
+
+/// [`credentials_from_request`], with the metric reason of a refusal.
+fn lift(
+    headers: &header::HeaderMap,
+    extensions: &http::Extensions,
+) -> Result<Option<Credentials>, forwarded::Refusal> {
+    // Before the Authorization header: a forwarded certificate from the wrong peer is
+    // refused whatever else the request carries.
+    let forwarded = forwarded::lift(headers, extensions)?;
+    if let Some(credentials) =
+        credentials_from_headers(headers).map_err(|error| forwarded::Refusal {
+            reason: "malformed",
+            error,
+        })?
+    {
+        return Ok(Some(credentials));
+    }
+    Ok(match forwarded {
+        forwarded::Forwarded::Certificate(certificate) => {
+            Some(Credentials::Certificate(certificate))
+        }
+        forwarded::Forwarded::FromProxy => None,
+        forwarded::Forwarded::Absent => extensions
             .get::<ClientCertificate>()
             .cloned()
-            .map(Credentials::Certificate)),
-    }
+            .map(Credentials::Certificate),
+    })
 }
 
 /// Verifies credentials and puts the resulting [`Principal`] into the request
 /// extensions, where [`Ctx`](crate::Ctx) picks it up.
 ///
 /// The credentials are those of [`credentials_from_request`]: the `Authorization`
-/// header, or, without one, the connection's verified client certificate.
+/// header, or, without one, the client certificate a trusted proxy forwarded or the
+/// connection's TLS verified. A forwarded-certificate header from anyone but a trusted
+/// proxy fails the request with 401, behind [`optional`](Self::optional) too.
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -119,7 +159,8 @@ impl Authentication {
     }
 
     /// Attach a principal when credentials are present and valid; carry on anonymously
-    /// when there is no `Authorization` header and no verified client certificate.
+    /// when there is no `Authorization` header and no client certificate, verified or
+    /// forwarded.
     ///
     /// Note the asymmetry: *absent* credentials are fine, but a header that is present
     /// and **invalid** (a bad token, an unknown scheme, a malformed value) still fails
@@ -175,22 +216,31 @@ where
         Box::pin(async move {
             // What is refused here is counted here; what the authenticator refuses, by
             // the authenticator, which knows why.
-            let credentials = match credentials_from_request(req.headers(), req.extensions()) {
+            let credentials = match lift(req.headers(), req.extensions()) {
                 Ok(Some(credentials)) => credentials,
                 Ok(None) if !required => return inner.call(req).await,
                 Ok(None) => {
                     jenny_core::metrics::framework::auth_failure("missing");
                     return Ok(Problem::unauthenticated("credentials required").into_response());
                 }
-                Err(e) => {
-                    jenny_core::metrics::framework::auth_failure("malformed");
-                    return Ok(Problem::unauthenticated(e.to_string()).into_response());
+                Err(refusal) => {
+                    jenny_core::metrics::framework::auth_failure(refusal.reason);
+                    return Ok(Problem::unauthenticated(refusal.error.to_string()).into_response());
                 }
             };
 
             match authenticator.authenticate(&credentials).await {
                 Ok(principal) => {
-                    debug!(scheme = %credentials, principal = %principal, "authenticated");
+                    let forwarded_by = match &credentials {
+                        Credentials::Certificate(certificate) => certificate.forwarded_by(),
+                        _ => None,
+                    };
+                    debug!(
+                        scheme = %credentials,
+                        principal = %principal,
+                        forwarded_by = forwarded_by.map(tracing::field::display),
+                        "authenticated"
+                    );
                     req.extensions_mut().insert(principal);
                     inner.call(req).await
                 }
@@ -1042,5 +1092,144 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A request from `peer` with `headers`, a connection certificate of the peer's
+    /// own, and `forwarded` in its extensions, as `jenny-server` would build it.
+    fn from_peer(
+        peer: &str,
+        forwarded: Option<&ForwardedClientCertificates>,
+        headers: &[(&str, &str)],
+    ) -> http::Request<Body> {
+        let mut request = http::Request::get("/whoami");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        let extensions = request.extensions_mut();
+        extensions.insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+            peer.parse().unwrap(),
+        ));
+        extensions.insert(ClientCertificate::new(b"the-proxy".to_vec(), []));
+        if let Some(forwarded) = forwarded {
+            extensions.insert(forwarded.clone());
+        }
+        request
+    }
+
+    /// `leaf` as a URL-encoded PEM.
+    fn forwarded_pem(leaf: &[u8]) -> String {
+        let pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            BASE64.encode(leaf)
+        );
+        percent_encoding::utf8_percent_encode(&pem, percent_encoding::NON_ALPHANUMERIC).to_string()
+    }
+
+    #[tokio::test]
+    async fn a_forwarded_certificate_authenticates_only_from_a_trusted_proxy() {
+        let recording = jenny_core::testing::metrics::recording();
+        let untrusted = || {
+            recording
+                .points("jenny.auth.failures")
+                .iter()
+                .filter(|p| p.attribute("reason") == Some("untrusted_proxy"))
+                .count()
+        };
+        let before = untrusted();
+        let xfcc = ForwardedClientCertificates::new(
+            ForwardedCertificateFormat::Xfcc,
+            ["10.0.0.0/8".parse().unwrap()],
+        )
+        .unwrap();
+        let header = format!("By=spiffe://mesh;Cert=\"{}\"", forwarded_pem(b"good"));
+        let app = whoami_app().layer(Authentication::optional(Arc::new(StaticAuthenticator)));
+        let call = |request: http::Request<Body>| async {
+            let response = app.clone().oneshot(request).await.unwrap();
+            (response.status(), body_string(response).await)
+        };
+
+        // From the proxy: the forwarded certificate, never the proxy's own.
+        let (status, body) = call(from_peer(
+            "10.0.0.5:4000",
+            Some(&xfcc),
+            &[(XFCC_HEADER, &header)],
+        ))
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "cert-1"));
+        let (status, body) = call(from_peer("10.0.0.5:4000", Some(&xfcc), &[])).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "anonymous"));
+        // An Authorization header still wins.
+        let (status, body) = call(from_peer(
+            "10.0.0.5:4000",
+            Some(&xfcc),
+            &[(XFCC_HEADER, &header), ("authorization", "Bearer good")],
+        ))
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "u-1"));
+
+        // From anyone else, or while disabled: 401, even behind `optional` and with a
+        // good Authorization header or X-Forwarded-For naming the proxy.
+        for request in [
+            from_peer("192.0.2.1:4000", Some(&xfcc), &[(XFCC_HEADER, &header)]),
+            from_peer(
+                "192.0.2.1:4000",
+                Some(&xfcc),
+                &[
+                    (XFCC_HEADER, &header),
+                    ("x-forwarded-for", "10.0.0.5"),
+                    ("authorization", "Bearer good"),
+                ],
+            ),
+            from_peer("10.0.0.5:4000", None, &[(XFCC_HEADER, &header)]),
+            from_peer(
+                "10.0.0.5:4000",
+                None,
+                &[(NGINX_HEADER, &forwarded_pem(b"good"))],
+            ),
+        ] {
+            let (status, body) = call(request).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+            assert!(body.contains("trusted proxy"), "{body}");
+        }
+        assert!(untrusted() >= before + 4);
+
+        // Malformed from the proxy: 401, not anonymous.
+        let (status, _) = call(from_peer(
+            "10.0.0.5:4000",
+            Some(&xfcc),
+            &[(XFCC_HEADER, "By=spiffe://mesh;Hash=00")],
+        ))
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // A forwarded certificate the authenticator refuses: 401.
+        let bad = format!("Cert={}", forwarded_pem(b"bad"));
+        let (status, _) = call(from_peer(
+            "10.0.0.5:4000",
+            Some(&xfcc),
+            &[(XFCC_HEADER, &bad)],
+        ))
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn an_nginx_certificate_authenticates_from_its_proxy() {
+        let nginx = ForwardedClientCertificates::new(
+            ForwardedCertificateFormat::Nginx,
+            ["2001:db8::/32".parse().unwrap()],
+        )
+        .unwrap();
+        let app = whoami_app().layer(Authentication::required(Arc::new(StaticAuthenticator)));
+        let response = app
+            .oneshot(from_peer(
+                "[2001:db8::7]:443",
+                Some(&nginx),
+                &[(NGINX_HEADER, &forwarded_pem(b"good"))],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_string(response).await, "cert-1");
     }
 }

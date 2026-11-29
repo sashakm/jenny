@@ -599,12 +599,12 @@ reads every key to list; see above.)
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
 | `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
-| `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers (an `Authorization` header, else the connection's verified client certificate) |
+| `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers (an `Authorization` header, else a client certificate a trusted proxy forwarded or the connection verified) |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
 | `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh |
+| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding |
 
@@ -791,6 +791,29 @@ The principal's id is the first URI SAN, so a SPIFFE id, else the subject's comm
 new connections. Without `with_certificates_enabled`, a connection that presents a
 certificate and no header is answered 401, not served anonymously.
 
+When TLS ends at an ingress or a mesh sidecar instead, the proxy forwards the client's
+certificate in a header, and `server.forwarded_client_cert` reads it from the proxies
+listed, by the TCP peer address (never `X-Forwarded-For`):
+
+```yaml
+server:
+  forwarded_client_cert:
+    enabled: true                 # default false: the header is then refused
+    format: xfcc                  # xfcc (Envoy, Istio) | nginx (ingress-nginx)
+    trusted_proxies: ["10.0.12.34/32"]   # the proxy's own address only
+```
+
+The certificate (XFCC's last `Cert`, or nginx's URL-encoded PEM) is authenticated like
+one from `server.tls`, with a `forwarded_by` attribute naming the proxy (informational:
+a JWT claim of that name sets the same attribute, so tell the two apart in code by
+`ClientCertificate::forwarded_by` or the credential's kind). On routes behind
+`Authentication`, the header from any other peer, or while disabled, is answered 401
+with a warning, and a malformed one too, such as an XFCC without `Cert` (Envoy and
+Istio forward the certificate only when configured to). Only the API listener reads it.
+jenny does not verify the certificate again: the proxy did, so `trusted_proxies` is the
+security boundary. Keep it to the proxies' own addresses, never a cluster-wide range
+that every pod can connect from, and have the proxy replace a header the caller sent.
+
 ## Authorization
 
 The `Authorizer` port asks one question, *may this principal do this action on this
@@ -822,16 +845,13 @@ policy set; ADR-011 has the reasoning.
 ## Roadmap
 
 What comes next is written up as ADRs with the status *Proposed*: the need is agreed, the
-design is open for discussion, and each one lists its open questions. ADR-023 is
-accepted and partly built (the key-algorithm policy, signed API keys and their
-revocation list, and TLS with client certificates); its *Not built yet* lists the rest.
+design is open for discussion, and each one lists its open questions.
 
 | ADR | What | Builds on |
 |---|---|---|
 | **Day 2** | | |
 | [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON | ADR-005, ADR-011 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
-| [ADR-023](docs/adr/ADR-023-credentials-signed-keys-algorithms-mtls.md) | signed API keys, a key-algorithm policy, mTLS | ADR-011 |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance | ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a container image and Helm charts from the scaffold | ADR-009, ADR-020 |
@@ -842,12 +862,10 @@ revocation list, and TLS with client certificates); its *Not built yet* lists th
 | [ADR-029](docs/adr/ADR-029-clustered-deployments.md) | clustered deployments: Raft-replicated state, then several services | everything |
 
 The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enriched
-event headers, ADR-020, the management listener, ADR-026, observability for day 2, and
+event headers, ADR-020, the management listener, ADR-026, observability for day 2,
 ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
-replica, are built): ADR-023 (accepted; its key-algorithm policy, signed API keys and
-their revocation list, and TLS with client certificates are built, forwarded client
-certificates next), then ADR-027, ADR-024 and ADR-025, and finally
-ADR-021 and ADR-022.
+replica, and ADR-023, signed API keys, a key-algorithm policy and mTLS, are built):
+ADR-027, ADR-024 and ADR-025, and finally ADR-021 and ADR-022.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under
 *Not built yet*.

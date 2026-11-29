@@ -1,13 +1,14 @@
 //! Client certificates as credentials (ADR-023).
 //!
 //! A [`Credentials::Certificate`](jenny_core::domain::Credentials::Certificate) is a
-//! chain the server's TLS handshake has already verified against its `client_ca` (and
-//! its CRLs): `jenny-server` builds one only from such a connection. So nothing here
-//! verifies a signature again. The validity period is checked on every request, though:
-//! a connection outlives its handshake, and a leaf past its `notAfter` (or before its
-//! `notBefore`) is refused as expired, while one revoked after its connection opened is
-//! not seen (CRLs apply at the handshake). This module reads what the leaf says and
-//! turns it into a [`Principal`]:
+//! chain that was verified before it got here: by the server's TLS handshake, against
+//! its `client_ca` (and its CRLs), or by a trusted proxy that forwarded it in a header
+//! ([`ClientCertificate::forwarded`], against the proxy's own CA; `server.tls`' CRLs do
+//! not apply to it). So nothing here verifies a signature again. The validity period is
+//! checked on every request, though: a connection outlives its handshake, and a leaf
+//! past its `notAfter` (or before its `notBefore`) is refused as expired, while one
+//! revoked after its connection opened is not seen (CRLs apply at the handshake). This
+//! module reads what the leaf says and turns it into a [`Principal`]:
 //!
 //! | attribute | value |
 //! |---|---|
@@ -18,6 +19,14 @@
 //! | `issuer` | the issuer's distinguished name, RFC 4514 |
 //! | `serial` | the serial number, hex bytes joined by colons (`01:A4:…`) |
 //! | `not_before`, `not_after` | the validity period, in seconds since the Unix epoch |
+//! | `forwarded_by` | only on a certificate a trusted proxy forwarded in a header: the proxy's IP address |
+//!
+//! A [forwarded](ClientCertificate::forwarded) certificate is authenticated exactly like
+//! one from the server's own handshake. Its chain was verified by the proxy, not here:
+//! the proxies the server trusts (`server.forwarded_client_cert.trusted_proxies`) are the
+//! security boundary. Code tells the two apart by [`ClientCertificate::forwarded_by`].
+//! The `forwarded_by` attribute is informational: a JWT's extra claims become
+//! attributes too, so a token can carry one of that name.
 //!
 //! The principal's id is the field [`PrincipalIdField`] names: by default the first URI
 //! SAN, so a SPIFFE id (`spiffe://cluster.local/ns/shop/sa/orders`), else the subject's
@@ -112,7 +121,11 @@ impl CertificateAuthConfig {
             .to_string();
         let credential = CredentialDescriptor::new(CredentialKind::Certificate)
             .with_id(format!("{}/{}", fields.issuer, fields.serial));
-        Ok(Principal::builder(id)
+        let mut principal = Principal::builder(id);
+        if let Some(proxy) = certificate.forwarded_by() {
+            principal = principal.with_attribute("forwarded_by", proxy.to_string());
+        }
+        Ok(principal
             .with_attribute("subject", fields.subject)
             .with_attribute("san_dns", fields.san_dns)
             .with_attribute("san_email", fields.san_email)
@@ -283,6 +296,28 @@ mod tests {
         assert_eq!(credential.kind(), CredentialKind::Certificate);
         assert_eq!(credential.id(), Some(format!("{issuer}/01:A4").as_str()));
         assert!(!credential.is_restricted());
+        assert_eq!(principal.attribute::<String>("forwarded_by"), None);
+    }
+
+    #[test]
+    fn a_forwarded_certificate_authenticates_the_same_and_names_its_proxy() {
+        let direct = issue(Some("orders"), vec![]);
+        let proxy: std::net::IpAddr = "10.0.0.7".parse().unwrap();
+        let forwarded = ClientCertificate::forwarded(direct.leaf().to_vec(), [], proxy);
+        let config = CertificateAuthConfig::default();
+        let (direct, forwarded) = (
+            config.principal(&direct).unwrap(),
+            config.principal(&forwarded).unwrap(),
+        );
+        assert_eq!(forwarded.id(), direct.id());
+        assert_eq!(forwarded.credential(), direct.credential());
+        assert_eq!(
+            forwarded.attribute::<String>("forwarded_by").as_deref(),
+            Some("10.0.0.7")
+        );
+        let mut without = forwarded.attributes().clone();
+        without.remove("forwarded_by");
+        assert_eq!(&without, direct.attributes());
     }
 
     #[test]

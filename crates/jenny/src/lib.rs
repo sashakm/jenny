@@ -12,7 +12,7 @@
 //! |---|---|---|
 //! | [`jenny::domain`](domain) | the hexagon | [`Aggregate`], [`DomainError`], [`DomainEvent`], [`Changes`], [`Validate`], [`Principal`], [`Urn`] |
 //! | [`jenny::port`](port) | the boundary | [`Store`], [`Blobs`](port::Blobs), [`Events`] with [`Headers`](port::Headers)/[`Enrich`](port::Enrich) ([`Caller`](port::Caller), [`Source`](port::Source), [`TraceContext`](port::TraceContext)), [`Context`] and its inbound extensions ([`InboundEvent`](port::InboundEvent), [`EventCaller`](port::EventCaller)), [`EventPublisher`], [`Authenticator`], [`Authorizer`], [`Lease`] with its [`TaskLease`] |
-//! | `jenny::rest` | driving adapter | `RestAdapter` (plain or JSON Patch mode), `Routes`, `Problem`, `Versioned`/`IfMatch` — axum/tower |
+//! | `jenny::rest` | driving adapter | `RestAdapter` (plain or JSON Patch mode), `Routes`, `Problem`, `Versioned`/`IfMatch`, auth layers (an `Authorization` header, else a forwarded or verified client certificate, `security::ForwardedClientCertificates`) — axum/tower |
 //! | `jenny::messaging` | both sides | `EventBus` (driven), `MessagingAdapter` with `inbound` handlers and `consumer::JetStreamConsumer` (driving), `kv::Nats` connection (TLS, credentials) with its `kv::NatsKv` store, `lease::NatsLease` and `NatsGateway` |
 //! | `jenny::objects` | driven adapter | `ObjectBlobs` over S3 and compatibles, files or memory; `ObjectsConfig` |
 //! | `jenny::persistence` | driven adapter | Postgres/sqlx: `Postgres`, `PgDocuments`, `PgTable`, `PgLease`, `OutboxRelay`, criteria to SQL, `QueryFormat`, `DatabaseCheck`; with `graph`, Apache AGE's `Graph` |
@@ -22,7 +22,7 @@
 //! | [`jenny::metrics`](metrics) | everywhere | counters, histograms, up-down counters and gauges, and the [`MetricsRecorder`](metrics::MetricsRecorder) hook |
 //! | [`jenny::trace`](trace) | adapters, composition root | the W3C trace-context propagation hook: [`continue_from`](trace::continue_from), [`inject`](trace::inject), [`link`](trace::link), [`install_trace_propagation`](trace::install_trace_propagation) |
 //! | [`jenny::testing`](testing) | tests | [`RecordedEvents`](testing::RecordedEvents) |
-//! | `jenny::server` | composition root | the `JennyServer` runtime, and `jenny::server::telemetry` (logs, traces, metrics); with `security`, `jenny::server::keys` (`keys mint` and `keys revoke`, the JWKS, mint and revoke endpoints); `jenny::server::tls` (`server.tls`: HTTPS, client certificates) |
+//! | `jenny::server` | composition root | the `JennyServer` runtime, and `jenny::server::telemetry` (logs, traces, metrics); with `security`, `jenny::server::keys` (`keys mint` and `keys revoke`, the JWKS, mint and revoke endpoints); `jenny::server::tls` (`server.tls`: HTTPS, client certificates); `server.forwarded_client_cert` (`ForwardedClientCertConfig`: certificates forwarded by trusted proxies) |
 //!
 //! The most-used items are also re-exported flat, so ordinary application code reads
 //! `use jenny::{Context, DomainResult, Events, Store, StoreExt};`.

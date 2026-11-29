@@ -20,6 +20,8 @@ axum = { workspace = true, features = ["http2"] }
 clap = { workspace = true }
 config = { workspace = true }
 futures = { workspace = true }
+# `server.forwarded_client_cert.trusted_proxies`, as CIDRs.
+ipnet = { workspace = true }
 jenny-core = { workspace = true }
 jenny-rest = { workspace = true }
 serde = { workspace = true }

@@ -495,6 +495,7 @@ impl<'a> Service<IncomingStream<'a, TlsListener>> for WithClientCertificates {
         ready(Ok(ConnectionRouter {
             router: self.0.clone(),
             certificate,
+            peer: *stream.remote_addr(),
         }))
     }
 }
@@ -504,6 +505,8 @@ impl<'a> Service<IncomingStream<'a, TlsListener>> for WithClientCertificates {
 pub(crate) struct ConnectionRouter {
     router: Router,
     certificate: Option<ClientCertificate>,
+    /// The TCP peer, as `ConnectInfo` (`server.forwarded_client_cert`).
+    peer: SocketAddr,
 }
 
 impl Service<Request> for ConnectionRouter {
@@ -516,6 +519,9 @@ impl Service<Request> for ConnectionRouter {
     }
 
     fn call(&mut self, mut request: Request) -> Self::Future {
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(self.peer));
         // Replaces anything else of the type, though nothing before this could add one.
         match &self.certificate {
             Some(certificate) => {

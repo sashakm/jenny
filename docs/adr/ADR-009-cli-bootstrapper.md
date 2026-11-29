@@ -1,6 +1,6 @@
 # ADR-009: The `cargo jenny` Scaffolder
 
-**Status:** Accepted — implemented; the generated resource layout follows ADR-012 (a store port and no outbound adapter, wiring printed for `src/lib.rs`) and ADR-014; with `persistence`, a project stores in Postgres when configured and memory otherwise (ADR-015), with the outbox on when `messaging` is too (ADR-016); `graph` implies `persistence` and runs Postgres with Apache AGE in `compose.yaml` (ADR-019); `objects` takes a `Blobs` from `server.objects()`, memory without one, and runs RustFS in `compose.yaml` (ADR-018); `security` gets a commented `security.signed_keys` block in `config.yaml` (ADR-023); every project gets a commented `server.tls` block (ADR-023)
+**Status:** Accepted — implemented; the generated resource layout follows ADR-012 (a store port and no outbound adapter, wiring printed for `src/lib.rs`) and ADR-014; with `persistence`, a project stores in Postgres when configured and memory otherwise (ADR-015), with the outbox on when `messaging` is too (ADR-016); `graph` implies `persistence` and runs Postgres with Apache AGE in `compose.yaml` (ADR-019); `objects` takes a `Blobs` from `server.objects()`, memory without one, and runs RustFS in `compose.yaml` (ADR-018); `security` gets a commented `security.signed_keys` block in `config.yaml` (ADR-023); every project gets commented `server.tls` and `server.forwarded_client_cert` blocks (ADR-023)
 **Date:** 2026-08-24
 
 ## Context

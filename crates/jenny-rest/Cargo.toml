@@ -18,8 +18,12 @@ axum = { workspace = true }
 base64 = { workspace = true }
 form_urlencoded = { workspace = true }
 http = { workspace = true }
+# The trusted proxies of forwarded client certificates, as CIDRs.
+ipnet = { workspace = true }
 jenny-core = { workspace = true }
 json-patch = { workspace = true }
+# Forwarded client certificates arrive URL-encoded.
+percent-encoding = { workspace = true }
 serde = { workspace = true }
 serde_ignored = { workspace = true }
 serde_json = { workspace = true }
