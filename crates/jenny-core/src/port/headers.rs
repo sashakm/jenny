@@ -37,6 +37,13 @@ pub const CALLER_ACTOR: &str = "caller-actor";
 pub const SOURCE_SERVICE: &str = "source-service";
 /// The version of the service that raised the event. Written by [`Source`].
 pub const SOURCE_VERSION: &str = "source-version";
+/// The W3C trace context of the span that raised the event: version, trace id, parent
+/// span id and flags. Written by [`TraceContext`], read by the outbox relay and by
+/// inbound dispatch (ADR-026).
+pub const TRACEPARENT: &str = "traceparent";
+/// Vendor-specific trace state that goes with [`TRACEPARENT`], when there is any.
+/// Written by [`TraceContext`].
+pub const TRACESTATE: &str = "tracestate";
 
 /// An event's headers, as an enricher sees and changes them.
 ///
@@ -183,6 +190,22 @@ impl Enrich for Source {
     }
 }
 
+/// Writes the trace context of the span the event is raised in: [`TRACEPARENT`], and
+/// [`TRACESTATE`] when there is one, so the outbox relay and every consumer continue the
+/// same trace (ADR-026).
+///
+/// It writes through the process-wide [`trace`](crate::trace) hook, which `jenny-server`
+/// installs with `telemetry-otlp`. Without the hook, or outside any span the tracing
+/// backend records, it writes nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TraceContext;
+
+impl Enrich for TraceContext {
+    fn enrich(&self, _: &Context, headers: &mut Headers) {
+        crate::trace::inject(&tracing::Span::current(), headers);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,6 +289,13 @@ mod tests {
         let headers = enriched(&Source::new("my-notes", ""), &Context::new());
         assert_eq!(headers.get(SOURCE_SERVICE), Some("my-notes"));
         assert_eq!(headers.get(SOURCE_VERSION), None);
+    }
+
+    #[test]
+    fn trace_context_writes_nothing_without_telemetry() {
+        let span = tracing::info_span!("use_case");
+        let _entered = span.enter();
+        assert!(enriched(&TraceContext, &Context::new()).is_empty());
     }
 
     #[test]
