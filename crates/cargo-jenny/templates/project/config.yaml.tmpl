@@ -47,6 +47,20 @@ server:
   #   client_auth: optional
   #   crls: [/etc/tls/ca.crl]
   #   refresh_interval: 10   # seconds between looks at the files
+  # TLS ended at an ingress or a mesh sidecar instead, which forwards the client's
+  # certificate in a header. Off by default, and the header is then refused (401, on
+  # routes behind Authentication). On,
+  # it is read only from these proxies' own addresses (the TCP peer, never
+  # X-Forwarded-For) and refused from everyone else. It is not verified again here: the
+  # proxy did that, so trusted_proxies is the security boundary. The proxy must replace
+  # whatever header a caller sent (Envoy: forward_client_cert_details: SANITIZE_SET) and
+  # include the certificate itself (set_current_client_cert_details: { cert: true }).
+  # forwarded_client_cert:
+  #   enabled: true
+  #   format: xfcc               # xfcc (Envoy, Istio: x-forwarded-client-cert) | nginx (ssl-client-cert)
+  #   # header: x-forwarded-client-cert   # the format's default
+  #   # The proxies' own addresses only: a cluster-wide range lets every pod forge it.
+  #   trusted_proxies: ["10.0.12.34/32"]
   # A second port for health, metrics and OpenAPI, at the same paths. The API port
   # then answers /j/... with 404, so no ingress can publish them by accident. Off
   # here, so `cargo run` keeps one port.
