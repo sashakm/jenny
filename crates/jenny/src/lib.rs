@@ -123,9 +123,10 @@ pub use jenny_core::trace;
 // The everyday vocabulary, flattened.
 #[doc(no_inline)]
 pub use jenny_core::domain::{
-    Aggregate, AuthenticationError, AuthorizationError, Changes, CredentialDescriptor,
-    CredentialKind, Credentials, Criteria, DomainError, DomainEvent, DomainResult, Label,
-    Principal, PrincipalBuilder, PrincipalKind, Urn, Validate, ValidationErrors, ValidationIssue,
+    Aggregate, AuthenticationError, AuthorizationError, Changes, ClientCertificate,
+    CredentialDescriptor, CredentialKind, Credentials, Criteria, DomainError, DomainEvent,
+    DomainResult, Label, Principal, PrincipalBuilder, PrincipalKind, Urn, Validate,
+    ValidationErrors, ValidationIssue,
 };
 #[doc(no_inline)]
 pub use jenny_core::port::{

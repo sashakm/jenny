@@ -40,8 +40,8 @@ pub use error::{DomainError, DomainResult, ErrorSource};
 pub use event::DomainEvent;
 #[doc(inline)]
 pub use identity::{
-    AuthenticationError, AuthorizationError, CredentialDescriptor, CredentialKind, Credentials,
-    Principal, PrincipalBuilder, PrincipalKind,
+    AuthenticationError, AuthorizationError, ClientCertificate, CredentialDescriptor,
+    CredentialKind, Credentials, Principal, PrincipalBuilder, PrincipalKind,
 };
 #[doc(inline)]
 pub use label::{Label, Urn};
