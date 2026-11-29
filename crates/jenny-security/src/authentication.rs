@@ -1,5 +1,6 @@
 //! Turning credentials into a [`Principal`].
 pub mod api_key;
+pub mod certificate;
 pub mod jwk;
 pub mod jwt;
 pub mod policy;
@@ -18,6 +19,7 @@ use jenny_core::port::outbound::Authenticator;
 
 use crate::authentication::{
     api_key::{ApiKeyAuthContextConfig, ApiKeyClaims},
+    certificate::{CertificateAuthConfig, CertificateError},
     jwt::{JwtAuthContextConfig, JwtClaims},
     signed_key::SignedKeys,
 };
@@ -54,11 +56,16 @@ impl From<JwtClaims> for Principal {
 /// [signed keys](Self::with_signed_keys_enabled) on, one whose JWS header has the type
 /// `jenny-key+jwt` is verified against the signing keys in memory, and refused if it
 /// does not verify; any other goes to the [hashed-key store](Self::with_api_key_enabled).
+///
+/// A [client certificate](Self::with_certificates_enabled) is one the server's TLS
+/// handshake verified; `jenny-rest` hands it over only when the request has no
+/// `Authorization` header.
 #[derive(Clone, Debug, Default)]
 pub struct AuthenticationConfig {
     api_key: Option<ApiKeyAuthContextConfig>,
     jwt: Option<JwtAuthContextConfig>,
     signed_keys: Option<Arc<SignedKeys>>,
+    certificates: Option<CertificateAuthConfig>,
 }
 
 impl AuthenticationConfig {
@@ -77,6 +84,18 @@ impl AuthenticationConfig {
     pub fn with_signed_keys_enabled(mut self, keys: impl Into<Arc<SignedKeys>>) -> Self {
         self.signed_keys = Some(keys.into());
         self
+    }
+
+    /// Accept the client certificates the server's TLS handshake verified (ADR-023):
+    /// the principal is named by a field of the certificate, and its fields become
+    /// attributes. See [`certificate`].
+    pub fn with_certificates_enabled(mut self, config: CertificateAuthConfig) -> Self {
+        self.certificates = Some(config);
+        self
+    }
+
+    pub fn certificates(&self) -> Option<&CertificateAuthConfig> {
+        self.certificates.as_ref()
     }
 
     pub fn signed_keys(&self) -> Option<&Arc<SignedKeys>> {
@@ -249,6 +268,21 @@ impl AuthenticationConfig {
                     Err(e) => refuse(FailureReason::of_token_error(&e), e.to_string()),
                 }
             }
+            Credentials::Certificate(certificate) => {
+                let Some(config) = self.certificates() else {
+                    return refuse(
+                        FailureReason::Other,
+                        "certificate authentication is not enabled".to_string(),
+                    );
+                };
+                match config.principal(certificate) {
+                    Ok(principal) => (Ok(principal), None),
+                    Err(e @ CertificateError::Malformed(_)) => {
+                        refuse(FailureReason::Malformed, e.to_string())
+                    }
+                    Err(e) => refuse(FailureReason::Other, e.to_string()),
+                }
+            }
         }
     }
 }
@@ -272,6 +306,21 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("jwt authentication"));
+
+        let certificate = jenny_core::domain::ClientCertificate::new(b"x".to_vec(), []);
+        let err = config
+            .authenticate(&Credentials::Certificate(certificate.clone()))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("certificate authentication"));
+
+        // Enabled, a leaf that is not a certificate is refused as malformed.
+        let err = AuthenticationConfig::default()
+            .with_certificates_enabled(CertificateAuthConfig::default())
+            .authenticate(&Credentials::Certificate(certificate))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("does not parse"), "{err}");
     }
 
     #[tokio::test]

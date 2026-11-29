@@ -36,8 +36,8 @@ pub use authorization::*;
 
 // Re-exported so that wiring code needs one `use jenny_security::…` rather than two.
 pub use jenny_core::domain::{
-    AuthenticationError, AuthorizationError, CredentialDescriptor, CredentialKind, Credentials,
-    Principal, PrincipalBuilder,
+    AuthenticationError, AuthorizationError, ClientCertificate, CredentialDescriptor,
+    CredentialKind, Credentials, Principal, PrincipalBuilder,
 };
 pub use jenny_core::port::outbound::{AccessRequest, Authenticator, Authorizer, Resource};
 
