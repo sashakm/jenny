@@ -99,7 +99,7 @@ containing `123`.
 | `jenny.events.published` | `{event}` | counter | `jenny.event.name`, `jenny.events.source` | the event's name, a constant of the code that raised it; `bus`, or `jetstream` for what the gateway forwards |
 | `jenny.events.delivered` | `{event}` | counter | as published | on the bus, the event's name (written by this process); on JetStream, the subject the handler was bound to, because the publisher wrote the name header |
 | `jenny.events.handler_failures` | `{event}` | counter | as delivered | as delivered; a failed or undecodable delivery |
-| `jenny.auth.failures` | `{request}` | counter | `reason` | `missing`, `malformed`, `expired`, `bad_signature`, `unknown_key`, `other` |
+| `jenny.auth.failures` | `{request}` | counter | `reason` | `missing`, `malformed`, `expired`, `bad_signature`, `unknown_key`, `revoked`, `revocation_stale`, `other` |
 | `jenny.authz.denials` | `{request}` | counter | `policy`, `action` | the determining Cedar policy id, or `default`; an action a policy names by id, else `other`, which is every action under a policy with `action` unconstrained or constrained to an action group |
 | `jenny.task.duration` | `s` | histogram | `task`, `outcome` | the task's name in code; `ok`, a `DomainError::kind`, or `error` |
 | `jenny.task.last_success` | `s` | gauge | `task` | Unix seconds of the last run that succeeded |

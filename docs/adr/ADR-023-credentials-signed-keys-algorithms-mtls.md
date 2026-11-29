@@ -1,6 +1,6 @@
 # ADR-023: Credentials — Signed API Keys, Key Algorithms and mTLS
 
-**Status:** Accepted — the key-algorithm policy and signed API keys are built; revocation and TLS are not yet (see *Not built yet*)
+**Status:** Accepted — the key-algorithm policy, signed API keys and their revocation list are built; TLS is not yet (see *Not built yet*)
 **Date:** 2026-11-20 (accepted 2026-11-29)
 
 ## Context
@@ -142,7 +142,8 @@ As built (`jenny-server`, feature `security`, which the facade's `security` turn
 `KeyPolicy`, and a `verify_only` key may be a public PEM. A key that is missing,
 unreadable or refused stops `from_config`, naming its `kid`. `JennyServer::signed_keys`
 hands them to the service's `AuthenticationConfig`. The endpoint groups `jwks`
-(`GET <framework_path>/jwks.json`) and `keys` (`POST <framework_path>/keys`) stay on the
+(`GET <framework_path>/jwks.json`) and `keys` (`POST <framework_path>/keys`, and with
+`revocation` `DELETE <framework_path>/keys/{jti}`) stay on the
 API listener even with a management one. Minting needs `with_authenticator` and
 `with_authorizer`; without them the `keys` group is not served, with a warning. It
 mints for the caller as owner with the caller's attributes, after Cedar permits
@@ -155,6 +156,36 @@ only `service_name` and `security.signed_keys`, prints the key and exits 0.
 Rotation: add the new `kid` as `verify_only`, make it the signer and mark the old one
 `verify_only`, wait out the last `exp` the old one signed (at most `max_ttl`), then
 remove it.
+
+Revocation, as built (`jenny_security::authentication::revocation`, served by
+`jenny-server`): `security.signed_keys.revocation` names a `store` (`memory`,
+`postgres` for the table `jenny_revoked_keys` in `persistence.postgres`, or `nats` for
+the bucket `<namespace>-revoked-keys` over `messaging.nats`), a `refresh_interval`
+(default 30 s), a `max_staleness` (default 5 min, longer than the interval) and
+`on_stale: closed | open` (default `closed`). An entry is a `RevokedKey` aggregate
+(`jti`, `revoked_at`, `expires_at` = the key's `exp`, optional `reason`) stored through
+`Store<RevokedKey>` (ADR-012), so `jenny-security` names no backend. Every replica holds
+a `RevocationList`: the revoked `jti`s in memory, reloaded with a full, paged listing
+every `refresh_interval` (polling, as watching a bucket is not built, ADR-017), entries
+past `expires_at` pruned by whichever replica sees them first. `SignedKeys::verify`
+checks it with no I/O. Past `max_staleness`, and before the first successful load,
+`closed` refuses every signed key with its own error (`jenny.auth.failures` reason
+`revocation_stale`, a revoked key's is `revoked`) and one `warn!` per stale spell, and
+readiness reports `revocation-list` as down; `open` accepts and warns. What a replica
+has seen and that has not expired stays on its list, whatever a later listing says: a
+revocation is never undone.
+
+A key is revoked by `DELETE <framework_path>/keys/{jti}` (the `keys` group, behind the
+mint endpoint's authenticator) or `keys revoke <jti> --expires-at <ts> [--reason …]`,
+which reads only `service_name`, `security.signed_keys.revocation` and its store's
+section (and `messaging.namespace` for `nats`), connects to the store and exits. Nothing is recorded at minting, so the
+endpoint's body is either the key itself (`{"key": …}`: verified, ignoring the list, its
+`jti` must be the path's, and its `exp` and owner come from it) or the key's `exp`
+(`{"expires_at": …}`, cut to `max_ttl` plus the minute of leeway from now, and
+refused with 422 once past). The owner of a key presented in full
+may always revoke it; anyone else needs a credential other than a signed key (or
+another restricted one) and Cedar's permit for `Action::"revoke-key"` on
+`Service::"<service_name>"`. A `memory` store is revoked into over HTTP only.
 
 Alternatives considered:
 
@@ -214,6 +245,7 @@ copies the owner's `Principal` attributes as they are at minting, without proven
 
 ## Not built yet
 
-- The revocation list of `jti`s, its cache, the stale bound and fail-closed default (3/5).
+- Push-based invalidation of the revocation list (`LISTEN/NOTIFY`, a KV watch): every
+  replica polls.
 - TLS and mTLS termination, `Credentials::Certificate`, certificate reloading (4/5).
 - Forwarded client certificates from configured proxies (5/5).

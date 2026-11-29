@@ -64,7 +64,7 @@ ends up broken in exactly one environment, and every tool takes a path.
 | `swagger` | `<fp>/swagger`, Swagger UI | **false**; follows `openapi` (with `swagger-ui`) | true |
 | `public_status` | `<fp>/health/public`: `up`, `degraded` or `down` | **false** | false |
 | `jwks` | `<fp>/jwks.json`: the public signing keys (ADR-023) | true (with `security`, when `security.signed_keys` is set) | false |
-| `keys` | `POST <fp>/keys`: mint a signed API key (ADR-023) | true (the same, with an authenticator and an authorizer) | true |
+| `keys` | `POST <fp>/keys`: mint a signed API key; with a revocation store, `DELETE <fp>/keys/{jti}` revokes one (ADR-023) | true (the same, with an authenticator and an authorizer) | true |
 
 `<fp>` is `server.framework_path`. Without `management` every group defaults to the API
 listener; with it, to the management listener. `swagger` is one exception: unset, it goes

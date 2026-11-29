@@ -14,8 +14,8 @@ changes are fine, and removing a low-value feature beats adapting it.
 | `crates/jenny-messaging` | both | `EventBus` (driven, on topmesys), `NatsConnectionConfig` (`messaging.nats`: TLS, credentials), `Nats` (the one connection, its credential-file watcher) + `NatsKv` key-value store + `NatsLease` (bucket `<namespace>-leases`), `NatsGateway` (from `Nats::gateway` or a client of your own), `MessagingAdapter` (`.stream`, `.on`), the inbound dispatch core (`inbound::Handler`, `Dispatcher`, `BusHandler`) and `consumer::JetStreamConsumer` (ack/nak/term, dead letters, `InboundConfig`) |
 | `crates/jenny-persistence` | driven adapter | sqlx/Postgres: `Postgres` pool + `PostgresConfig`, `PgDocuments` and `PgTable` stores, `PgLease` (`jenny_leases`), the outbox + `OutboxRelay`, `SqlCriteria` + `Columns` allowlist, `QueryFormat`, `DatabaseCheck`; Apache AGE `Graph` + `Cypher` (feature `graph`) |
 | `crates/jenny-objects` | driven adapter | `object_store`: `ObjectBlobs` (the `Blobs` port over S3 and compatibles, files, memory), `ObjectsConfig`, `ObjectsCheck` |
-| `crates/jenny-security` | driven adapter | JWT/JWKS + hashed API keys + signed API keys (`AuthenticationConfig`, `signed_key::SignedKeys`: minted, verified in memory, published as a JWKS), the key-algorithm policy every JWKS, token and signing key passes (`KeyPolicy`, ADR-023), Cedar policies (`CedarAuthorizer`; system principals are `System::"…"`; a restricted credential's scopes and actions enforced by a policy set of jenny's own) |
-| `crates/jenny-server` | composition root | `JennyServer`: the service identity (`service_name`), config, telemetry (per-sink log filters and stdout formats, OTLP over gRPC or HTTP, parent-based sampling, and the OpenTelemetry recorder behind `jenny::metrics`), `events()` with the configured headers, the W3C propagator behind `jenny_core::trace` (`telemetry-otlp`), bus handlers (`handle`), JetStream consumers, tasks as `System[…/tasks]`, task leases (`tasks.lease`: memory, Postgres or NATS; `lease()`), `with_authorizer`, the framework's endpoint groups (health, public status, metrics, OpenAPI, Swagger: `server.endpoints`) on the API or a management listener (`server.management`), request ids, the Postgres pool (`persistence`), the NATS connection and its `nats_options` hook (`messaging`), the object store (`objects`), signing keys from `security.signed_keys` with the `jwks` and `keys` endpoint groups (on the API listener), `with_authenticator` and the `keys mint` subcommand (`security`), hosting, graceful shutdown |
+| `crates/jenny-security` | driven adapter | JWT/JWKS + hashed API keys + signed API keys (`AuthenticationConfig`, `signed_key::SignedKeys`: minted, verified in memory, published as a JWKS; `revocation::RevocationList`: revoked `jti`s from a `Store<RevokedKey>`, refreshed on an interval, failing closed past `max_staleness`), the key-algorithm policy every JWKS, token and signing key passes (`KeyPolicy`, ADR-023), Cedar policies (`CedarAuthorizer`; system principals are `System::"…"`; a restricted credential's scopes and actions enforced by a policy set of jenny's own) |
+| `crates/jenny-server` | composition root | `JennyServer`: the service identity (`service_name`), config, telemetry (per-sink log filters and stdout formats, OTLP over gRPC or HTTP, parent-based sampling, and the OpenTelemetry recorder behind `jenny::metrics`), `events()` with the configured headers, the W3C propagator behind `jenny_core::trace` (`telemetry-otlp`), bus handlers (`handle`), JetStream consumers, tasks as `System[…/tasks]`, task leases (`tasks.lease`: memory, Postgres or NATS; `lease()`), `with_authorizer`, the framework's endpoint groups (health, public status, metrics, OpenAPI, Swagger: `server.endpoints`) on the API or a management listener (`server.management`), request ids, the Postgres pool (`persistence`), the NATS connection and its `nats_options` hook (`messaging`), the object store (`objects`), signing keys from `security.signed_keys` with the `jwks` and `keys` endpoint groups (on the API listener; `keys` mints, and with `revocation` revokes), the revocation list's store (`memory`, `jenny_revoked_keys`, `<namespace>-revoked-keys`) and its refresh task and readiness check, `with_authenticator` and the `keys mint` and `keys revoke` subcommands (`security`), hosting, graceful shutdown |
 | `crates/jenny-macros` | — | `#[derive(Dto)]`, `#[derive(QueryFormat)]`, `#[derive(Aggregate)]`, `#[derive(DomainEvent)]`, `#[use_cases]` |
 | `crates/cargo-jenny` | — | `cargo jenny new` / `add resource`; text templates in `templates/` |
 
@@ -102,7 +102,13 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   a scope only through its parents, so a static entity that adds `Scope` must repeat
   the parents the request would have given it (it replaces that entity). Minting
   refuses signed-key callers before Cedar is asked. `keys mint` runs in
-  `from_parsed_args` and exits: keep it before telemetry and every backend.
+  `from_parsed_args` and exits: keep it before telemetry and every backend. `keys
+  revoke` runs there too, on a thread and current-thread runtime of its own (`main` is
+  already inside one), and connects to the revocation store only. Revoking a key
+  presented in full uses `verify_ignoring_revocation` on the body's key, so it works
+  while the list is stale for a caller authenticated otherwise than with a signed key
+  (authentication itself checks the list); nothing is recorded at minting, so revoking
+  by `jti` alone needs its `exp`.
 - **Inbound caller headers are trusted only when the NATS server required
   authentication** (`Nats::is_authenticated`). A closure handler takes `Context` by
   value: stable Rust cannot prove a borrowing closure future `Send`.
@@ -210,6 +216,6 @@ Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 024, 025, 0
 JSON Merge Patch and PATCH in
 the OpenAPI document (ADR-014), events raised with a `remove` and `LISTEN/NOTIFY` for relays (ADR-016), a `migrations/`
 directory in the scaffold (ADR-015), MongoDB (deferred, ADR-013), graph writes committed with the outbox (ADR-019), Azure/GCS, streaming and multipart blobs, signed URLs with conditions, conditional blob writes jenny provides itself whatever the backend (ADR-018), watching a NATS bucket and per-key time-to-live (ADR-017), rotating NATS secrets set as values and files a `nats_options` hook reads (ADR-031), `cargo jenny new --manifest`,
-reloading Cedar policies without a restart, cursor pagination, metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none), the revocation list of signed API
-keys, TLS/mTLS and forwarded client certificates (ADR-023, accepted; the key-algorithm
-policy and signed API keys are built).
+reloading Cedar policies without a restart, cursor pagination, metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none), push-based invalidation of the signed-key
+revocation list, TLS/mTLS and forwarded client certificates (ADR-023, accepted; the
+key-algorithm policy, signed API keys and their revocation list are built).

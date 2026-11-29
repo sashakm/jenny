@@ -26,8 +26,8 @@ Some things do not hold across replicas today:
 - The in-process bus delivers in the replica that published (ADR-006).
 - Every replica runs every scheduled task, so a nightly job with three replicas runs
   three times (ADR-007). Step 1 below fixes this once `tasks.lease` is configured.
-- The API-key file, the JWKS, and later the policies, scopes and revocation lists
-  (ADR-023 to ADR-025), are cached per replica, and each finds out about changes on its
+- The API-key file, the JWKS, the signed-key revocation list (ADR-023, polled), and
+  later the policies and scopes (ADR-024, ADR-025), are cached per replica, and each finds out about changes on its
   own schedule.
 
 Every storage backend is a feature, off by default (ADR-013). A deployment without
