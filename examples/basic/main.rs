@@ -74,6 +74,12 @@
 //!   --scope notes --expires 1h --attr 'roles=["Writer"]')
 //! curl localhost:8000/api/notes -H "authorization: ApiKey $KEY"   # 200
 //! curl localhost:8000/j/jwks.json                                  # the public keys
+//!
+//! # With `revocation` (in memory here), the owner revokes the key, presenting it in
+//! # full; $JTI is its `jti` claim. From then on it is refused.
+//! curl -X DELETE localhost:8000/j/keys/$JTI -H "authorization: ApiKey $KEY" \
+//!   -H 'content-type: application/json' -d "{\"key\": \"$KEY\"}"     # 204
+//! curl localhost:8000/api/notes -H "authorization: ApiKey $KEY"   # 401
 //! ```
 //!
 //! (uncomment `security` in `config.yaml` first; its key is a throwaway test key).
@@ -210,7 +216,8 @@ fn note_links(server: &mut JennyServer) -> anyhow::Result<Arc<dyn NoteLinks>> {
 }
 
 /// Who may do what, once keys are required. A `Writer` may use the notes API, an
-/// `Admin` may mint keys (`POST /j/keys`).
+/// `Admin` may mint keys (`POST /j/keys`) and revoke anyone's (`DELETE /j/keys/{jti}`;
+/// an owner may always revoke their own).
 #[cfg(feature = "security")]
 const POLICIES: &str = r#"
 @id("writers")
@@ -218,6 +225,9 @@ permit (principal in Role::"Writer", action, resource in Adapter::"urn:my-notes"
 
 @id("minting")
 permit (principal in Role::"Admin", action == Action::"mint-key", resource);
+
+@id("revoking")
+permit (principal in Role::"Admin", action == Action::"revoke-key", resource);
 "#;
 
 /// The notes resource is in `Scope::"notes"`, so a key scoped to `notes` reaches it and
