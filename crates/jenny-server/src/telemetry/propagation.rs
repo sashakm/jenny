@@ -20,6 +20,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 pub struct W3cTraceContext(TraceContextPropagator);
 
 impl W3cTraceContext {
+    /// The propagator over OpenTelemetry's W3C `TraceContextPropagator`.
     pub fn new() -> Self {
         Self::default()
     }

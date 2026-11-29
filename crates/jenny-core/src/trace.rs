@@ -68,13 +68,6 @@ impl RemoteParent {
     pub fn downcast<T: Any>(self) -> Result<T, Self> {
         self.0.downcast::<T>().map(|t| *t).map_err(Self)
     }
-
-    /// Make this the parent of `span`, through the installed hook.
-    pub fn set_as_parent_of(self, span: &Span) {
-        if let Some(propagation) = PROPAGATION.get() {
-            propagation.set_parent(span, self);
-        }
-    }
 }
 
 impl std::fmt::Debug for RemoteParent {
@@ -112,9 +105,10 @@ pub fn extract(headers: &Headers) -> Option<RemoteParent> {
 }
 
 /// Make `span` the child of the trace context that `header` looks up, reading only
-/// [`TRACEPARENT`] and [`TRACESTATE`]. Returns whether it did: a missing or malformed
-/// `traceparent` leaves the span where it was, which for a span with no local parent
-/// is the root of a new trace.
+/// [`TRACEPARENT`] and [`TRACESTATE`]. Returns whether a context was found and handed
+/// to the hook for a span that exists: a missing or malformed `traceparent` leaves the
+/// span where it was, which for a span with no local parent is the root of a new trace.
+/// For a span the filter disabled it reads no header at all.
 ///
 /// Call it right after creating the span, before it is entered.
 ///
@@ -131,6 +125,9 @@ pub fn continue_from<'a>(span: &Span, header: impl Fn(&str) -> Option<&'a str>) 
     let Some(propagation) = PROPAGATION.get() else {
         return false;
     };
+    if span.is_disabled() {
+        return false;
+    }
     let Some(traceparent) = header(TRACEPARENT) else {
         return false;
     };
