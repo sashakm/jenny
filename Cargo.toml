@@ -83,13 +83,14 @@ tracing-subscriber = { version = "0.3", features = [
     "fmt",
 ] }
 tracing-opentelemetry = "0.34"
-tracing-loki = "0.2"
 object_store = { version = "0.14", default-features = false, features = ["aws", "fs"] }
 opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.33", features = [
     "grpc-tonic",
     "http-proto",
+    # https:// collectors over HTTP: reqwest's rustls (aws-lc-rs), as everywhere else.
+    "reqwest-rustls",
     "logs",
     "metrics",
     "trace",

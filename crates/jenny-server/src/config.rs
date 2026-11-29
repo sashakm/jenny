@@ -42,7 +42,13 @@
 //!     swagger: { enabled: true }   # off by default; follows `openapi`
 //!     public_status: { enabled: true, listener: api, path: /status }
 //! telemetry:
-//!   log_format: pretty          # service_name and service_version default to the above
+//!   logs:                       # service_name and service_version default to the above
+//!     stdout: { format: pretty, level: info }   # pretty | compact | json; RUST_LOG wins
+//!     otlp: { level: debug }      # log records and spans exported over OTLP
+//!   otlp:                         # with telemetry-otlp
+//!     endpoint: "http://otel-collector:4317"
+//!     protocol: grpc              # or http (http/protobuf, port 4318)
+//!   sampling: { ratio: 1.0 }      # parent-based
 //! messaging:
 //!   buffer_size: 64
 //!   events:
@@ -110,7 +116,7 @@ pub struct ServerArgs {
     #[clap(
         short,
         long,
-        help = "Emit debug-level logs. WARNING: may expose sensitive values."
+        help = "Emit debug-level logs on stdout (telemetry.logs.stdout.level; RUST_LOG still wins). WARNING: may expose sensitive values."
     )]
     pub debug: bool,
     #[clap(
@@ -633,8 +639,9 @@ impl ConfigSource {
             config.server.address = address.clone();
         }
         if args.debug {
-            config.telemetry.debug = true;
+            config.telemetry.logs.stdout.level = "debug".into();
         }
+        config.telemetry.validate()?;
         Ok(config)
     }
 }
@@ -672,7 +679,10 @@ mod tests {
         assert_eq!(config.server.address, "[::]:8000");
         assert_eq!(config.server.body_limit, DEFAULT_BODY_LIMIT);
         assert!(config.server.management.is_none());
-        assert!(!config.telemetry.debug);
+        assert_eq!(config.telemetry.logs.stdout.level, "info");
+        assert_eq!(config.telemetry.logs.otlp.level, "info");
+        assert!(config.telemetry.otlp.is_none());
+        assert_eq!(config.telemetry.sampling.ratio, 1.0);
     }
 
     fn server_section(yaml: &str, prefix: &str) -> HttpConfig {
@@ -826,7 +836,10 @@ applications:
         );
         assert_eq!(config.server.address, "127.0.0.1:9000", "cli beats file");
         assert_eq!(config.server.body_limit, 4096, "file beats the default");
-        assert!(config.telemetry.debug, "--debug is applied");
+        assert_eq!(
+            config.telemetry.logs.stdout.level, "debug",
+            "--debug is applied to stdout"
+        );
 
         unsafe { std::env::remove_var(format!("{prefix}__SERVICE_NAME")) };
     }
@@ -905,6 +918,117 @@ applications:
         assert_eq!(service, jenny_core::Service::new("notes", "0.1.0"));
         assert_eq!(config.telemetry.service_name.as_deref(), Some("notes-eu"));
         assert_eq!(config.telemetry.service_version.as_deref(), Some("9.9.9"));
+    }
+
+    fn telemetry_section(yaml: &str, prefix: &str) -> anyhow::Result<TelemetryConfig> {
+        let file = write_yaml(yaml);
+        let args = ServerArgs {
+            config_path: Some(file.path().to_string_lossy().into_owned()),
+            env_prefix: Some(prefix.into()),
+            ..Default::default()
+        };
+        Ok(ConfigSource::load(&args)?.server_config(&args)?.telemetry)
+    }
+
+    #[test]
+    fn the_telemetry_section_reads_its_new_shape() {
+        use crate::telemetry::{LogFormat, OtlpProtocol};
+        let telemetry = telemetry_section(
+            r#"
+telemetry:
+  logs:
+    stdout: { format: compact, level: "info,jenny_server=debug" }
+    otlp: { level: debug }
+  otlp:
+    endpoint: "http://otel-collector:4318"
+    protocol: http
+  sampling:
+    ratio: 0.25
+"#,
+            "JENNY_TEST_TELEMETRY_SHAPE",
+        )
+        .unwrap();
+        assert_eq!(telemetry.logs.stdout.format, LogFormat::Compact);
+        assert_eq!(telemetry.logs.stdout.level, "info,jenny_server=debug");
+        assert_eq!(telemetry.logs.otlp.level, "debug");
+        let otlp = telemetry.otlp.unwrap();
+        assert_eq!(otlp.endpoint, "http://otel-collector:4318");
+        assert_eq!(otlp.protocol, OtlpProtocol::Http);
+        assert_eq!(telemetry.sampling.ratio, 0.25);
+
+        // An endpoint alone is gRPC; the rest keeps its defaults.
+        let telemetry = telemetry_section(
+            "telemetry:\n  otlp:\n    endpoint: \"http://c:4317\"\n  logs:\n    stdout:\n      format: json\n",
+            "JENNY_TEST_TELEMETRY_PARTIAL",
+        )
+        .unwrap();
+        assert_eq!(telemetry.otlp.unwrap().protocol, OtlpProtocol::Grpc);
+        assert_eq!(telemetry.logs.stdout.format, LogFormat::Json);
+        assert_eq!(telemetry.logs.stdout.level, "info");
+    }
+
+    #[test]
+    fn the_telemetry_section_takes_environment_overrides() {
+        let prefix = "JENNY_TEST_TELEMETRY_ENV";
+        // SAFETY: the variable names are unique to this test.
+        unsafe {
+            std::env::set_var(
+                format!("{prefix}__TELEMETRY__OTLP__ENDPOINT"),
+                "http://c:4317",
+            );
+            std::env::set_var(format!("{prefix}__TELEMETRY__SAMPLING__RATIO"), "0.5");
+            std::env::set_var(format!("{prefix}__TELEMETRY__LOGS__OTLP__LEVEL"), "debug");
+        }
+        let telemetry = telemetry_section("{}", prefix);
+        unsafe {
+            std::env::remove_var(format!("{prefix}__TELEMETRY__OTLP__ENDPOINT"));
+            std::env::remove_var(format!("{prefix}__TELEMETRY__SAMPLING__RATIO"));
+            std::env::remove_var(format!("{prefix}__TELEMETRY__LOGS__OTLP__LEVEL"));
+        }
+        let telemetry = telemetry.unwrap();
+        assert_eq!(telemetry.otlp.unwrap().endpoint, "http://c:4317");
+        assert_eq!(telemetry.sampling.ratio, 0.5);
+        assert_eq!(telemetry.logs.otlp.level, "debug");
+    }
+
+    #[test]
+    fn the_removed_telemetry_keys_are_ignored() {
+        // Unknown keys are ignored throughout the runtime's configuration, so the old
+        // keys neither fail nor take effect.
+        let telemetry = telemetry_section(
+            "telemetry:\n  log_format: json\n  debug: true\n  otlp_endpoint: \"http://c:4317\"\n  loki_url: \"http://loki:3100\"\n",
+            "JENNY_TEST_TELEMETRY_REMOVED",
+        )
+        .unwrap();
+        assert_eq!(
+            telemetry.logs.stdout.format,
+            crate::telemetry::LogFormat::Pretty
+        );
+        assert_eq!(telemetry.logs.stdout.level, "info");
+        assert!(telemetry.otlp.is_none());
+    }
+
+    #[test]
+    fn an_invalid_level_or_ratio_stops_the_service_naming_its_key() {
+        for (yaml, key) in [
+            (
+                "telemetry:\n  logs:\n    stdout:\n      level: \"jenny=loud\"\n",
+                "telemetry.logs.stdout.level",
+            ),
+            (
+                "telemetry:\n  logs:\n    otlp:\n      level: \"=[\"\n",
+                "telemetry.logs.otlp.level",
+            ),
+            (
+                "telemetry:\n  sampling:\n    ratio: 1.5\n",
+                "telemetry.sampling.ratio",
+            ),
+        ] {
+            let err = telemetry_section(yaml, "JENNY_TEST_TELEMETRY_INVALID")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(key), "{yaml}: {err}");
+        }
     }
 
     #[test]

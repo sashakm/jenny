@@ -24,9 +24,7 @@ clippy:
 features:
   #!/usr/bin/env bash
   set -euo pipefail
-  for f in "" telemetry-otlp telemetry-loki telemetry-prometheus \
-           telemetry-otlp,telemetry-prometheus telemetry-loki,telemetry-prometheus \
-           telemetry-otlp,telemetry-loki telemetry-otlp,telemetry-loki,telemetry-prometheus \
+  for f in "" telemetry-otlp telemetry-prometheus telemetry-otlp,telemetry-prometheus \
            persistence persistence,messaging objects objects,persistence; do
     echo "==> jenny-server [${f:-none}]"
     cargo check -p jenny-server --no-default-features ${f:+--features "$f"}
@@ -38,7 +36,7 @@ features:
   for f in "" rest server messaging persistence graph objects security openapi \
            server,openapi server,swagger-ui server,messaging server,messaging,openapi \
            server,persistence server,graph server,objects server,telemetry-otlp \
-           server,telemetry-prometheus server,telemetry-loki full; do
+           server,telemetry-prometheus full; do
     echo "==> jenny [${f:-none}]"
     cargo check -p jenny --no-default-features ${f:+--features "$f"}
   done
