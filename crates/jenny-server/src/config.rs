@@ -83,6 +83,11 @@
 //!     keys:
 //!       - kid: "2026-11"
 //!         path: /etc/jenny-keys/2026-11.pem   # a mounted secret; never generated
+//!     revocation:                 # optional: revoke single keys by `jti`
+//!       store: postgres           # memory | postgres | nats
+//!       refresh_interval: 30s
+//!       max_staleness: 5m
+//!       on_stale: closed          # or open
 //! applications:
 //!   my-notes:            # your shape, your business
 //!     greeting: "hello"
@@ -139,7 +144,7 @@ pub struct ServerArgs {
         help = "Read settings from environment variables prefixed <ENV_PREFIX>__ (default: JENNY)."
     )]
     pub env_prefix: Option<String>,
-    /// Run a command instead of the service: `keys mint`. See [`Command`](crate::keys::Command).
+    /// Run a command instead of the service: `keys mint`, `keys revoke`. See [`Command`](crate::keys::Command).
     #[cfg(feature = "security")]
     #[command(subcommand)]
     pub command: Option<crate::keys::Command>,
@@ -290,7 +295,7 @@ pub struct MetricsEndpointConfig {
 /// | `swagger` | `<framework_path>/swagger` | no, until enabled (with `swagger-ui`); follows `openapi` | yes |
 /// | `public_status` | `<framework_path>/health/public` | no, until enabled | no |
 /// | `jwks` | `<framework_path>/jwks.json` | with `security`, when `security.signed_keys` is set; on the API listener | no |
-/// | `keys` | `<framework_path>/keys` (`POST`) | the same, and with an authenticator and an authorizer; on the API listener | yes |
+/// | `keys` | `<framework_path>/keys` (`POST`; `DELETE …/{jti}` with `security.signed_keys.revocation`) | the same, and with an authenticator and an authorizer; on the API listener | yes |
 ///
 /// `jwks` and `keys` stay on the API listener when `server.management` is set, unless
 /// given a `listener`: other services fetch the one and callers use the other.

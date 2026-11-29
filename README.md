@@ -410,7 +410,7 @@ They come in groups, each configured under `server.endpoints.<group>`:
 | `swagger` | `GET /j/swagger` | a browsable UI over that document, assets compiled in (`swagger-ui`); off by default, follows `openapi` |
 | `public_status` | `GET /j/health/public` | `up`, `degraded` or `down` and nothing else; off by default |
 | `jwks` | `GET /j/jwks.json` | the public signing keys of signed API keys (`security`, with `security.signed_keys`) |
-| `keys` | `POST /j/keys` | mint a signed API key (the same, with an authenticator and an authorizer) |
+| `keys` | `POST /j/keys`, `DELETE /j/keys/{jti}` | mint a signed API key (the same, with an authenticator and an authorizer); revoke one, with `security.signed_keys.revocation` |
 
 Every group has `enabled`, `listener` (`api` or `management`), `path` (replacing the
 default) and `log_requests`; probes, status, public status, metrics and jwks are not
@@ -603,8 +603,8 @@ reads every key to list; see above.)
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT, hashed and signed API-key authentication (`SignedKeys`, ADR-023), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint endpoint and `keys mint` |
+| `jenny-security` | driven adapter | JWT, hashed and signed API-key authentication (`SignedKeys`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced |
+| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding |
 
@@ -710,7 +710,7 @@ if let Some(keys) = server.signed_keys() {
     auth = auth.with_signed_keys_enabled(keys);       // `Authorization: ApiKey <jws>`
 }
 let auth: Arc<dyn Authenticator> = Arc::new(auth);
-server.with_authenticator(auth.clone());              // for `POST /j/keys`
+server.with_authenticator(auth.clone());              // for `/j/keys`: mint and revoke
 server.with_authorizer(Arc::new(cedar))?;
 ```
 
@@ -729,8 +729,34 @@ the service's policies permit. A resource is in a scope through its parents, fro
 request (`Resource::new("Note", id).within(Resource::new("Scope", "project-1"))`) or
 from a static entity, which then repeats the parents the request would give it;
 `examples/basic` puts its notes resource in `Scope::"notes"` that way. A Cedar schema
-declares `Scope`, `Service` and `action "mint-key"` if the service uses them. Without a store, a key is revoked by expiring, or by
-removing the `kid` that signed it.
+declares `Scope`, `Service`, `action "mint-key"` and `action "revoke-key"` if the
+service uses them.
+
+Without a store, revocation is expiry plus retiring a `kid`: a key is revoked by
+expiring, or by removing the `kid` that signed it. With
+`security.signed_keys.revocation`, single keys are revoked by their `jti` into a store
+(memory, Postgres or NATS), and every replica refuses them from its next refresh:
+
+```yaml
+    revocation:
+      store: postgres          # memory | postgres | nats
+      refresh_interval: 30s
+      max_staleness: 5m        # past it, every signed key is refused...
+      on_stale: closed         # ...unless `open`; under `closed`, readiness says so
+```
+
+```sh
+curl -X DELETE localhost:8000/j/keys/$JTI -H "authorization: ApiKey $KEY" \
+  -H 'content-type: application/json' -d "{\"key\": \"$KEY\"}"                       # the owner, with the key itself
+my-notes keys revoke $JTI --expires-at 2026-12-06T07:06:40Z   # an operator, offline
+```
+
+The body is the key itself (`{"key": …}`) or its `exp` (`{"expires_at": …}`). The
+owner of a key presented in full may always revoke it; anyone else needs a credential
+other than a signed or otherwise restricted one, and Cedar's permit for
+`Action::"revoke-key"` on `Service::"<service_name>"`. While a `closed` list is stale,
+every signed key is refused, the one in the `authorization` header too: authenticate
+with a hashed key or a JWT then.
 
 ## Authorization
 
@@ -786,7 +812,7 @@ The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enr
 event headers, ADR-020, the management listener, ADR-026, observability for day 2, and
 ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
 replica, are built): ADR-023 (accepted; its key-algorithm policy and signed API keys
-are built, their revocation list and mTLS next), then ADR-027, ADR-024 and ADR-025, and finally
+and their revocation list are built, mTLS next), then ADR-027, ADR-024 and ADR-025, and finally
 ADR-021 and ADR-022.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under

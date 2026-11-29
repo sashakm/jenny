@@ -679,7 +679,7 @@ async fn an_archive_request_on_jetstream_archives_the_note() {
 /// With `security.signed_keys` set, the notes API wants a key, and a key restricted to a
 /// scope reaches what is in that scope and nothing else (ADR-023). One key is minted
 /// offline, as `basic keys mint` would, the others over `POST /j/keys` by an operator
-/// with a hashed API key.
+/// with a hashed API key. With a revocation list, a revoked key is refused at once.
 #[cfg(feature = "security")]
 #[tokio::test]
 async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
@@ -704,6 +704,7 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
         format!(
             "service_name: basic-example\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             \x20   revocation: {{ store: memory }}\n\
              applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
             env!("CARGO_MANIFEST_DIR"),
             store.display()
@@ -731,6 +732,7 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
     let source = ConfigSource::load(&args).unwrap();
     let server_config = source.server_config(&args).unwrap();
     let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    let keys = server.signed_keys().unwrap();
     let parts = crate::build(server).unwrap().bind().await.unwrap();
     let base = format!("http://{}", parts.local_addr().unwrap());
     let handle = parts.handle();
@@ -811,6 +813,36 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
     // And a signed key cannot mint another.
     let (code, _) = mint_over_http(&offline, json!({ "expires_in": 60 })).await;
     assert_eq!(code, StatusCode::FORBIDDEN);
+
+    // Revoked, a key is refused: by its owner, presenting it in full...
+    let revoke = |caller: &str, jti: &str, body: Value| {
+        client
+            .delete(format!("{base}/j/keys/{jti}"))
+            .header("authorization", format!("ApiKey {caller}"))
+            .json(&body)
+    };
+    let claims = |key: &str| {
+        let claims = keys.verify_ignoring_revocation(key).unwrap();
+        json!({ "jti": claims.jti, "exp": claims.exp })
+    };
+    let jti = claims(&offline)["jti"].as_str().unwrap().to_string();
+    assert_eq!(
+        status(revoke(&offline, &jti, json!({ "key": offline }))).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(status(notes(&offline)).await, StatusCode::UNAUTHORIZED);
+    // ...or by an operator Cedar lets `revoke-key`, with its `jti` and `exp` only.
+    let reader_claims = claims(&reader);
+    assert_eq!(
+        status(revoke(
+            "operator-secret",
+            reader_claims["jti"].as_str().unwrap(),
+            json!({ "expires_at": reader_claims["exp"], "reason": "rotated" })
+        ))
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(status(notes(&reader)).await, StatusCode::UNAUTHORIZED);
 
     handle.shutdown();
     serving.await.unwrap().unwrap();

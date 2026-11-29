@@ -15,7 +15,8 @@
 //! the fetched key set with a warning, and a token's `alg` must fit its key. The same
 //! policy checks the service's own signing keys, which mint
 //! [signed API keys](authentication::signed_key): keys that verify with no lookup and
-//! can be restricted to scopes and actions.
+//! can be restricted to scopes and actions, and with a store, revoked one by one through
+//! a [revocation list](authentication::revocation) held in memory.
 //!
 //! Nothing in here knows about HTTP. Lifting credentials off a request is the inbound
 //! adapter's job — `jenny-rest` does it for HTTP — and this crate takes the

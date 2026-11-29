@@ -25,7 +25,9 @@
 //!   default (ADR-020).
 //! - **Signed API keys** — with `security`, signing keys from `security.signed_keys`,
 //!   checked at startup (`JennyServer::signed_keys`), their JWKS, minting over HTTP behind
-//!   `JennyServer::with_authenticator`, and the `keys mint` subcommand (`keys`, ADR-023).
+//!   `JennyServer::with_authenticator`, the `keys mint` subcommand, and with
+//!   `security.signed_keys.revocation` a revocation list in memory, Postgres or NATS,
+//!   refreshed on an interval, `DELETE …/keys/{jti}` and `keys revoke` (`keys`, ADR-023).
 //! - **Scheduling** — [`ScheduledTask`](jenny_core::task::ScheduledTask)s driven in the
 //!   background, each run as `System[<service_name>/tasks]` with the
 //!   [authorizer](JennyServer::with_authorizer) (ADR-033); with `tasks.lease`, each slot

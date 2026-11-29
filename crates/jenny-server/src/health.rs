@@ -22,8 +22,10 @@
 //! ### What checks itself, and what you register
 //!
 //! The runtime auto-registers checks for the things it *owns* — the OTLP endpoint it
-//! was configured with, the in-process event bus it started, and with the
-//! `persistence` feature the Postgres pool it built from `persistence.postgres`. A pool
+//! was configured with, the in-process event bus it started, with the
+//! `persistence` feature the Postgres pool it built from `persistence.postgres`, the
+//! NATS connection and the object store it built, and with `security` the signed-key
+//! revocation list (`revocation-list`, not ready while stale under `on_stale: closed`). A pool
 //! a service builds itself is a line in the composition root:
 //!
 //! ```ignore

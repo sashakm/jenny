@@ -1,5 +1,5 @@
-//! Signed API keys in the runtime (ADR-023): the published JWKS, the mint endpoint and
-//! the `keys mint` subcommand.
+//! Signed API keys in the runtime (ADR-023): the published JWKS, the mint and revoke
+//! endpoints, and the `keys mint` and `keys revoke` subcommands.
 //!
 //! The format, verification, rotation and revocation are described in
 //! [`jenny_security::authentication::signed_key`]. The runtime loads the signing keys
@@ -77,33 +77,122 @@
 //!
 //! It prints the key and exits 0; a failure prints why and exits non-zero. An
 //! `--attr` value is read as JSON when it is JSON, and as a string otherwise.
+//!
+//! ### Revoking
+//!
+//! Without `security.signed_keys.revocation`, a key is revoked only by its expiry, or by
+//! retiring the `kid` that signed it. With it, the runtime keeps a revocation list in the
+//! chosen store, refreshes every replica's copy every `refresh_interval`, and refuses
+//! every signed key once the copy is older than `max_staleness`, unless `on_stale` is
+//! `open` (see [`jenny_security::authentication::revocation`]):
+//!
+//! ```yaml
+//! security:
+//!   signed_keys:
+//!     keys: [ … ]
+//!     revocation:
+//!       store: postgres        # the table jenny_revoked_keys in persistence.postgres
+//!       # store: nats          # the bucket <namespace>-revoked-keys over messaging.nats
+//!       # store: memory        # this process only: one replica, or tests
+//!       refresh_interval: 30s
+//!       max_staleness: 5m
+//!       on_stale: closed       # or open
+//! ```
+//!
+//! Readiness reports the list as `revocation-list`: under `closed`, a replica whose list
+//! has not loaded or is too stale is not ready.
+//!
+//! `DELETE <framework_path>/keys/{jti}` (the `keys` group, behind the same
+//! authenticator) revokes one key, answering `204 No Content`. Its body is either the
+//! key itself, or the key's `exp` (seconds since the Unix epoch), with an optional
+//! reason for the store:
+//!
+//! ```json
+//! { "key": "eyJ…" }
+//! { "expires_at": 1765004800, "reason": "leaked in a CI log" }
+//! ```
+//!
+//! With the key, its `exp` and owner come from the key, which must have been signed by
+//! this service, must not have expired, and must carry the `jti` of the path. Its owner
+//! may always revoke it. Anyone else, and any request with `expires_at` only, needs
+//! Cedar to permit `Action::"revoke-key"` on `Service::"<service_name>"`, and a
+//! credential other than a signed key (or another restricted one):
+//!
+//! ```cedar
+//! permit (principal in Role::"Admin", action == Action::"revoke-key", resource);
+//! ```
+//!
+//! With a Cedar schema, declare it beside `mint-key`:
+//!
+//! ```cedarschema
+//! action "revoke-key" appliesTo { principal: [User], resource: [Service] };
+//! ```
+//!
+//! The owner is the caller whose id is the key's `sub`, compared as strings: with
+//! several authenticators that may issue the same id, a policy is the safer gate. While
+//! a `closed` list is stale every signed key is refused, the one in the
+//! `authorization` header too: revoke with another credential then. An `expires_at`
+//! that has passed is refused with 422, since there is nothing left to revoke.
+//!
+//! An `expires_at` past what `max_ttl` allows is cut to it. The route is served only
+//! with `revocation` configured.
+//!
+//! The service's binary revokes a key too, with the store's configuration and no
+//! running service. It reads `service_name`, `security.signed_keys.revocation`, and
+//! `persistence.postgres` or `messaging.nats` (with `messaging.namespace`), and
+//! never the signing keys:
+//!
+//! ```sh
+//! my-notes --config-path config.yaml keys revoke 6f1c… --expires-at 1765004800 \
+//!   --reason "leaked in a CI log"
+//! ```
+//!
+//! `--expires-at` takes seconds since the Unix epoch or an RFC 3339 time. Every replica
+//! refuses the key from its next refresh on. The subcommand connects to NATS with
+//! `messaging.nats` alone: a [`nats_options`](crate::JennyServer::nats_options) hook in
+//! the service's code does not run, so credentials only that hook supplies must be in
+//! the configuration (or the environment) for it.
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{info, warn};
 
-use jenny_core::domain::{CredentialKind, Principal};
+use jenny_core::domain::{CredentialKind, DomainError, Principal, PrincipalKind};
+use jenny_core::port::Store;
 use jenny_core::port::outbound::{AccessRequest, Authenticator, Authorizer, Resource};
 use jenny_rest::Problem;
 use jenny_rest::security::Authentication;
+use jenny_security::authentication::revocation::{
+    Revocation, RevocationList, RevocationStore, RevokeRequest, RevokedKey, revoke,
+};
 use jenny_security::authentication::signed_key::{
-    MintError, MintRequest, MintedKey, SignedKeys, SignedKeysConfig, parse_duration,
+    LEEWAY_SECONDS, MintError, MintRequest, MintedKey, SignedKeys, SignedKeysConfig, parse_duration,
 };
 
 use crate::config::{ConfigSource, ServerArgs};
 
 /// The action the mint endpoint asks Cedar about.
 pub const MINT_ACTION: &str = "mint-key";
-/// The entity kind of the resource the mint endpoint asks about: `Service::"<name>"`.
+/// The action the revoke endpoint asks Cedar about, unless the caller owns the key.
+pub const REVOKE_ACTION: &str = "revoke-key";
+/// The entity kind of the resource the mint and revoke endpoints ask about:
+/// `Service::"<name>"`.
 pub const SERVICE_KIND: &str = "Service";
+/// The table `revocation.store: postgres` keeps the revocation list in.
+pub const REVOCATION_TABLE: &str = "jenny_revoked_keys";
+
+/// The bucket `revocation.store: nats` keeps the revocation list in, for `namespace`.
+pub fn revocation_bucket(namespace: &str) -> String {
+    format!("{namespace}-revoked-keys")
+}
 
 /// The JWKS at `route`.
 pub(crate) fn jwks_router(keys: &SignedKeys, route: &str) -> Router {
@@ -249,6 +338,150 @@ async fn mint(
     }
 }
 
+#[derive(Clone)]
+struct Revoking {
+    keys: Arc<SignedKeys>,
+    authorizer: Arc<dyn Authorizer>,
+    service: String,
+    store: Arc<dyn Store<RevokedKey>>,
+    list: Arc<RevocationList>,
+}
+
+/// `DELETE route/{jti}`, behind `authenticator`.
+pub(crate) fn revoke_router(
+    keys: Arc<SignedKeys>,
+    authenticator: Arc<dyn Authenticator>,
+    authorizer: Arc<dyn Authorizer>,
+    service: &str,
+    route: &str,
+    store: Arc<dyn Store<RevokedKey>>,
+    list: Arc<RevocationList>,
+) -> Router {
+    Router::new()
+        .route(&format!("{route}/{{jti}}"), delete(revoke_key))
+        .with_state(Revoking {
+            keys,
+            authorizer,
+            service: service.to_string(),
+            store,
+            list,
+        })
+        .layer(Authentication::required(authenticator))
+}
+
+/// What a caller asks to revoke: the key itself, or its `exp`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeBody {
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    expires_at: Option<u64>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn revoke_key(
+    State(revoking): State<Revoking>,
+    Extension(caller): Extension<Principal>,
+    Path(jti): Path<String>,
+    body: Bytes,
+) -> Response {
+    let body: RevokeBody = match serde_json::from_slice(&body) {
+        Ok(body) => body,
+        Err(e) => return Problem::invalid(format!("invalid revoke request: {e}")).into_response(),
+    };
+    let (expires_at, owned) = match (&body.key, body.expires_at) {
+        (Some(key), None) => {
+            // Not `verify`: revoking works while the list is stale, for a caller who
+            // authenticated otherwise than with a signed key (authentication checks it).
+            let claims = match revoking.keys.verify_ignoring_revocation(key) {
+                Ok(claims) => claims,
+                Err(e) => return Problem::unprocessable(format!("`key`: {e}")).into_response(),
+            };
+            if claims.jti != jti {
+                return Problem::unprocessable(format!(
+                    "`key` is the key `{}`, not `{jti}`",
+                    claims.jti
+                ))
+                .into_response();
+            }
+            let owned = caller.kind() == PrincipalKind::User && caller.id() == claims.sub;
+            (claims.exp, owned)
+        }
+        (None, Some(expires_at)) => {
+            // No key lives longer than `max_ttl` from now, so no entry needs to either.
+            let latest = unix_now() + revoking.keys.max_ttl().as_secs() + LEEWAY_SECONDS;
+            (expires_at.min(latest), false)
+        }
+        _ => {
+            return Problem::invalid("give either `key` or `expires_at`, not both or neither")
+                .into_response();
+        }
+    };
+    if !owned {
+        // Before policies are asked, as for minting: a restricted credential revokes
+        // only keys of its own owner, presented in full.
+        if caller.credential().is_some_and(|credential| {
+            credential.kind() == CredentialKind::SignedKey || credential.is_restricted()
+        }) {
+            return Problem::forbidden(
+                "a signed key may revoke only its owner's keys, presented in full",
+            )
+            .into_response();
+        }
+        let request = AccessRequest::new(
+            REVOKE_ACTION,
+            Resource::new(SERVICE_KIND, revoking.service.as_str()),
+        );
+        if let Err(e) = revoking.authorizer.authorize(&caller, &request).await {
+            return Problem::forbidden(e.to_string()).into_response();
+        }
+    }
+    let mut request = RevokeRequest::new(&jti, expires_at);
+    if let Some(reason) = body.reason {
+        request = request.with_reason(reason);
+    }
+    match revoke(revoking.store.as_ref(), &revoking.list, request).await {
+        Ok(Revocation::Expired) => Problem::unprocessable(
+            "that `exp` has passed: the key is refused anyway, and nothing was revoked",
+        )
+        .into_response(),
+        Ok(outcome) => {
+            info!(
+                jti,
+                outcome = outcome_name(&outcome),
+                "revoked a signed key"
+            );
+            (
+                StatusCode::NO_CONTENT,
+                [(header::CACHE_CONTROL, "no-store")],
+            )
+                .into_response()
+        }
+        Err(e @ DomainError::Invalid { .. }) => Problem::invalid(e.to_string()).into_response(),
+        Err(e) => {
+            warn!(jti, "could not revoke a signed key: {e}");
+            Problem::internal("could not revoke the key").into_response()
+        }
+    }
+}
+
+fn outcome_name(outcome: &Revocation) -> &'static str {
+    match outcome {
+        Revocation::Recorded(_) => "recorded",
+        Revocation::AlreadyRevoked(_) => "already_revoked",
+        _ => "expired",
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .unwrap_or_default()
+}
+
 /// What the service's binary can do instead of serving.
 #[derive(Clone, Debug, clap::Subcommand)]
 pub enum Command {
@@ -262,6 +495,33 @@ pub enum Command {
 pub enum KeysCommand {
     /// Mint a signed API key with the configured signing key and print it.
     Mint(MintArgs),
+    /// Put a signed key on the revocation list, through the configured store.
+    Revoke(RevokeArgs),
+}
+
+/// `keys revoke …`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct RevokeArgs {
+    /// The key's id, its `jti`.
+    pub jti: String,
+    /// The key's `exp`: seconds since the Unix epoch, or an RFC 3339 time. The entry is
+    /// kept until then.
+    #[arg(long, value_parser = parse_timestamp)]
+    pub expires_at: u64,
+    /// Why, stored with the entry.
+    #[arg(long)]
+    pub reason: Option<String>,
+}
+
+fn parse_timestamp(text: &str) -> Result<u64, String> {
+    if let Ok(seconds) = text.trim().parse::<u64>() {
+        return Ok(seconds);
+    }
+    chrono::DateTime::parse_from_rfc3339(text.trim())
+        .map_err(|_| format!("`{text}` is not a time: seconds since the Unix epoch, or RFC 3339"))
+        .and_then(|time| {
+            u64::try_from(time.timestamp()).map_err(|_| format!("`{text}` is before 1970"))
+        })
 }
 
 /// `keys mint …`.
@@ -300,17 +560,37 @@ fn parse_attribute(text: &str) -> Result<(String, Value), String> {
 /// Reads `service_name` and `security.signed_keys` only, and opens nothing:
 /// [`JennyServer::from_args`](crate::JennyServer::from_args) calls it before anything
 /// else, prints the result and exits.
+///
+/// `keys revoke` reads `security.signed_keys.revocation` and its store's section
+/// instead, and connects to that store on a runtime of its own.
 pub fn run(
     command: &Command,
     args: &ServerArgs,
     service: &jenny_core::Service,
 ) -> anyhow::Result<String> {
-    let Command::Keys(KeysCommand::Mint(mint)) = command;
     let source = ConfigSource::load(args)?;
-    let issuer = match source.section::<String>("service_name") {
+    let service_name = match source.section::<String>("service_name") {
         Ok(name) if !name.trim().is_empty() => name,
         _ => service.name.clone(),
     };
+    match command {
+        Command::Keys(KeysCommand::Mint(mint)) => run_mint(mint, &source, service_name),
+        Command::Keys(KeysCommand::Revoke(revoke)) => {
+            let (revoke, source) = (revoke.clone(), source.clone());
+            // On a thread and runtime of its own: `main` may already be inside one.
+            std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(run_revoke(&revoke, &source, &service_name))
+            })
+            .join()
+            .map_err(|_| anyhow::anyhow!("`keys revoke` panicked"))?
+        }
+    }
+}
+
+fn run_mint(mint: &MintArgs, source: &ConfigSource, issuer: String) -> anyhow::Result<String> {
     if !source.has_section("security.signed_keys") {
         anyhow::bail!("`security.signed_keys` is not configured: there is no key to sign with");
     }
@@ -330,6 +610,139 @@ pub fn run(
     }
     let minted = keys.mint(&request)?;
     Ok(minted.key().to_string())
+}
+
+async fn run_revoke(
+    args: &RevokeArgs,
+    source: &ConfigSource,
+    service_name: &str,
+) -> anyhow::Result<String> {
+    if !source.has_section("security.signed_keys.revocation") {
+        anyhow::bail!(
+            "`security.signed_keys.revocation` is not configured: without a store, a key is \
+             revoked by its expiry or by retiring its `kid`"
+        );
+    }
+    let config: jenny_security::authentication::revocation::RevocationConfig = source
+        .section("security.signed_keys.revocation")
+        .map_err(|e| anyhow::anyhow!("invalid `security.signed_keys.revocation`: {e}"))?;
+    let settings = config
+        .settings()
+        .map_err(|e| anyhow::anyhow!("invalid `security.signed_keys.revocation`: {e}"))?;
+    // Only to call the use case: this process refreshes nothing.
+    let list = RevocationList::new(settings);
+    let mut request = RevokeRequest::new(&args.jti, args.expires_at);
+    if let Some(reason) = &args.reason {
+        request = request.with_reason(reason);
+    }
+    let outcome = match config.store {
+        RevocationStore::Memory => anyhow::bail!(
+            "`revocation.store: memory` lives inside the running service: revoke over HTTP \
+             (`DELETE <framework_path>/keys/{{jti}}`), or use a postgres or nats store"
+        ),
+        RevocationStore::Postgres => revoke_in_postgres(source, &list, request).await?,
+        RevocationStore::Nats => revoke_in_nats(source, service_name, &list, request).await?,
+    };
+    Ok(match outcome {
+        Revocation::Recorded(entry) => format!(
+            "revoked `{}` until {}; every replica refuses it from its next refresh",
+            entry.jti, entry.expires_at
+        ),
+        Revocation::AlreadyRevoked(entry) => {
+            format!(
+                "`{}` was revoked already, until {}",
+                entry.jti, entry.expires_at
+            )
+        }
+        _ => format!("`{}` has expired already: nothing to revoke", args.jti),
+    })
+}
+
+#[cfg(feature = "persistence")]
+async fn revoke_in_postgres(
+    source: &ConfigSource,
+    list: &RevocationList,
+    request: RevokeRequest,
+) -> anyhow::Result<Revocation> {
+    let config: jenny_persistence::PostgresConfig = if source.has_section("persistence.postgres") {
+        source
+            .section("persistence.postgres")
+            .map_err(|e| anyhow::anyhow!("invalid `persistence.postgres`: {e}"))?
+    } else {
+        Default::default()
+    };
+    anyhow::ensure!(
+        config.url.is_some(),
+        "`revocation.store: postgres` needs `persistence.postgres.url` \
+         (JENNY__PERSISTENCE__POSTGRES__URL)"
+    );
+    let postgres = jenny_persistence::Postgres::connect_lazy(&config)?;
+    let store = postgres.documents_in::<RevokedKey>(REVOCATION_TABLE);
+    let result = async {
+        postgres
+            .prepare()
+            .await
+            .map_err(|e| e.context("preparing the Postgres schema"))?;
+        Ok(revoke(&store, list, request).await?)
+    }
+    .await;
+    postgres.close().await;
+    result
+}
+
+#[cfg(not(feature = "persistence"))]
+async fn revoke_in_postgres(
+    _: &ConfigSource,
+    _: &RevocationList,
+    _: RevokeRequest,
+) -> anyhow::Result<Revocation> {
+    anyhow::bail!("`revocation.store: postgres` needs jenny's `persistence` feature")
+}
+
+#[cfg(feature = "messaging")]
+async fn revoke_in_nats(
+    source: &ConfigSource,
+    service_name: &str,
+    list: &RevocationList,
+    request: RevokeRequest,
+) -> anyhow::Result<Revocation> {
+    let config: jenny_messaging::NatsConnectionConfig = if source.has_section("messaging.nats") {
+        source
+            .section("messaging.nats")
+            .map_err(|e| anyhow::anyhow!("invalid `messaging.nats`: {e}"))?
+    } else {
+        Default::default()
+    };
+    anyhow::ensure!(
+        config.url.is_some(),
+        "`revocation.store: nats` needs `messaging.nats.url` (JENNY__MESSAGING__NATS__URL)"
+    );
+    let namespace = source
+        .section::<String>("messaging.namespace")
+        .ok()
+        .filter(|namespace| !namespace.trim().is_empty())
+        .unwrap_or_else(|| service_name.to_string());
+    let nats = jenny_messaging::kv::Nats::new(config, namespace.clone());
+    let store = nats.kv_in::<RevokedKey>(&revocation_bucket(&namespace));
+    let result = async {
+        nats.prepare()
+            .await
+            .map_err(|e| e.context("preparing the NATS connection (`messaging.nats`)"))?;
+        Ok(revoke(&store, list, request).await?)
+    }
+    .await;
+    nats.close().await;
+    result
+}
+
+#[cfg(not(feature = "messaging"))]
+async fn revoke_in_nats(
+    _: &ConfigSource,
+    _: &str,
+    _: &RevocationList,
+    _: RevokeRequest,
+) -> anyhow::Result<Revocation> {
+    anyhow::bail!("`revocation.store: nats` needs jenny's `messaging` feature")
 }
 
 #[cfg(test)]
@@ -408,6 +821,44 @@ mod tests {
                 .unwrap()
                 .command
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn revoke_parses_a_jti_and_a_time_in_either_form() {
+        let parse = |at: &str| {
+            let args = ServerArgs::try_parse_from([
+                "svc",
+                "keys",
+                "revoke",
+                "j-1",
+                "--expires-at",
+                at,
+                "--reason",
+                "leaked",
+            ])?;
+            let Some(Command::Keys(KeysCommand::Revoke(revoke))) = args.command else {
+                panic!("no revoke command");
+            };
+            Ok::<_, clap::Error>(revoke)
+        };
+        let revoke = parse("1765004800").unwrap();
+        assert_eq!(revoke.jti, "j-1");
+        assert_eq!(revoke.expires_at, 1_765_004_800);
+        assert_eq!(revoke.reason.as_deref(), Some("leaked"));
+        assert_eq!(
+            parse("2025-12-06T07:06:40Z").unwrap().expires_at,
+            1_765_004_800
+        );
+        assert_eq!(
+            parse("2025-12-06T08:06:40+01:00").unwrap().expires_at,
+            1_765_004_800
+        );
+        assert!(parse("tomorrow").is_err());
+        assert!(parse("1969-12-31T00:00:00Z").is_err());
+        assert!(
+            ServerArgs::try_parse_from(["svc", "keys", "revoke", "j-1"]).is_err(),
+            "--expires-at is required"
         );
     }
 }

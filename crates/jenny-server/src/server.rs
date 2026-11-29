@@ -83,7 +83,15 @@ pub struct JennyServer {
     /// What the mint endpoint authenticates its callers with.
     #[cfg(feature = "security")]
     authenticator: Option<Arc<dyn jenny_core::port::outbound::Authenticator>>,
+    /// Where `security.signed_keys.revocation` keeps its list, once `bind` built it.
+    #[cfg(feature = "security")]
+    revocation_store: Option<RevocationStoreHandle>,
 }
+
+/// The revocation list's store.
+#[cfg(feature = "security")]
+type RevocationStoreHandle =
+    Arc<dyn jenny_core::port::Store<jenny_security::authentication::revocation::RevokedKey>>;
 
 /// Combine every adapter's OpenAPI document into one.
 ///
@@ -440,6 +448,8 @@ impl JennyServer {
             signed_keys,
             #[cfg(feature = "security")]
             authenticator: None,
+            #[cfg(feature = "security")]
+            revocation_store: None,
         })
     }
 
@@ -488,6 +498,10 @@ impl JennyServer {
     /// [`AuthenticationConfig`](jenny_security::AuthenticationConfig) to verify signed
     /// API keys with ([`with_signed_keys_enabled`](jenny_security::AuthenticationConfig::with_signed_keys_enabled)).
     /// `None` when the section is not set. See [`keys`](crate::keys).
+    ///
+    /// With `security.signed_keys.revocation`, they carry the revocation list, which
+    /// `bind` loads from its store and keeps fresh until shutdown: a revoked key, and
+    /// under `on_stale: closed` every key while the list is too stale, fails to verify.
     #[cfg(feature = "security")]
     pub fn signed_keys(
         &self,
@@ -1023,6 +1037,78 @@ impl JennyServer {
         anyhow::bail!("`tasks.lease.backend: nats` needs jenny's `messaging` feature")
     }
 
+    /// The store of `security.signed_keys.revocation`, built the first time: a
+    /// [`Memory`](jenny_core::memory::Memory), the table
+    /// [`jenny_revoked_keys`](crate::keys::REVOCATION_TABLE) through
+    /// [`postgres`](Self::postgres), or the bucket `<namespace>-revoked-keys` through
+    /// [`nats`](Self::nats). Fails when the backend is not available.
+    #[cfg(feature = "security")]
+    fn revocation_store(&mut self) -> anyhow::Result<Option<RevocationStoreHandle>> {
+        use jenny_security::authentication::revocation::{RevocationStore, RevokedKey};
+        if self.revocation_store.is_none()
+            && let Some(config) = self
+                .config
+                .security
+                .signed_keys
+                .as_ref()
+                .and_then(|keys| keys.revocation.clone())
+        {
+            let store: RevocationStoreHandle = match config.store {
+                RevocationStore::Memory => {
+                    Arc::new(jenny_core::memory::Memory::<RevokedKey>::new())
+                }
+                RevocationStore::Postgres => self.postgres_revocations()?,
+                RevocationStore::Nats => self.nats_revocations()?,
+            };
+            info!(store = ?config.store, "signed-key revocation list configured");
+            self.revocation_store = Some(store);
+        }
+        Ok(self.revocation_store.clone())
+    }
+
+    #[cfg(all(feature = "security", feature = "persistence"))]
+    fn postgres_revocations(&mut self) -> anyhow::Result<RevocationStoreHandle> {
+        match self.postgres()? {
+            Some(postgres) => Ok(Arc::new(
+                postgres.documents_in::<jenny_security::authentication::revocation::RevokedKey>(
+                    crate::keys::REVOCATION_TABLE,
+                ),
+            )),
+            None => anyhow::bail!(
+                "`security.signed_keys.revocation.store: postgres` needs \
+                 `persistence.postgres.url` (JENNY__PERSISTENCE__POSTGRES__URL)"
+            ),
+        }
+    }
+
+    #[cfg(all(feature = "security", not(feature = "persistence")))]
+    fn postgres_revocations(&mut self) -> anyhow::Result<RevocationStoreHandle> {
+        anyhow::bail!(
+            "`security.signed_keys.revocation.store: postgres` needs jenny's `persistence` feature"
+        )
+    }
+
+    #[cfg(all(feature = "security", feature = "messaging"))]
+    fn nats_revocations(&mut self) -> anyhow::Result<RevocationStoreHandle> {
+        let bucket = crate::keys::revocation_bucket(&self.namespace());
+        match self.nats() {
+            Some(nats) => Ok(Arc::new(
+                nats.kv_in::<jenny_security::authentication::revocation::RevokedKey>(&bucket),
+            )),
+            None => anyhow::bail!(
+                "`security.signed_keys.revocation.store: nats` needs `messaging.nats.url` \
+                 (JENNY__MESSAGING__NATS__URL)"
+            ),
+        }
+    }
+
+    #[cfg(all(feature = "security", not(feature = "messaging")))]
+    fn nats_revocations(&mut self) -> anyhow::Result<RevocationStoreHandle> {
+        anyhow::bail!(
+            "`security.signed_keys.revocation.store: nats` needs jenny's `messaging` feature"
+        )
+    }
+
     /// Assemble the router and bind the socket, without serving yet.
     pub async fn bind(mut self) -> anyhow::Result<ServerParts> {
         // Whenever NATS is configured, even if nothing asked for the connection: a
@@ -1031,6 +1117,9 @@ impl JennyServer {
         self.nats();
         // Before the stores are prepared, so they create the lease table or bucket.
         let lease = self.lease()?;
+        // The same, for the revocation list's table or bucket.
+        #[cfg(feature = "security")]
+        self.revocation_store()?;
         // Every run as the service itself, checked by the same policies as a request.
         let scheduler =
             std::mem::take(&mut self.scheduler).running_as(self.system_principal("tasks"));
@@ -1074,12 +1163,25 @@ impl JennyServer {
             signed_keys,
             #[cfg(feature = "security")]
             authenticator,
+            #[cfg(feature = "security")]
+            revocation_store,
         } = self;
+        // The list `signed_keys` verifies against, with the store it is loaded from.
+        #[cfg(feature = "security")]
+        let revocations = match (
+            signed_keys
+                .as_ref()
+                .and_then(|keys| keys.revocations().cloned()),
+            revocation_store,
+        ) {
+            (Some(list), Some(store)) => Some((list, store)),
+            _ => None,
+        };
         // What gates the mint endpoint, before the authorizer goes to the consumers.
         #[cfg(feature = "security")]
         let minting = match (&signed_keys, authenticator, authorizer.clone()) {
             (Some(keys), Some(authenticator), Some(authorizer)) => {
-                Some((keys.clone(), authenticator, authorizer))
+                Some((keys.clone(), authenticator, authorizer, revocations.clone()))
             }
             (Some(_), _, _) => {
                 if config.server.endpoints.keys.enabled {
@@ -1190,6 +1292,16 @@ impl JennyServer {
             info!("postgres schema prepared");
             checks.push(Arc::new(postgres.health_check()));
         }
+        // Loaded once before serving, so a replica whose store answers is ready at once;
+        // one that does not is not ready (under `closed`) until a refresh succeeds.
+        #[cfg(feature = "security")]
+        if let Some((list, store)) = revocations.as_ref() {
+            match list.refresh(store.as_ref()).await {
+                Ok(revoked) => info!(revoked, "revocation list loaded"),
+                Err(e) => warn!("could not load the revocation list: {e}"),
+            }
+            checks.push(Arc::new(list.clone()));
+        }
         // Started now, so events committed by the first request go out at once; stopped
         // in `serve` only once the last request is done.
         #[cfg(feature = "persistence")]
@@ -1228,6 +1340,13 @@ impl JennyServer {
                     }
                 }
             });
+        }
+        #[cfg(feature = "security")]
+        if let Some((list, store)) = revocations {
+            let mut requested = shutdown.subscribe();
+            tokio::spawn(list.keep_fresh(store, async move {
+                let _ = requested.wait_for(|stopping| *stopping).await;
+            }));
         }
         #[cfg(feature = "messaging")]
         let mut consumer_status = Vec::new();
@@ -1405,12 +1524,28 @@ impl JennyServer {
             place(Group::Jwks, crate::keys::jwks_router(keys, &route));
         }
         #[cfg(feature = "security")]
-        if let (Some((keys, authenticator, authorizer)), Some(route)) = (minting, path(Group::Keys))
+        if let (Some((keys, authenticator, authorizer, revocations)), Some(route)) =
+            (minting, path(Group::Keys))
         {
-            place(
-                Group::Keys,
-                crate::keys::mint_router(keys, authenticator, authorizer, &service.name, &route),
+            let mut router = crate::keys::mint_router(
+                keys.clone(),
+                authenticator.clone(),
+                authorizer.clone(),
+                &service.name,
+                &route,
             );
+            if let Some((list, store)) = revocations {
+                router = router.merge(crate::keys::revoke_router(
+                    keys,
+                    authenticator,
+                    authorizer,
+                    &service.name,
+                    &route,
+                    store,
+                    list,
+                ));
+            }
+            place(Group::Keys, router);
         }
         drop(place);
 

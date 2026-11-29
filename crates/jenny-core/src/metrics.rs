@@ -358,7 +358,8 @@ pub mod framework {
     });
 
     /// Count one refused credential, `jenny.auth.failures`. `reason` is one of
-    /// `missing`, `malformed`, `expired`, `bad_signature`, `unknown_key`, `other`; each
+    /// `missing`, `malformed`, `expired`, `bad_signature`, `unknown_key`, `revoked`,
+    /// `revocation_stale`, `other`; each
     /// refusal is counted once, by whichever adapter refused it.
     pub fn auth_failure(reason: &'static str) {
         AUTH_FAILURES.add(1, &[("reason", reason)]);

@@ -3,6 +3,7 @@ pub mod api_key;
 pub mod jwk;
 pub mod jwt;
 pub mod policy;
+pub mod revocation;
 pub mod signed_key;
 
 use async_trait::async_trait;
@@ -108,6 +109,11 @@ pub enum FailureReason {
     /// A key id no signing key has (a key the key policy dropped among them), or an API
     /// key nobody was issued.
     UnknownKey,
+    /// A signed key on the revocation list.
+    Revoked,
+    /// A signed key refused because the revocation list could not be loaded for longer
+    /// than `max_staleness` (or not yet at all), with `on_stale: closed`.
+    RevocationStale,
     /// Anything else: a wrong issuer or audience, an algorithm the key policy refuses for
     /// its key, a mechanism that is not enabled, a store that could not be read.
     Other,
@@ -121,6 +127,8 @@ impl FailureReason {
             Self::Expired => "expired",
             Self::BadSignature => "bad_signature",
             Self::UnknownKey => "unknown_key",
+            Self::Revoked => "revoked",
+            Self::RevocationStale => "revocation_stale",
             Self::Other => "other",
         }
     }
@@ -525,6 +533,8 @@ mod tests {
                     "expired",
                     "bad_signature",
                     "unknown_key",
+                    "revoked",
+                    "revocation_stale",
                     "other"
                 ]
                 .contains(&point.attribute("reason").unwrap()),

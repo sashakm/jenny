@@ -50,6 +50,8 @@ messaging:
 #     keys:
 #       - kid: example-1
 #         path: docs/data/test-keys/ed25519.pem
+#     revocation:               # revoke single keys by `jti`; postgres or nats across replicas
+#       store: memory
 applications:
   my-notes:
     greeting: "hello from config.yaml"
