@@ -42,6 +42,8 @@ jenny-objects = { workspace = true, optional = true }
 # Optional: signing keys from `security.signed_keys`, their JWKS, the mint endpoint and
 # the `keys mint` subcommand.
 jenny-security = { workspace = true, optional = true }
+# Optional: the RFC 3339 times `keys revoke --expires-at` reads.
+chrono = { workspace = true, optional = true }
 topmesys = { workspace = true, optional = true }
 
 # Optional telemetry backends
@@ -65,9 +67,10 @@ persistence = ["dep:jenny-persistence"]
 # check.
 objects = ["dep:jenny-objects"]
 # Signed API keys (ADR-023): signing keys from `security.signed_keys`, the public keys
-# as a JWKS at <framework_path>/jwks.json, minting at POST <framework_path>/keys, and the
-# `keys mint` subcommand.
-security = ["dep:jenny-security"]
+# as a JWKS at <framework_path>/jwks.json, minting at POST <framework_path>/keys and
+# revoking at DELETE <framework_path>/keys/{jti}, and the `keys mint` and `keys revoke`
+# subcommands.
+security = ["dep:jenny-security", "dep:chrono"]
 # Serve the OpenAPI document at <framework_path>/openapi.json.
 openapi = ["dep:utoipa", "jenny-rest/openapi"]
 # Serve a browsable Swagger UI, with its assets compiled in.

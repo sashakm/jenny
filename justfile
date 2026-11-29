@@ -26,10 +26,13 @@ features:
   set -euo pipefail
   for f in "" telemetry-otlp telemetry-prometheus telemetry-otlp,telemetry-prometheus \
            persistence persistence,messaging objects objects,persistence security \
-           security,openapi; do
+           security,openapi security,persistence security,messaging; do
     echo "==> jenny-server [${f:-none}]"
     cargo check -p jenny-server --no-default-features ${f:+--features "$f"}
   done
+  # The revocation tests that only exist without a store backend.
+  echo "==> jenny-server tests [security]"
+  cargo check -p jenny-server --no-default-features --features security --tests
   for f in "" graph; do
     echo "==> jenny-persistence [${f:-none}]"
     cargo check -p jenny-persistence --no-default-features ${f:+--features "$f"}
@@ -120,6 +123,7 @@ test-postgres:
   cargo test -p jenny-server --features persistence --lib -- postgres configured_pool outbox
   cargo test -p jenny-server --features persistence,messaging --lib -- outbox
   cargo test -p jenny-server --features persistence,messaging,telemetry-otlp --test trace_context
+  cargo test -p jenny-server --features security,persistence --test revocation -- postgres
   # The example's end-to-end suite, with its notes in Postgres instead of memory, then
   # with their events going through the outbox to the bus.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
@@ -160,6 +164,7 @@ test-nats:
   cargo test -p jenny-messaging --test kv_test --test tls_test --test inbound_test --test lease_test
   cargo test -p jenny-server --features messaging --lib -- nats buckets handler
   cargo test -p jenny-server --features messaging,telemetry-otlp --test trace_context
+  cargo test -p jenny-server --features security,messaging --test revocation -- nats
   # The example's end-to-end suite, with its notes in a NATS bucket.
   JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" JENNY__MESSAGING__NAMESPACE="example-$$" \
       cargo test -p jenny --features server,messaging --example basic
