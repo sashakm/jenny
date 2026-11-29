@@ -27,7 +27,11 @@ impl Authenticator for RolesAsCredential {
         &self,
         credentials: &Credentials,
     ) -> Result<Principal, AuthenticationError> {
-        let roles: Vec<&str> = credentials.secret().split(',').collect();
+        let roles: Vec<&str> = credentials
+            .secret()
+            .unwrap_or_default()
+            .split(',')
+            .collect();
         Ok(Principal::builder(format!("user-{}", roles.join("-")))
             .with_attribute("roles", roles)
             // Not declared in the schema, so it must be dropped rather than fail the request.
