@@ -35,13 +35,16 @@ pub struct AuthorizationError(pub String);
 /// adapter. This type is the handover point between the two.
 ///
 /// A [`Certificate`](Self::Certificate) is never serialised or deserialised: it means
-/// "the transport verified this chain", which no stored record or message may claim.
+/// "the transport verified this chain" (or a trusted proxy in front of it did), which no
+/// stored record or message may claim.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum Credentials {
     JsonWebToken(String),
     ApiKey(String),
     /// A client certificate chain the connection's TLS handshake verified against the
-    /// server's client CA (ADR-023). Only the server's listener builds one.
+    /// server's client CA, or that a trusted proxy verified and forwarded in a header
+    /// ([`ClientCertificate::forwarded_by`] tells the two apart, ADR-023). Only the
+    /// server's listener and the REST adapter's credential lifting build one.
     #[serde(skip)]
     Certificate(ClientCertificate),
 }
@@ -70,14 +73,16 @@ impl Display for Credentials {
     }
 }
 
-/// A client certificate chain, as the TLS handshake received and verified it: the leaf
-/// first, then whatever intermediates the client sent, each as DER.
+/// A client certificate chain, as the TLS handshake received and verified it, or as a
+/// trusted proxy forwarded it: the leaf first, then whatever intermediates the client
+/// sent, each as DER.
 ///
 /// The core keeps the raw bytes only and parses nothing (ADR-001): what a certificate
 /// says (its subject, SANs, issuer) is read by the authenticator that interprets it,
 /// `jenny-security`'s among them. `jenny-server` puts one into the extensions of every
-/// request on a connection that presented a verified client certificate. Cloning it is
-/// cheap.
+/// request on a connection that presented a verified client certificate; `jenny-rest`
+/// makes a [`forwarded`](Self::forwarded) one from a header that a configured proxy
+/// sent, after that proxy's TLS verified it. Cloning it is cheap.
 ///
 /// ```
 /// use jenny_core::domain::{ClientCertificate, Credentials};
@@ -85,7 +90,12 @@ impl Display for Credentials {
 /// let certificate = ClientCertificate::new(vec![0x30, 0x03], [vec![0x30, 0x01]]);
 /// assert_eq!(certificate.leaf(), &[0x30, 0x03]);
 /// assert_eq!(certificate.intermediates().len(), 1);
+/// assert_eq!(certificate.forwarded_by(), None);
 /// assert_eq!(Credentials::Certificate(certificate).to_string(), "Certificate");
+///
+/// let proxy = "10.0.0.7".parse().unwrap();
+/// let forwarded = ClientCertificate::forwarded(vec![0x30, 0x03], [], proxy);
+/// assert_eq!(forwarded.forwarded_by(), Some(proxy));
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct ClientCertificate(std::sync::Arc<CertificateChain>);
@@ -94,6 +104,7 @@ pub struct ClientCertificate(std::sync::Arc<CertificateChain>);
 struct CertificateChain {
     leaf: Vec<u8>,
     intermediates: Vec<Vec<u8>>,
+    forwarded_by: Option<std::net::IpAddr>,
 }
 
 impl ClientCertificate {
@@ -102,7 +113,28 @@ impl ClientCertificate {
         Self(std::sync::Arc::new(CertificateChain {
             leaf: leaf.into(),
             intermediates: intermediates.into_iter().collect(),
+            forwarded_by: None,
         }))
+    }
+
+    /// A chain that the proxy at `proxy` verified and forwarded in a header, rather than
+    /// this server's own TLS handshake.
+    pub fn forwarded(
+        leaf: impl Into<Vec<u8>>,
+        intermediates: impl IntoIterator<Item = Vec<u8>>,
+        proxy: std::net::IpAddr,
+    ) -> Self {
+        Self(std::sync::Arc::new(CertificateChain {
+            leaf: leaf.into(),
+            intermediates: intermediates.into_iter().collect(),
+            forwarded_by: Some(proxy),
+        }))
+    }
+
+    /// The address of the trusted proxy that forwarded this chain, or `None` when the
+    /// server's own TLS handshake verified it.
+    pub fn forwarded_by(&self) -> Option<std::net::IpAddr> {
+        self.0.forwarded_by
     }
 
     /// The end-entity certificate, as DER.
@@ -121,6 +153,7 @@ impl std::fmt::Debug for ClientCertificate {
         f.debug_struct("ClientCertificate")
             .field("leaf_bytes", &self.0.leaf.len())
             .field("intermediates", &self.0.intermediates.len())
+            .field("forwarded_by", &self.0.forwarded_by)
             .finish()
     }
 }
@@ -595,7 +628,7 @@ mod tests {
         assert_eq!(certificate.secret(), None);
         assert_eq!(
             format!("{certificate:?}"),
-            "Certificate(ClientCertificate { leaf_bytes: 3, intermediates: 0 })"
+            "Certificate(ClientCertificate { leaf_bytes: 3, intermediates: 0, forwarded_by: None })"
         );
     }
 
