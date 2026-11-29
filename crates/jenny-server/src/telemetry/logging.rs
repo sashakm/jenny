@@ -702,6 +702,23 @@ mod tests {
         }
 
         #[test]
+        fn the_exporters_own_targets_never_reach_otlp() {
+            // Even when asked for by name: an export must not report on itself.
+            let config = TelemetryConfig::default().with_otlp_level("debug,hyper=debug");
+            let (providers, _spans, logs) = providers(&config);
+            let (subscriber, _out) = capturing(&config, None, &providers);
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::debug!(target: "hyper::client", "from hyper");
+                tracing::debug!(target: "opentelemetry_sdk", "from the sdk");
+                tracing::debug!(target: "reqwest::connect", "from reqwest");
+                tracing::debug!(target: "jenny_server", "from jenny");
+            });
+            let exported = bodies(&logs);
+            assert_eq!(exported.len(), 1, "{exported:?}");
+            assert!(exported[0].contains("from jenny"), "{exported:?}");
+        }
+
+        #[test]
         fn spans_share_the_otlp_level() {
             let config = TelemetryConfig::default(); // otlp at info
             let (providers, spans, _logs) = providers(&config);
