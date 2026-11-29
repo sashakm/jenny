@@ -226,8 +226,9 @@ check publishability. Details: `RELEASING.md`.
 
 ## Known gaps (not yet built, recorded in ADRs)
 
-Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 024, 025, 027 to
-030), indexed in the README's Roadmap with the order agreed. Gaps in what is built:
+Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 024, 025, 028 to
+030), plus ADR-027 and ADR-034, which are Accepted and to be built by #31–#36; all are
+indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in
 the OpenAPI document (ADR-014), events raised with a `remove` and `LISTEN/NOTIFY` for relays (ADR-016), a `migrations/`

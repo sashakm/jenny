@@ -203,7 +203,8 @@ The server learns to terminate TLS (rustls): `server.tls.cert`, `key`, and `clie
 with `client_auth: required | optional`. A verified chain becomes a new
 `Credentials::Certificate`, and its subject, SANs (DNS, email, URI, so SPIFFE ids),
 issuer, serial and validity become attributes (ADR-024). Certificates are reloaded when
-the files change, because cert-manager rotates them. CRLs are supported by rustls'
+the files change, because cert-manager rotates them (ADR-027's cert-manager section;
+in development, ADR-034's dev PKI). CRLs are supported by rustls'
 client verifier, and short-lived certificates make revocation matter less.
 
 TLS often ends at the ingress or the mesh instead, which forwards the client certificate
