@@ -454,6 +454,7 @@ impl topmesys::EventConsumer for BusHandler {
         let outcome = crate::metrics::delivery(
             crate::metrics::BUS,
             &event,
+            &received.headers,
             self.dispatcher.dispatch(&self.dispatch, &received),
         )
         .await;

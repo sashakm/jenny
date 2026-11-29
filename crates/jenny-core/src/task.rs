@@ -446,7 +446,10 @@ mod measure {
         cx: &Context,
         execution: impl Future<Output = anyhow::Result<()>>,
     ) -> anyhow::Result<()> {
+        // A root: a firing has no caller, so each run starts a trace of its own rather
+        // than chaining onto whatever span the scheduler was polled in (ADR-026).
         let span = tracing::info_span!(
+            parent: None,
             "task",
             otel.name = task,
             task,

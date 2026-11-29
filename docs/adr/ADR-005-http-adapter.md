@@ -221,5 +221,6 @@ an air-gapped cluster and under a restrictive CSP.
 - Services are exposed to axum's API and its release cadence. Accepted: hiding it behind
   a jenny-shaped façade would cost more than it saves, and the re-export makes the
   coupling explicit.
-- Per-request HTTP metrics and W3C trace-context propagation are not implemented yet
-  (ADR-008).
+- Per-request HTTP metrics and W3C trace context are built: `HttpMetrics` here, the
+  trace context in the runtime's request span (ADR-026), so `jenny-rest` names no
+  OpenTelemetry type.

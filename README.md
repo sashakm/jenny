@@ -509,8 +509,28 @@ never carries a value:
 
 REST request spans are named `<METHOD> <route template>`. Every metric's unit, kind and
 labels, and where each label's values come from, are in
-[ADR-026](docs/adr/ADR-026-observability-day-two.md). Trace context across services and
-log modes per sink come next.
+[ADR-026](docs/adr/ADR-026-observability-day-two.md).
+
+With `telemetry-otlp` a trace crosses service boundaries as W3C trace context. A request
+carrying `traceparent` (and `tracestate`) continues the caller's trace; the events it
+raises carry the context in their headers (`messaging.events.headers.trace`, on by
+default), through the outbox, to every consumer:
+
+```text
+trace 0af7651916cd43dd8448eb211c80319c
+└─ POST /api/notes/{id}/archive     the request span, child of the caller's span
+   └─ notes.archive                 the use case; its context goes into the event
+      ├─ documents.save             the commit, with the outbox row
+      ├─ publish note.archived      the relay, a moment later, maybe on another replica
+      └─ process note.archived      a bus handler or JetStream consumer, here or in
+         └─ audit.record            another jenny service, and what it does
+```
+
+A malformed `traceparent` is ignored and the request starts a new trace; each scheduled
+run starts one of its own. The request, relay and delivery spans are at `debug` level,
+and the context hangs on them: until log modes per sink come, the trace links across
+hops only with `telemetry.debug: true` or a `RUST_LOG` such as
+`info,jenny_server=debug,jenny_persistence=debug,jenny_messaging=debug`.
 
 ## Listings
 
@@ -553,7 +573,7 @@ reads every key to list; see above.)
 | Crate | Ring | Role |
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind`, `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
+| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind`, `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
@@ -597,7 +617,8 @@ drops a replayed duplicate.
 
 Who raised an event goes with it when configured: `messaging.events.headers.caller`
 writes `caller-subject` (and `caller-actor` when someone acted on the subject's behalf,
-RFC 8693), `source` writes `source-service` and `source-version`. `main` adds headers of
+RFC 8693), `source` writes `source-service` and `source-version`, and `trace`, on unless
+turned off, writes `traceparent` and `tracestate` (see Observability). `main` adds headers of
 its own with `server.events()?.enriched_with(|cx: &Context, headers: &mut Headers| …)`.
 They are written before the outbox stores the event, so a replay carries them too
 (ADR-032).
@@ -660,7 +681,7 @@ design is open for discussion, and each one lists its open questions.
 | [ADR-023](docs/adr/ADR-023-credentials-signed-keys-algorithms-mtls.md) | signed API keys, a key-algorithm policy, mTLS | ADR-011 |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance | ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
-| [ADR-026](docs/adr/ADR-026-observability-day-two.md) | trace context across boundaries, log modes per sink (meters and framework instrumentation are built) | ADR-008 |
+| [ADR-026](docs/adr/ADR-026-observability-day-two.md) | log modes per sink and sampling (meters, framework instrumentation and trace context are built) | ADR-008 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a container image and Helm charts from the scaffold | ADR-009, ADR-020 |
 | **After day 2** | | |
 | [ADR-028](docs/adr/ADR-028-rust-frontends-with-dioxus.md) | Rust frontends with Dioxus, and a typed `jenny-client` | most of the above |

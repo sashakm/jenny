@@ -1,6 +1,6 @@
 # ADR-026: Observability for Day 2 — Meters, Instrumentation, Log Modes
 
-**Status:** Accepted — meters and instrumentation built; trace context and log modes not built yet
+**Status:** Accepted — meters, instrumentation and trace context built; log modes not built yet
 **Date:** 2026-11-20
 
 ## Context
@@ -127,21 +127,73 @@ Where they come from:
 - **Authorization.** Only the action ids the loaded policies name are labels.
   Anything else, such as a method a client made up, is `other`, so a request cannot
   add series.
-- **Spans** per store operation, statement, delivery (`process <event>`) and relay pass
-  are at `debug` level, like the request span, so a default `info` filter neither
+- **Spans** per store operation, statement, delivery (`process <event>`), relay pass
+  (`outbox.relay`) and relayed event (`publish <event>`) are at `debug` level, like the request span, so a default `info` filter neither
   prints nor exports them. Task runs are `info`, as use cases are. Which sink gets
   which level is the log-modes part below.
 
 gRPC (`rpc.server.duration`, ADR-021) and streams (open streams, messages, drops,
 ADR-022) get their rows when those adapters land.
 
+### Trace context across boundaries
+
+W3C `traceparent` and `tracestate` carry a trace from a caller through the request, the
+commit, the outbox relay and every consumer, in this service and in another that runs
+jenny:
+
+- **A hook in the core.** `jenny_core::trace` holds a process-wide `TracePropagation`
+  (`inject` a span's context into `Headers`, `extract` a `RemoteParent` from them,
+  `set_parent`, `link`), installed with `install_trace_propagation`, first install
+  wins. Adapters call `trace::continue_from(&span, |name| …)` right after creating a
+  span, which reads only the two headers. A `RemoteParent` is opaque, so the core names
+  no OpenTelemetry type. Without a hook, every function returns at once.
+- **The propagator in the server.** With `telemetry-otlp`, telemetry init installs
+  `jenny_server::telemetry::W3cTraceContext`: OpenTelemetry's `TraceContextPropagator`
+  over the `tracing-opentelemetry` spans. Without the feature nothing is installed, and
+  nothing is read or written.
+- **REST.** `request_span`, in the runtime, gives the request span the parent its
+  headers carry, so `jenny-rest` stays free of OpenTelemetry. A missing or malformed
+  `traceparent` (one the propagator rejects) leaves the span a root: a new trace.
+  Inbound `traceparent` is trusted from any caller; sampling abuse is the collector's,
+  and the sampling setting's below.
+- **Events.** The `TraceContext` enricher (`jenny_core::port`, ADR-032) writes
+  `TRACEPARENT` and, when there is one, `TRACESTATE` from the current span, normally the
+  use case's. `messaging.events.headers.trace` turns it on in `JennyServer::events()`,
+  and is on by default: a trace context identifies no one. The bus and the gateway
+  carry both headers as the envelope set them and write none of their own.
+- **The outbox relay** opens a `publish <event>` span per row. Its parent is the context
+  stored in the row's headers, restored rather than kept in a span held open, because a
+  row may be relayed minutes later by another replica. **The `publish` span links to the
+  relay pass** (`outbox.relay`), and not the other way round: a pass handles rows from
+  many traces, and a link on each `publish` span keeps the pass a short trace of its own
+  while every event's trace shows which pass delivered it. A row with no trace context
+  (stored with `trace: false`, or before this) is published in a child span of the
+  pass, with no link. The envelope is replayed unchanged, never enriched again.
+- **Consumers.** The `process <event>` span of a bus handler and of a JetStream consumer
+  takes the message's context as its parent, so the handler, its use case and what it
+  raises join the trace.
+- **Tasks.** Each run's span is created with no parent at all (`parent: None`): a
+  firing has no caller, so runs never chain onto the scheduler's trace or each other's.
+- **The request id** (ADR-008) is unchanged and still recorded on the request, use-case
+  and task spans; it correlates logs, the trace id correlates traces.
+
+Restoring a parent works on a span only before it is first entered, which is why every
+adapter does it right after creating the span. The spans the context hangs on (request,
+`publish`, `process`) are at `debug`, as above: under an `info` filter they do not
+exist, the use case becomes a root, and the trace does not link across hops. Until
+per-sink levels (below) give OTLP `debug` while stdout stays at `info`, the end-to-end
+trace needs `telemetry.debug: true` or a `RUST_LOG` that enables `debug` for
+`jenny_server`, `jenny_persistence` and `jenny_messaging`.
+
+On NATS, header names are matched exactly, so a publisher that is not jenny must send
+`traceparent` and `tracestate` in lower case, as W3C Trace Context recommends; HTTP
+headers are case-insensitive as always.
+
+gRPC and stream extraction come with those adapters (ADR-021, ADR-022), and outbound
+HTTP clients are left to the service.
+
 ### Decided, built in later issues
 
-- **Trace context everywhere.** W3C `traceparent` and `tracestate` are extracted on
-  REST, gRPC and streams, written into event headers by an enricher (ADR-032), stored
-  with outbox rows, and restored by the relay. A trace then spans
-  request → commit → relay → consumer. Each scheduled task run starts a root trace of
-  its own rather than linking to whatever scheduled it.
 - **Log modes per sink.**
 
   ```yaml
@@ -176,6 +228,6 @@ ADR-022) get their rows when those adapters land.
 
 ## Not built yet
 
-- Trace context propagation and linking spans across the outbox (#22).
+- Trace context on gRPC and streams (ADR-021, ADR-022) and outbound HTTP clients.
 - Log modes per sink, OTLP over HTTP, sampling, and removing `telemetry-loki` (#23).
 - gRPC and stream metrics (ADR-021, ADR-022), exemplars.

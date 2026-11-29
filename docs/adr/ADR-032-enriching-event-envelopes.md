@@ -128,7 +128,7 @@ restored caller under the `envelope` policy (below).
 
 ### Off until configured
 
-No built-in enricher is on by default. A service may have no notion of a caller, or one
+No built-in enricher that names someone is on by default. A service may have no notion of a caller, or one
 it does not want in its events. A principal id is also personal data, and a JetStream
 stream keeps it for as long as its retention says, where it is hard to erase.
 
@@ -141,16 +141,20 @@ messaging:
     headers:
       caller: true    # caller-subject, and caller-actor when delegated
       source: true    # source-service, source-version
+      trace: true     # traceparent, tracestate (the default, ADR-026)
 ```
 
 - `Source` writes the service name and version, which it reads when it is built:
   `jenny::service!()` gives the runtime both before anything is wired (ADR-033), so no
   lazy lookup is needed. A value that is empty is left out.
-- ADR-026's trace context becomes one more entry, writing `traceparent` and
-  `tracestate`, instead of a mechanism of its own.
+- `TraceContext`, ADR-026's trace context, is one more entry, `trace`, writing
+  `traceparent` and, when there is one, `tracestate` from the current span instead of a
+  mechanism of its own. It is the one built-in that is **on by default**
+  (`trace: false` turns it off): a trace context identifies no one, and without
+  `telemetry-otlp` it writes nothing.
 
-The built-ins are also public types (`Caller`, `Source`), for a service that wires
-`Events` by hand.
+The built-ins are also public types (`Caller`, `Source`, `TraceContext`), for a service
+that wires `Events` by hand.
 
 The header names are constants in `jenny_core::port`, so a consumer written against
 jenny does not spell them. They are a contract, like the payload.

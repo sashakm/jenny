@@ -10,6 +10,7 @@
 //! | [`port`] | the boundary — ports are traits | `domain/`, `application/`, adapters, composition root |
 //! | [`task`] | clock-driven inbound adapter | adapters, composition root |
 //! | [`metrics`] | counters, histograms and gauges, and the recorder hook | everywhere |
+//! | [`trace`] | the W3C trace-context propagation hook | adapters, composition root |
 //! | [`memory`] | in-memory store, blob store and lease, driven adapters, and `Queryable`, the criteria evaluator | tests, composition root, other stores |
 //! | [`testing`] | test doubles for the shipped ports | tests |
 //!
@@ -45,6 +46,7 @@ pub mod metrics;
 pub mod port;
 pub mod task;
 pub mod testing;
+pub mod trace;
 
 /// Who the service is: its name and version, as its own `Cargo.toml` states them.
 ///
