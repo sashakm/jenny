@@ -10,7 +10,7 @@
 //! | [`port`] | the boundary — ports are traits | `domain/`, `application/`, adapters, composition root |
 //! | [`task`] | clock-driven inbound adapter | adapters, composition root |
 //! | [`metrics`] | counters, histograms and gauges, and the recorder hook | everywhere |
-//! | [`memory`] | in-memory store and blob store, driven adapters, and `Queryable`, the criteria evaluator | tests, composition root, other stores |
+//! | [`memory`] | in-memory store, blob store and lease, driven adapters, and `Queryable`, the criteria evaluator | tests, composition root, other stores |
 //! | [`testing`] | test doubles for the shipped ports | tests |
 //!
 //! Nothing in [`domain`] or [`port`] pulls in a database driver, an HTTP or gRPC

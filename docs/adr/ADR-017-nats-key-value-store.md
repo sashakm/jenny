@@ -99,4 +99,9 @@ same container in a step, because a service container cannot be given the `-js` 
 ## Not built yet
 
 - Watching a bucket (`watch`) as a source of change events for other services.
-- Time-to-live per key, which JetStream supports and sessions would want.
+- Time-to-live per key, which JetStream supports and sessions would want. Leases
+  (ADR-029) did without it: they live in a bucket of their own, `<namespace>-leases`
+  (history 1, `max_age` = `tasks.lease.ttl`), namespaced like the stores' buckets so
+  each service's ttl is its own. A renewal is a plain `update` that restarts the entry's
+  age, so NATS servers older than 2.11 work. The store's public API still has no
+  per-key TTL.
