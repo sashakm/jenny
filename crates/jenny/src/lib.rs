@@ -116,6 +116,7 @@ pub use jenny_core::metrics;
 pub use jenny_core::port;
 pub use jenny_core::task;
 pub use jenny_core::testing;
+pub use jenny_core::trace;
 
 // The everyday vocabulary, flattened.
 #[doc(no_inline)]
