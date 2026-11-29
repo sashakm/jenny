@@ -22,6 +22,43 @@ src/
 
 ## Running
 
+Three ways, all against the same `compose.yaml`:
+
+```sh
+cargo jenny dev     # 1. everything in containers (or `just dev`)
+                    # 2. or open the folder in VS Code / JetBrains: "Reopen in Container"
+just run            # 3. or the service on the host
+```
+
+**`cargo jenny dev`** starts the dependencies and the service in containers, with
+`compose.yaml`'s `app` profile (`docker compose --profile app up --build`, which `just
+dev` runs in the foreground). The service is built from the `Containerfile`'s `dev`
+stage, the image's own toolchain, and runs from your sources mounted at `/src`: editing
+`src/`, `Cargo.toml` or `config.yaml` rebuilds and restarts it (watchexec, with SIGTERM,
+so the graceful shutdown runs). It reaches its dependencies by their compose names, as
+it would other hosts in a cluster. Ctrl-C stops the containers; `cargo jenny dev --down`
+(`just dev-down`) removes them and their volumes. `--no-follow` returns once they are up,
+`--engine podman` picks Podman (best-effort), and anything after `--` goes to `compose
+up`.
+
+The first run is slow: it builds the dev image, then the project and all its
+dependencies inside it. `target/` and the cargo registry live in named volumes
+(`cargo-target`, `cargo-registry`) rather than in your checkout, so later runs reuse
+them, a bind mount's slowness on macOS and Windows does not apply to the build, and the
+host's own `target/` is never mixed with the container's. Files the service writes into
+the project are owned by you: `cargo jenny dev` and `just dev` pass your `UID` and `GID`.
+
+**The dev container** (`.devcontainer/devcontainer.json`) is that same `app` service, with
+rust-analyzer, so the editor's toolchain is the image's too. The service keeps running in
+it, and rust-analyzer shares its `target/`, so one waits for the other's build now and
+then. An IDE does not pass your `UID` and `GID`, so the container uses 1000 for both; if
+yours differ, put them in a `.env` next to `compose.yaml`:
+`printf 'UID=%s\nGID=%s\n' "$(id -u)" "$(id -g)" >> .env`.
+
+**On the host**, `cargo run` and `just run` need nothing: without configuration the
+service keeps everything in memory, which is the fastest loop and the one `just test`
+uses. `just up` starts the dependencies alone, published on `localhost`, for:
+
 ```sh
 just up      # development dependencies, if any
 just run     # the service

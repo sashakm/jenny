@@ -1,0 +1,45 @@
+// The dev container (https://containers.dev): VS Code, JetBrains and the devcontainer CLI
+// open the project inside compose.yaml's `app` service, the same container `cargo jenny
+// dev` runs, with the dependencies next to it. There is one definition, compose.yaml.
+//
+// `app` sits under the `app` compose profile. The spec has no setting for profiles; none
+// is needed, because the tools start the services listed here by name (`compose up -d
+// <runServices>`), and compose starts a profiled service it is asked for by name.
+{
+  "name": "{{project_kebab}}",
+  "dockerComposeFile": ["../compose.yaml"],
+  "service": "app",
+  "runServices": [
+{{#if persistence}}
+    "postgres",
+{{/if}}
+{{#if messaging}}
+    "nats",
+{{/if}}
+{{#if objects}}
+    "objects",
+    "objects-bucket",
+{{/if}}
+{{#if telemetry}}
+    "otel-collector",
+{{/if}}
+    "app"
+  ],
+  "workspaceFolder": "/src",
+  // The Containerfile's `dev` stage user. Its ids, the service's and the volumes' all come
+  // from UID and GID (compose.yaml), which an IDE does not export: they default to
+  // 1000. If yours differ, put them in a .env next to compose.yaml (git-ignored), e.g.
+  // `printf 'UID=%s\nGID=%s\n' "$(id -u)" "$(id -g)" >> .env`, which compose reads.
+  // Not updateRemoteUserUID: it would change `dev` alone, which then could not write
+  // the volumes the service's user owns.
+  "remoteUser": "dev",
+  "updateRemoteUserUID": false,
+  // The service keeps running under watchexec while you edit.
+  "overrideCommand": false,
+  "shutdownAction": "stopCompose",
+  "customizations": {
+    "vscode": {
+      "extensions": ["rust-lang.rust-analyzer"]
+    }
+  }
+}

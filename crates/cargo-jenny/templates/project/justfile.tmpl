@@ -24,12 +24,22 @@ run-objects:
     JENNY__OBJECTS__URL=s3://{{project_kebab}} AWS_ENDPOINT=http://localhost:9000 AWS_ALLOW_HTTP=true AWS_REGION=us-east-1 AWS_ACCESS_KEY_ID={{project_snake}} AWS_SECRET_ACCESS_KEY={{project_snake}}-secret cargo run -- --config-path config.yaml
 {{/if}}
 
-# Development dependencies (Postgres, collector, ...).
+# Development dependencies (Postgres, collector, ...), for `just run` on the host.
 up:
     docker compose up -d
 
 down:
     docker compose down -v
+
+# The service in a container too, restarted on every change; Ctrl-C stops it all.
+# `cargo jenny dev` does the same and finds podman as well. `env` rather than a shell
+# assignment: bash's UID is read-only.
+dev:
+    env UID="$(id -u)" GID="$(id -g)" docker compose --profile app up --build
+
+# Remove the dev containers and their volumes: the build cache and every database.
+dev-down:
+    docker compose --profile app down --volumes
 
 # Build the release image (the Containerfile's last stage, `runtime`).
 image:

@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Scaffolding for jenny services: `cargo jenny new` and `cargo jenny add resource`"
+description = "Scaffolding and a dev environment for jenny services: `cargo jenny new`, `add resource` and `dev`"
 categories = ["development-tools::cargo-plugins", "web-programming"]
 
 # Named `cargo-jenny` so cargo finds it as the `cargo jenny` subcommand.
@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+ctrlc = { workspace = true }
 stringcase = { workspace = true }
 
 [dev-dependencies]

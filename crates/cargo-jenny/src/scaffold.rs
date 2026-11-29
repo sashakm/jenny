@@ -230,30 +230,32 @@ macro_rules! resource_template {
 }
 
 /// Plan a whole new project.
+///
+/// `jenny_checkout` is the jenny checkout a `--jenny-path` project depends on, which the
+/// dev container must mount to build it.
 pub fn plan_project(
     root: impl Into<PathBuf>,
     project: &ProjectNames,
     resource: &ResourceNames,
     features: &Features,
     jenny_dependency: &str,
+    jenny_checkout: Option<&Path>,
 ) -> Result<Plan> {
     let mut plan = Plan::new(root);
-    let bindings = with_resource(base_bindings(project, features), resource)
+    let mut bindings = with_resource(base_bindings(project, features), resource)
         .set("jenny_features", features.cargo_list())
         .set("jenny_dependency", jenny_dependency)
-        // The compose file needs to know whether it has any services at all.
+        // Whether compose.yaml's `app` has anything to depend on.
         .flag(
-            "no_services",
-            !features.has("persistence")
-                && !features.has("messaging")
-                && !features.has("objects")
-                && !features.has("telemetry"),
+            "dependencies",
+            ["persistence", "messaging", "objects", "telemetry"]
+                .iter()
+                .any(|feature| features.has(feature)),
         )
-        // ...and whether any of them keeps data in a named volume.
-        .flag(
-            "volumes",
-            features.has("persistence") || features.has("objects"),
-        );
+        .flag("jenny_path", jenny_checkout.is_some());
+    if let Some(checkout) = jenny_checkout {
+        bindings = bindings.set("jenny_path", checkout.display().to_string());
+    }
 
     for (path, source) in [
         ("Cargo.toml", project_template!("Cargo.toml.tmpl")),
@@ -264,6 +266,10 @@ pub fn plan_project(
         (".dockerignore", project_template!("dockerignore.tmpl")),
         ("renovate.json", project_template!("renovate.json.tmpl")),
         ("compose.yaml", project_template!("compose.yaml.tmpl")),
+        (
+            ".devcontainer/devcontainer.json",
+            project_template!("devcontainer.json.tmpl"),
+        ),
         ("README.md", project_template!("README.md.tmpl")),
         ("src/lib.rs", project_template!("lib.rs.tmpl")),
         ("src/main.rs", project_template!("main.rs.tmpl")),
@@ -439,6 +445,7 @@ mod tests {
             &resource(),
             &Features::default(),
             "version = \"0.1\"",
+            None,
         )
         .unwrap();
 
@@ -457,6 +464,7 @@ mod tests {
             ".gitignore",
             "renovate.json",
             "compose.yaml",
+            ".devcontainer/devcontainer.json",
             "README.md",
             "src/main.rs",
             "src/domain/model/note.rs",
@@ -481,6 +489,7 @@ mod tests {
                 &resource(),
                 &features,
                 "version = \"0.1\"",
+                None,
             )
             .unwrap();
             assert!(
@@ -529,6 +538,171 @@ mod tests {
                     .contains("build -f Containerfile")
             );
         }
+    }
+
+    #[test]
+    fn compose_runs_the_app_under_a_profile_against_the_dependencies_by_name() {
+        let plan = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &all_features(),
+            "version = \"0.1\"",
+            None,
+        )
+        .unwrap();
+        let compose = plan.contents("compose.yaml").unwrap();
+        assert!(!compose.contains("{{"), "{compose}");
+        for expected in [
+            "    profiles: [app]\n",
+            "      target: dev\n",
+            "    user: \"${UID:-1000}:${GID:-1000}\"\n",
+            "      - .:/src\n",
+            "      - cargo-target:/target\n",
+            "      - cargo-registry:/cargo\n",
+            "      - \"8000:8000\"\n",
+            "      # - \"8081:8081\"\n",
+            "@postgres:5432/my_notes\n",
+            "JENNY__MESSAGING__NATS__URL: nats://nats:4222\n",
+            "AWS_ENDPOINT: http://objects:9000\n",
+            "JENNY__TELEMETRY__OTLP__ENDPOINT: http://otel-collector:4317\n",
+            "condition: service_completed_successfully\n",
+        ] {
+            assert!(compose.contains(expected), "{expected:?} in\n{compose}");
+        }
+        let command: Vec<&str> = compose
+            .lines()
+            .skip_while(|line| *line != "    command:")
+            .skip(1)
+            .take_while(|line| line.starts_with("      - "))
+            .map(|line| line.trim_start_matches("      - "))
+            .collect();
+        assert_eq!(
+            command.join(" "),
+            "watchexec --restart --stop-signal SIGTERM --watch src --watch Cargo.toml \
+             --watch config.yaml -- cargo run -- --config-path config.yaml"
+        );
+        // Every dependency the app waits on for health can report it.
+        for service in ["postgres", "nats", "objects"] {
+            let block: String = compose
+                .split("\n\n")
+                .find(|block| block.lines().any(|line| line == format!("  {service}:")))
+                .unwrap_or_else(|| panic!("no {service} in\n{compose}"))
+                .to_string();
+            assert!(block.contains("healthcheck:"), "{block}");
+        }
+
+        let devcontainer = plan.contents(".devcontainer/devcontainer.json").unwrap();
+        for expected in [
+            "\"dockerComposeFile\": [\"../compose.yaml\"]",
+            "\"service\": \"app\"",
+            "\"workspaceFolder\": \"/src\"",
+            "\"remoteUser\": \"dev\"",
+            "rust-lang.rust-analyzer",
+        ] {
+            assert!(devcontainer.contains(expected), "{expected}");
+        }
+        let services: String = devcontainer
+            .lines()
+            .skip_while(|line| !line.contains("\"runServices\""))
+            .skip(1)
+            .take_while(|line| !line.contains(']'))
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            services,
+            "\"postgres\",\"nats\",\"objects\",\"objects-bucket\",\"otel-collector\",\"app\""
+        );
+    }
+
+    #[test]
+    fn a_project_without_dependencies_still_has_its_app() {
+        let plan = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &Features::default(),
+            "version = \"0.1\"",
+            None,
+        )
+        .unwrap();
+        let compose = plan.contents("compose.yaml").unwrap();
+        assert!(compose.contains("  app:\n"), "{compose}");
+        assert!(!compose.contains("depends_on"), "{compose}");
+        assert!(!compose.contains("  postgres:"), "{compose}");
+        let devcontainer = plan.contents(".devcontainer/devcontainer.json").unwrap();
+        assert!(devcontainer.contains("\"runServices\": [\n    \"app\"\n  ]"));
+    }
+
+    #[test]
+    fn a_jenny_path_checkout_is_mounted_read_only_at_its_own_path() {
+        let checkout = Path::new("/work/jenny");
+        let plan = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &Features::default(),
+            "path = \"/work/jenny/crates/jenny\"",
+            Some(checkout),
+        )
+        .unwrap();
+        let compose = plan.contents("compose.yaml").unwrap();
+        assert!(
+            compose.contains(
+                "      - type: bind\n        source: \"/work/jenny\"\n        \
+                 target: \"/work/jenny\"\n        read_only: true\n"
+            ),
+            "{compose}"
+        );
+
+        let released = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &Features::default(),
+            "version = \"0.1\"",
+            None,
+        )
+        .unwrap();
+        assert!(
+            !released
+                .contents("compose.yaml")
+                .unwrap()
+                .contains("read_only")
+        );
+    }
+
+    #[test]
+    fn the_justfile_runs_the_dev_profile_and_keeps_the_host_recipes() {
+        let plan = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &all_features(),
+            "version = \"0.1\"",
+            None,
+        )
+        .unwrap();
+        let justfile = plan.contents("justfile").unwrap();
+        for recipe in [
+            "run:",
+            "run-postgres:",
+            "run-objects:",
+            "up:",
+            "down:",
+            "dev:",
+            "dev-down:",
+        ] {
+            assert!(justfile.lines().any(|l| l == recipe), "{recipe}");
+        }
+        assert!(justfile.contains("docker compose --profile app up --build\n"));
+        assert!(justfile.contains("docker compose --profile app down --volumes\n"));
+        assert!(
+            plan.contents(".gitignore")
+                .unwrap()
+                .lines()
+                .any(|l| l == "/.dev/")
+        );
     }
 
     fn all_features() -> Features {
