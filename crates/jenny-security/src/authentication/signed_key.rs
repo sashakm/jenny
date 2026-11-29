@@ -71,9 +71,14 @@
 //!
 //! ### Revocation
 //!
-//! Without a store, a signed key is good until it expires. Keep expiries short. To
-//! revoke every key a signing key signed at once, remove its `kid`: an unknown `kid` is
-//! refused.
+//! Without a store, revocation is expiry plus retiring a `kid`: a signed key is good
+//! until it expires, so keep expiries short, and removing a `kid` revokes every key it
+//! signed at once, as an unknown `kid` is refused.
+//!
+//! With `revocation` configured (a [`Store`](jenny_core::port::Store) in Postgres, NATS
+//! or memory), single keys are revoked by their `jti` too: a
+//! [`RevocationList`] refreshed on an interval, checked
+//! with no I/O, failing closed once it is too stale. See [`revocation`](super::revocation).
 //!
 //! ```
 //! use std::time::Duration;
@@ -94,6 +99,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
@@ -106,6 +112,7 @@ use jenny_core::domain::{CredentialDescriptor, CredentialKind, Principal, Princi
 
 use super::FailureReason;
 use super::policy::{KeyFamily, KeyPolicy, MIN_RSA_BITS, PolicyError, Refusal};
+use super::revocation::{RevocationConfig, RevocationConfigError, RevocationList};
 
 /// The `typ` header of a signed key, which tells it apart from any other token.
 pub const KEY_TYPE: &str = "jenny-key+jwt";
@@ -148,12 +155,21 @@ pub struct SignedKeysConfig {
     /// The shortest RSA modulus a signing key may have, in bits. Default: 2048.
     #[serde(default)]
     pub min_rsa_bits: Option<u32>,
+    /// A revocation list of `jti`s in a store, refreshed on an interval. Unset, keys are
+    /// revoked by expiry and by retiring their `kid` only. See
+    /// [`revocation`](super::revocation).
+    #[serde(default)]
+    pub revocation: Option<RevocationConfig>,
 }
 
 impl SignedKeysConfig {
     /// Read every PEM and check it, for keys whose issuer is `issuer`, the service's
     /// name. A key that is missing, unreadable or outside the key policy fails, naming
     /// its `kid`.
+    ///
+    /// With `revocation` set, the keys carry an empty [`RevocationList`] that has not
+    /// been loaded: under `on_stale: closed` every key is refused until someone keeps it
+    /// fresh ([`RevocationList::keep_fresh`]), as `jenny-server` does.
     pub fn load(&self, issuer: impl Into<String>) -> Result<SignedKeys, SignedKeyError> {
         let policy = KeyPolicy::default()
             .with_min_rsa_bits(self.min_rsa_bits.unwrap_or(MIN_RSA_BITS))
@@ -178,6 +194,10 @@ impl SignedKeysConfig {
                 })
                 .transpose()?;
             builder = builder.key(&key.kid, &pem, key.verify_only, algorithm)?;
+        }
+        if let Some(revocation) = &self.revocation {
+            let settings = revocation.settings().map_err(SignedKeyError::Revocation)?;
+            builder = builder.with_revocations(Arc::new(RevocationList::new(settings)));
         }
         builder.build()
     }
@@ -215,6 +235,8 @@ pub enum SignedKeyError {
     MaxTtl,
     #[error("{0}")]
     Policy(PolicyError),
+    #[error("`revocation`: {0}")]
+    Revocation(RevocationConfigError),
 }
 
 /// A key that verifies: its public half, as published.
@@ -243,6 +265,7 @@ pub struct SignedKeys {
     policy: KeyPolicy,
     signer: Signer,
     verifiers: HashMap<String, Verifier>,
+    revocations: Option<Arc<RevocationList>>,
 }
 
 impl fmt::Debug for SignedKeys {
@@ -254,6 +277,7 @@ impl fmt::Debug for SignedKeys {
             .field("max_ttl", &self.max_ttl)
             .field("signing", &self.signer.kid)
             .field("verifying", &kids)
+            .field("revocations", &self.revocations.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -265,6 +289,7 @@ pub struct SignedKeysBuilder {
     policy: KeyPolicy,
     signers: Vec<Signer>,
     verifiers: HashMap<String, Verifier>,
+    revocations: Option<Arc<RevocationList>>,
 }
 
 impl SignedKeys {
@@ -276,7 +301,13 @@ impl SignedKeys {
             policy: KeyPolicy::default(),
             signers: Vec::new(),
             verifiers: HashMap::new(),
+            revocations: None,
         }
+    }
+
+    /// The revocation list every [`verify`](Self::verify) checks, if one is configured.
+    pub fn revocations(&self) -> Option<&Arc<RevocationList>> {
+        self.revocations.as_ref()
     }
 
     /// Who mints these keys: the `iss` every key carries and verification requires.
@@ -373,9 +404,23 @@ impl SignedKeys {
     }
 
     /// Verify a signed key: its signature under a known `kid`, its algorithm against
-    /// the key policy, `typ`, `iss`, `exp`, `nbf` if present, and `exp - iat` against
-    /// [`max_ttl`](Self::max_ttl). No I/O.
+    /// the key policy, `typ`, `iss`, `exp`, `nbf` if present, `exp - iat` against
+    /// [`max_ttl`](Self::max_ttl), and its `jti` against the
+    /// [revocation list](Self::revocations) when there is one. No I/O.
     pub fn verify(&self, key: &str) -> Result<SignedKeyClaims, VerifyError> {
+        let claims = self.verify_ignoring_revocation(key)?;
+        if let Some(list) = &self.revocations {
+            list.admit(&claims.jti)
+                .map_err(|refused| VerifyError::new(refused.reason(), refused.to_string()))?;
+        }
+        Ok(claims)
+    }
+
+    /// [`verify`](Self::verify) without the revocation list: whether this service
+    /// signed the key and it has not expired. What revoking a key presented in full
+    /// checks, so a caller authenticated otherwise than with a signed key can revoke it
+    /// while the list is stale.
+    pub fn verify_ignoring_revocation(&self, key: &str) -> Result<SignedKeyClaims, VerifyError> {
         if !is_signed_key(key) {
             return Err(VerifyError::new(
                 FailureReason::Malformed,
@@ -447,6 +492,13 @@ impl SignedKeysBuilder {
     /// The longest a key may live. Default: [`DEFAULT_MAX_TTL`].
     pub fn with_max_ttl(mut self, max_ttl: Duration) -> Self {
         self.max_ttl = max_ttl;
+        self
+    }
+
+    /// Refuse keys whose `jti` is on `list` (ADR-023). Whoever holds the list keeps it
+    /// fresh, with [`RevocationList::keep_fresh`].
+    pub fn with_revocations(mut self, list: Arc<RevocationList>) -> Self {
+        self.revocations = Some(list);
         self
     }
 
@@ -529,6 +581,7 @@ impl SignedKeysBuilder {
             policy: self.policy,
             signer: self.signers.remove(0),
             verifiers: self.verifiers,
+            revocations: self.revocations,
         })
     }
 }
@@ -1339,6 +1392,77 @@ mod tests {
             yaml("{}").load("svc"),
             Err(SignedKeyError::Signers(0))
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_revoked_key_is_refused_and_still_verifies_ignoring_revocation() {
+        use super::super::revocation::{RevocationSettings, RevokeRequest, RevokedKey, revoke};
+        let store = jenny_core::memory::Memory::<RevokedKey>::new();
+        let list = Arc::new(RevocationList::new(RevocationSettings::default()));
+        let keys = SignedKeys::builder("svc")
+            .signing_key("k", ED25519)
+            .unwrap()
+            .with_revocations(list.clone())
+            .build()
+            .unwrap();
+        assert!(keys.revocations().is_some());
+        let minted = keys.mint(&MintRequest::new("u", hour())).unwrap();
+
+        // Closed, and not loaded yet.
+        let err = keys.verify(minted.key()).unwrap_err();
+        assert_eq!(err.reason(), FailureReason::RevocationStale, "{err}");
+        assert!(keys.verify_ignoring_revocation(minted.key()).is_ok());
+
+        list.refresh(&store).await.unwrap();
+        assert!(keys.verify(minted.key()).is_ok());
+        revoke(
+            &store,
+            &list,
+            RevokeRequest::new(minted.id(), minted.expires_at()),
+        )
+        .await
+        .unwrap();
+        let err = keys.verify(minted.key()).unwrap_err();
+        assert_eq!(err.reason(), FailureReason::Revoked);
+        assert!(err.to_string().contains(minted.id()), "{err}");
+        let claims = keys.verify_ignoring_revocation(minted.key()).unwrap();
+        assert_eq!(claims.jti, minted.id());
+
+        // Another key is unaffected.
+        let other = keys.mint(&MintRequest::new("u", hour())).unwrap();
+        assert!(keys.verify(other.key()).is_ok());
+    }
+
+    #[test]
+    fn configuration_attaches_a_revocation_list_only_when_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.pem");
+        std::fs::write(&path, ED25519).unwrap();
+        let config = |revocation: Value| -> SignedKeysConfig {
+            let mut config =
+                json!({ "keys": [{ "kid": "k", "path": path.display().to_string() }] });
+            if !revocation.is_null() {
+                config["revocation"] = revocation;
+            }
+            serde_json::from_value(config).unwrap()
+        };
+        assert!(
+            config(Value::Null)
+                .load("svc")
+                .unwrap()
+                .revocations()
+                .is_none()
+        );
+        let keys = config(json!({ "store": "nats", "refresh_interval": "10s" }))
+            .load("svc")
+            .unwrap();
+        let list = keys.revocations().unwrap();
+        assert_eq!(list.settings().refresh_interval(), Duration::from_secs(10));
+        let err = config(json!({ "store": "nats", "refresh_interval": "10m" }))
+            .load("svc")
+            .unwrap_err();
+        assert!(matches!(err, SignedKeyError::Revocation(_)), "{err}");
+        assert!(err.to_string().contains("max_staleness"), "{err}");
     }
 
     #[test]
