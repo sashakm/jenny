@@ -149,7 +149,9 @@ impl OutboxRelay {
     /// published; a failure is logged and left for the next pass.
     ///
     /// Each pass is a span, `outbox.relay`, and first samples `jenny.outbox.lag`: how
-    /// long the oldest row still waiting has waited, `0` when none is.
+    /// long the oldest row still waiting has waited, `0` when none is. Each row is
+    /// published in a span of its own, `publish <event>`, whose parent is the trace
+    /// context stored in the row's headers, linked to the pass (ADR-026).
     pub async fn drain(&self) -> usize {
         let span = tracing::debug_span!(
             "outbox.relay",
@@ -246,7 +248,22 @@ impl OutboxRelay {
                     }
                 }
             }
-            match publisher.publish(envelope).await {
+            // Each delivery continues the trace that raised the event, from the context
+            // stored in its headers rather than a span held open: the row may be relayed
+            // minutes later, by another replica. It links to this pass, whose trace is
+            // the relay's own (ADR-026). The envelope is replayed unchanged.
+            let span = tracing::debug_span!(
+                "outbox.publish",
+                otel.name = %format_args!("publish {}", envelope.name()),
+                jenny.event.name = envelope.name(),
+                event_id = %id,
+            );
+            if jenny_core::trace::continue_from(&span, |name| {
+                envelope.headers().get(name).map(String::as_str)
+            }) {
+                jenny_core::trace::link(&span, &tracing::Span::current());
+            }
+            match publisher.publish(envelope).instrument(span).await {
                 Ok(()) => {
                     DELIVERED.add(1, metrics::NONE);
                     published.push(position);
