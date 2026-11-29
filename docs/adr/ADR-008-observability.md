@@ -1,6 +1,6 @@
 # ADR-008: Observability
 
-**Status:** Accepted — use-case and framework metrics built (ADR-012, ADR-026); trace propagation not implemented; where the scrape is served is ADR-020's
+**Status:** Accepted — use-case and framework metrics and W3C trace-context propagation built (ADR-012, ADR-026); where the scrape is served is ADR-020's
 **Date:** 2026-08-24
 
 ## Context
@@ -73,15 +73,11 @@ message is quoting something greppable in the logs.
 
 ### Not implemented
 
-Recorded here rather than left as a surprise:
-
-- **W3C trace-context propagation.** Extracting `traceparent` from inbound requests and
-  injecting it into outbound ones is not wired. `tower_http`'s tracing layer gives
-  per-request spans today, but they are not linked into a distributed trace across
-  service boundaries.
-
-It is an adapter-level concern that can be added without touching `jenny-core`, which is
-why it does not block the layering work; ADR-026 decides how.
+Nothing is left here. W3C trace-context propagation, once listed, is built as ADR-026
+decides: `traceparent` and `tracestate` are extracted on REST requests, carried in event
+headers through the outbox, and restored by the relay and every consumer, through a
+propagation hook in `jenny-core` that `jenny-server` backs with OpenTelemetry. Outbound
+HTTP clients are the service's own.
 
 Framework metrics, once listed here, are built: services and the framework record
 through `jenny::metrics`, a recorder hook in `jenny-core` that `jenny-server` backs with
@@ -98,4 +94,5 @@ ADR-026.
   inbound `x-request-id` UUID, echoed in the response, recorded on the request span,
   used as the `Context` request id and as the `instance` of every problem document.
 - Telemetry is up before the first line of service code runs and flushed after the last.
-- Distributed traces do not yet span service boundaries; single-service tracing works.
+- With `telemetry-otlp`, a trace spans service boundaries: the request, its events, the
+  outbox relay and the consumers (ADR-026).
