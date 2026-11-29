@@ -1,6 +1,6 @@
 # ADR-023: Credentials — Signed API Keys, Key Algorithms and mTLS
 
-**Status:** Accepted — the key-algorithm policy, signed API keys, their revocation list, and TLS with client certificates are built; forwarded client certificates are not yet (see *Not built yet*)
+**Status:** Accepted — implemented: the key-algorithm policy, signed API keys, their revocation list, TLS with client certificates, and client certificates forwarded by trusted proxies (*Not built yet* lists what is left)
 **Date:** 2026-11-20 (accepted 2026-11-29)
 
 ## Context
@@ -276,6 +276,47 @@ authenticator without certificates enabled refuses one like any unknown credenti
 behind `Authentication::optional` too, a connection presenting a certificate and no
 header gets 401.
 
+Forwarded certificates, as built (`server.forwarded_client_cert`,
+`jenny_rest::security::ForwardedClientCertificates`): `enabled` (default `false`),
+`format: xfcc | nginx` (default `xfcc`), `header` (default `x-forwarded-client-cert`
+or `ssl-client-cert` by format) and `trusted_proxies` (IPs or CIDRs; enabled with none,
+an entry that parses as neither, or a bad header name stops `bind` before any backend;
+unknown keys are refused). `jenny-server` puts the connection's peer address into every
+request as axum's `ConnectInfo<SocketAddr>` on both listeners (plain and TLS), and the
+built `ForwardedClientCertificates` as an extension on the API listener only. The
+peer is the TCP connection's, never `X-Forwarded-For` or `Forwarded`; an IPv4-mapped
+IPv6 peer counts as its IPv4 address. `credentials_from_request` checks the header
+first, before the `Authorization` header: from a peer outside `trusted_proxies`, or
+without the extension (disabled, the management listener, a router of your own; then
+both default names count), it fails the request with 401 (`jenny.auth.failures`
+reason `untrusted_proxy`) and a `warn!` naming the peer, behind
+`Authentication::optional` too; it is never ignored. From a trusted proxy, XFCC is
+read as RFC 9110 joins repeated lines, elements split on commas and pairs on
+semicolons outside double quotes, and the last element's one `Cert` (quoted or not),
+URL-decoded, must be exactly one PEM certificate; `By`, `Hash`, `Chain`, `Subject`,
+`URI` and `DNS` are not read. The nginx format is one header holding the URL-encoded
+PEM. Anything else is malformed and 401 (reason `malformed`), never anonymous. The
+leaf becomes `ClientCertificate::forwarded(leaf, [], proxy)`, so
+`ClientCertificate::forwarded_by` tells it from a handshake's, and is authenticated
+exactly like one, adding the principal attribute `forwarded_by` (the proxy's IP). The attribute is
+informational: a JWT's extra claims become attributes too, so a token can carry one of
+that name, and code tells a forwarded certificate apart by
+`ClientCertificate::forwarded_by` (a policy would need it declared in a schema, as
+`CedarAuthorizer` drops undeclared attributes). An XFCC whose last element has no `Cert`
+(Istio's default details) is malformed. `trusted_proxies` entries that are IPv4-mapped
+IPv6 ranges are kept as IPv4, and `header` may not be `authorization`, `cookie`, `host`,
+`x-forwarded-for` or `forwarded`. An `Authorization` header still wins over
+it. From a trusted proxy, the certificate of the proxy's own TLS connection (mTLS
+between proxy and service) is never used: it names the proxy, not the caller, so a
+request it forwards without the header is anonymous.
+
+The forwarded chain is not verified again: the proxy verified it against its own CA,
+and `trusted_proxies` is the security boundary. A proxy must replace whatever header
+the caller sent (Envoy's `SANITIZE_SET`), and one that forwards certificates it did not
+verify (nginx's `optional_no_ca`) makes them trusted. Re-verifying against a
+`client_ca` of the service's own was optional in the plan and is not built: rustls'
+client verifier works inside a handshake, and the proxy is already trusted to verify.
+
 ## Decisions
 
 The questions this ADR left open, as answered on acceptance:
@@ -299,6 +340,8 @@ copies the owner's `Principal` attributes as they are at minting, without proven
 - Refusing `oct` keys from a fetched JWKS and checking RSA sizes is a hardening that
   stands on its own, and landed first, before the rest (1/5).
 - The runtime gains TLS configuration and certificate reloading (4/5).
+- Behind an ingress or a mesh, `server.forwarded_client_cert.trusted_proxies` is the
+  security boundary: a forwarded certificate is not verified again (5/5).
 - Minting needs a signing key in every deployment that mints, and a rotation procedure.
 - Scoped keys need ADR-025's scopes as entities, though not a store for them.
 
@@ -306,6 +349,7 @@ copies the owner's `Principal` attributes as they are at minting, without proven
 
 - Push-based invalidation of the revocation list (`LISTEN/NOTIFY`, a KV watch): every
   replica polls.
-- Forwarded client certificates from configured proxies (5/5).
+- Re-verifying a forwarded certificate's chain against a `client_ca` of the
+  service's own; the proxy's verification is trusted.
 - OCSP stapling and automatic certificates (ACME): certificates come from files, which
   cert-manager or an operator rotates.
