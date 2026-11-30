@@ -1,4 +1,14 @@
 {{- $natsTls := include "jenny.natsTlsSecret" . }}
+{{- $listenerTls := include "jenny.listenerTlsSecret" . }}
+{{- $clientCas := dict }}
+{{- range $listener := list "api" "management" }}
+{{- if or (eq $listener "api") $.Values.management.enabled }}
+{{- with include "jenny.clientCaVolume" (list $ $listener) }}
+{{- $_ := set $clientCas $listener . }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $scheme := include "jenny.probeScheme" . }}
 {{- $trust := include "jenny.trustVolume" . }}
 {{- $framework := include "jenny.config" . | fromYaml | dig "server" "framework_path" "/j" }}
 {{- $postgresUrl := dig "persistence" "postgres" "existingSecret" "" .Values.AsMap }}
@@ -94,17 +104,20 @@ spec:
             httpGet:
               path: {{ $framework }}/health/live
               port: {{ include "jenny.frameworkPort" . }}
+              scheme: {{ $scheme }}
             periodSeconds: 2
             failureThreshold: 30
           livenessProbe:
             httpGet:
               path: {{ $framework }}/health/live
               port: {{ include "jenny.frameworkPort" . }}
+              scheme: {{ $scheme }}
             periodSeconds: 10
           readinessProbe:
             httpGet:
               path: {{ $framework }}/health/ready
               port: {{ include "jenny.frameworkPort" . }}
+              scheme: {{ $scheme }}
             periodSeconds: 5
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
@@ -127,6 +140,16 @@ spec:
               mountPath: {{ include "jenny.trustPath" . }}
               readOnly: true
             {{- end }}
+            {{- if $listenerTls }}
+            - name: listener-tls
+              mountPath: {{ include "jenny.listenerTlsPath" . }}
+              readOnly: true
+            {{- end }}
+            {{- range $listener, $_ := $clientCas }}
+            - name: client-ca-{{ $listener }}
+              mountPath: /etc/tls/client-ca-{{ $listener }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -143,6 +166,18 @@ spec:
         {{- if $trust }}
         - name: trust
           {{- $trust | trim | nindent 10 }}
+        {{- end }}
+        {{- if $listenerTls }}
+        # server.tls and server.management.tls; jenny reloads the files when they rotate.
+        - name: listener-tls
+          secret:
+            secretName: {{ $listenerTls }}
+            defaultMode: 0440
+        {{- end }}
+        {{- range $listener, $source := $clientCas }}
+        # The CAs whose client certificates the {{ $listener }} listener accepts.
+        - name: client-ca-{{ $listener }}
+          {{- $source | trim | nindent 10 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

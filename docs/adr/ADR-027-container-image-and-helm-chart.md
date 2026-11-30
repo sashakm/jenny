@@ -1,6 +1,6 @@
 # ADR-027: A Container Image and a Helm Chart from the Scaffold
 
-**Status:** Accepted — partly implemented: the image (#31), the chart and its cert-manager integration (#35). To come: the listeners' certificates (#36); the platform chart is deferred (*Later*)
+**Status:** Accepted — implemented: the image (#31), the chart and its cert-manager integration (#35), the listeners' certificates (#36); the platform chart is deferred (*Later*)
 **Date:** 2026-11-20 (accepted 2026-11-29)
 
 ## Context
@@ -89,7 +89,7 @@ feature the project lacks are not written.
 
 ### cert-manager integration
 
-The chart integrates with cert-manager (implemented by #35, the listeners by #36). Each
+The chart integrates with cert-manager. Each
 use of a certificate is either:
 
 - **issued by cert-manager**: the chart renders a `cert-manager.io/v1` `Certificate`
@@ -120,7 +120,21 @@ The uses are:
 - **the server certificate** of `server.tls` and `server.management.tls`, and their
   `client_ca`, now that the server terminates TLS (ADR-023). `client_ca` comes from the
   issuer's `ca.crt` or from a named Secret or ConfigMap, with `client_auth` set per
-  listener (implemented by #36).
+  listener.
+
+As built (#36), the listeners' certificate is `tls.listeners` (off by default, since a
+gateway that sends plain HTTP would then fail): a `<fullname>-tls` Certificate for the
+Service's names, `route.hostnames` and `tls.listeners.dnsNames`, mounted at
+`/etc/tls/server`, for `server.tls` and, unless `tls.listeners.management.tls: false`,
+`server.management.tls`. `tls.listeners.api` and `tls.listeners.management` each set
+`clientAuth` and a `clientCa` Secret or ConfigMap (mounted at
+`/etc/tls/client-ca-<listener>`), else the Secret's own `ca.crt`. The probes and the
+ServiceMonitor switch to HTTPS on a listener that serves it, and the probed listener
+cannot have `clientAuth: required`, which would refuse the kubelet: the rendering fails
+instead. Public TLS ends at the gateway by default (plain to the pod, or re-encrypted
+with a `BackendTLSPolicy` or an ingress annotation); passthrough with a `TLSRoute` is
+documented in `templates/route.yaml` and not rendered, as `TLSRoute` is still in the
+Gateway API's experimental channel.
 
 cert-manager's `Certificate`s use ECDSA P-256 keys by default, encoded as PKCS#8, with
 `rotationPolicy: Always`, so a renewal is a new key too.
@@ -215,7 +229,5 @@ in 2025, so the platform chart will not name them.
 
 ## Not built yet
 
-- The listeners' certificates (#36). The chart leaves room for them under `tls:`, as
-  another use beside `nats` and `postgres`.
 - Multi-arch images, an SBOM and a CI template for generated projects.
 - The platform chart (*Later*).

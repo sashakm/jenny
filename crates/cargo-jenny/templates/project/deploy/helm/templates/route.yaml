@@ -1,4 +1,20 @@
-{{- /* At most one route, to the API port only: never the management port (ADR-027). */}}
+{{- /*
+At most one route, to the API port only: never the management port (ADR-027).
+
+TLS ends at the gateway or ingress controller, which owns the public certificate. From
+there to the pod it is plain HTTP, or, with tls.listeners.enabled, HTTPS again: the
+gateway must then re-encrypt and trust the issuer's CA. With the Gateway API that is a
+BackendTLSPolicy for this Service (hostname <fullname>.<namespace>.svc, which the
+listeners' certificate names); with ingress-nginx, the annotation
+nginx.ingress.kubernetes.io/backend-protocol: HTTPS (route.annotations).
+
+The other way is TLS passthrough: the gateway forwards the encrypted stream by its SNI,
+and the pod's own certificate, which names route.hostnames, is the one callers see, so
+the service sees their client certificates itself. That is a TLSRoute (Gateway API,
+experimental channel) on a Gateway listener with `tls.mode: Passthrough`, which this
+chart does not render: set route.kind: none and add your own, with backendRefs to this
+Service's port `http`.
+*/}}
 {{- $kind := .Values.route.kind }}
 {{- if not (has $kind (list "httproute" "ingress" "none")) }}
 {{- fail (printf "route.kind must be httproute, ingress or none, not %q" $kind) }}

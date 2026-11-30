@@ -17,9 +17,15 @@ spec:
       port: {{ .Values.ports.http }}
       targetPort: http
       protocol: TCP
+      {{- if include "jenny.listenerTls" (list . "api") }}
+      appProtocol: https
+      {{- end }}
     {{- if .Values.management.enabled }}
     - name: management
       port: {{ .Values.ports.management }}
       targetPort: management
       protocol: TCP
+      {{- if include "jenny.listenerTls" (list . "management") }}
+      appProtocol: https
+      {{- end }}
     {{- end }}

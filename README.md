@@ -373,7 +373,7 @@ cargo jenny dev          # inside the project: the service and its dependencies,
 `new` writes a project that compiles and passes `cargo test` immediately — the full
 ring structure, a starter resource, `Cargo.toml`, `config.yaml`, `justfile`,
 `Containerfile` (ADR-027) with a `.dockerignore` and a `renovate.json`, a Helm chart under
-`deploy/helm/<name>/` with cert-manager certificates for NATS and Postgres, a `compose.yaml` with
+`deploy/helm/<name>/` with cert-manager certificates for the listeners, NATS and Postgres, a `compose.yaml` with
 the services your features actually need plus the service itself under an `app` profile,
 a `.devcontainer/devcontainer.json` for that same service, and an end-to-end test that
 boots the real composition root.
@@ -387,13 +387,19 @@ engine (Docker is tested, Podman best-effort), and arguments after `--` go to `c
 up`. It only shells out: `docker compose --profile app up --build` by hand, `just dev`,
 or the IDE's dev container do the same, and host `cargo run` keeps working without it.
 
-With `messaging` or `persistence`, that dev environment talks TLS by default (ADR-034):
-a step-ca in `compose.yaml` issues the NATS and Postgres server certificates on every
-`up`, NATS requires the service's client certificate (mutual TLS), Postgres refuses
-plaintext from other hosts, and the client certificate lives an hour and is renewed in
-place by a sidecar, so jenny's certificate reloading runs in every development session.
-The files land in `.dev/certs/<name>/` in cert-manager's layout. `new --no-dev-tls`
-keeps the dev dependencies plaintext.
+That dev environment talks TLS by default (ADR-034): a step-ca in `compose.yaml`
+issues the certificates. The service serves HTTPS on `https://localhost:8000`, and its
+health, metrics and OpenAPI on a management port, `https://localhost:8081`, that
+requires a client certificate from the dev CA (the developer's is in
+`.dev/certs/developer/`; `just ready` uses it). With `messaging` or `persistence`, NATS
+requires the service's client certificate (mutual TLS) and Postgres refuses plaintext
+from other hosts. The service's own certificates live an hour and are renewed in place
+by a sidecar, so jenny's certificate reloading runs in every development session. The
+files land in `.dev/certs/<name>/` in cert-manager's layout; compose sets the listeners'
+TLS through the environment, so `just run` on the host stays plain HTTP. `new
+--no-dev-tls` keeps the dev environment plaintext. The chart's `tls.listeners` does the
+same in a cluster: a cert-manager certificate (or a Secret of yours) for `server.tls`
+and `server.management.tls`, client CAs per listener, probes over HTTPS.
 
 `new --idp keycloak|zitadel|dex` (which implies `security`) puts a dev identity
 provider in `compose.yaml` (ADR-034), pre-seeded with clients and the users `alice` and
@@ -893,8 +899,8 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance | ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
-| [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-020, ADR-023, ADR-031 |
-| [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
+| [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |
+| [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), and TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
 | **After day 2** | | |
 | [ADR-028](docs/adr/ADR-028-rust-frontends-with-dioxus.md) | Rust frontends with Dioxus, and a typed `jenny-client` | most of the above |
 | [ADR-030](docs/adr/ADR-030-server-side-wasm-components.md) | server-side WebAssembly components | ADR-023, ADR-025 |

@@ -351,8 +351,9 @@ macro_rules! resource_template {
 /// Plan a whole new project.
 ///
 /// `jenny_checkout` is the jenny checkout a `--jenny-path` project depends on, which the
-/// dev container must mount to build it. `dev_tls` asks for the dev PKI (ADR-034), which
-/// is only generated when there is NATS or Postgres to talk TLS to. `idp` is the dev
+/// dev container must mount to build it. `dev_tls` asks for the dev PKI (ADR-034): the
+/// service's own listeners serve HTTPS with its certificates, and NATS and Postgres, when
+/// the features have them, take TLS only. `idp` is the dev
 /// identity provider, whose tokens the API then requires; it needs `security`.
 #[allow(clippy::too_many_arguments)] // one per `cargo jenny new` choice
 pub fn plan_project(
@@ -369,24 +370,20 @@ pub fn plan_project(
         bail!("a dev identity provider needs the `security` feature");
     }
     let mut plan = Plan::new(root);
-    let dev_tls = dev_tls && (features.has("messaging") || features.has("persistence"));
     let mut bindings = with_resource(base_bindings(project, features), resource)
         .set("jenny_features", features.cargo_list())
         .set("jenny_dependency", jenny_dependency)
-        // Whether compose.yaml's `app` has anything to depend on.
+        // Whether compose.yaml's `app` has anything to depend on: a backend, or the dev
+        // PKI's jobs.
         .flag(
             "dependencies",
-            ["persistence", "messaging", "objects", "telemetry"]
-                .iter()
-                .any(|feature| features.has(feature)),
+            dev_tls
+                || ["persistence", "messaging", "objects", "telemetry"]
+                    .iter()
+                    .any(|feature| features.has(feature)),
         )
         .flag("jenny_path", jenny_checkout.is_some())
-        .flag("dev_tls", dev_tls)
-        // Whether the chart has a certificate to use: NATS's or Postgres's CA bundle.
-        .flag(
-            "chart_tls",
-            features.has("messaging") || features.has("persistence"),
-        );
+        .flag("dev_tls", dev_tls);
     if let Some(checkout) = jenny_checkout {
         bindings = bindings.set("jenny_path", checkout.display().to_string());
     }
@@ -862,9 +859,21 @@ mod tests {
             "JENNY__MESSAGING__NATS__TLS__KEY: .dev/certs/app/tls.key\n",
             "      certs:\n        condition: service_completed_successfully\n",
             "      certs-renew:\n        condition: service_started\n",
+            // The listeners: HTTPS, and a management port that wants a client certificate.
+            "      - \"8081:8081\"\n",
+            "JENNY__SERVER__TLS__CERT: .dev/certs/server/tls.crt\n",
+            "JENNY__SERVER__TLS__KEY: .dev/certs/server/tls.key\n",
+            "JENNY__SERVER__MANAGEMENT__ADDRESS: \"[::]:8081\"\n",
+            "JENNY__SERVER__MANAGEMENT__TLS__CERT: .dev/certs/server/tls.crt\n",
+            "JENNY__SERVER__MANAGEMENT__TLS__CLIENT_CA: .dev/certs/server/ca.crt\n",
+            "JENNY__SERVER__MANAGEMENT__TLS__CLIENT_AUTH: required\n",
         ] {
             assert!(app.contains(expected), "{expected:?} in\n{app}");
         }
+        assert!(
+            !app.contains("JENNY__SERVER__TLS__CLIENT_AUTH"),
+            "the API listener asks for no client certificate: {app}"
+        );
 
         let step_ca = compose_service(compose, "step-ca");
         for expected in [
@@ -889,8 +898,9 @@ mod tests {
         let renew = compose_service(compose, "certs-renew");
         for expected in [
             "    profiles: [app]\n",
-            "      - --daemon\n",
-            "./.dev/certs/app:/certs",
+            "step ca renew --daemon",
+            "for name in app server; do",
+            "      - ./.dev/certs:/certs",
         ] {
             assert!(renew.contains(expected), "{expected:?} in\n{renew}");
         }
@@ -921,7 +931,9 @@ mod tests {
         for expected in [
             "issue nats nats 720h nats localhost 127.0.0.1\n",
             "issue postgres postgres 720h postgres localhost 127.0.0.1\n",
-            "issue app my-notes 1h my-notes\n",
+            "keep app my-notes 1h my-notes\n",
+            "keep server app 1h app localhost 127.0.0.1\n",
+            "keep developer developer 720h developer\n",
         ] {
             assert!(script.contains(expected), "{expected:?} in\n{script}");
         }
@@ -935,29 +947,53 @@ mod tests {
         let justfile = plan.contents("justfile").unwrap();
         assert!(justfile.contains("sslmode=verify-full&sslrootcert=.dev/certs/app/ca.crt"));
         assert!(
+            justfile.contains(
+                "ready:\n    curl --noproxy localhost --cacert .dev/certs/developer/ca.crt \
+                 --cert .dev/certs/developer/tls.crt --key .dev/certs/developer/tls.key \
+                 https://localhost:8081/j/health/ready\n"
+            ),
+            "{justfile}"
+        );
+        assert!(
+            justfile.contains("run:\n    cargo run -- --config-path config.yaml\n"),
+            "`just run` stays plain HTTP: {justfile}"
+        );
+        assert!(
             justfile.contains("NATS__URL=tls://localhost:4222 "),
             "{justfile}"
         );
         let config = plan.contents("config.yaml").unwrap();
         assert!(config.contains("tls://nats:4222"), "{config}");
         let readme = plan.contents("README.md").unwrap();
-        for expected in ["step certificate install", "cert-manager", "plain HTTP"] {
+        for expected in [
+            "step certificate install",
+            "cert-manager",
+            "plain HTTP",
+            "https://localhost:8000",
+            ".dev/certs/developer/",
+        ] {
             assert!(readme.contains(expected), "{expected:?} in the README");
         }
     }
 
     #[test]
-    fn the_dev_pki_comes_only_with_something_to_talk_tls_to() {
+    fn the_dev_pki_serves_the_listeners_and_whatever_else_takes_tls() {
         for (features, nats, postgres) in [
             ("messaging", true, false),
             ("persistence", false, true),
             ("objects,security,telemetry", false, false),
+            ("", false, false),
         ] {
+            let features = if features.is_empty() {
+                Features::default()
+            } else {
+                Features::parse(&[features.to_string()]).unwrap()
+            };
             let plan = plan_project(
                 "/tmp/does-not-matter",
                 &project(),
                 &resource(),
-                &Features::parse(&[features.to_string()]).unwrap(),
+                &features,
                 "version = \"0.1\"",
                 None,
                 true,
@@ -967,17 +1003,21 @@ mod tests {
             let compose = plan.contents("compose.yaml").unwrap();
             let paths = plan.paths();
             let has = |path: &str| paths.iter().any(|p| *p == Path::new(path));
-            assert_eq!(
-                compose.contains("  step-ca:\n"),
-                nats || postgres,
-                "{features}"
+            let label = features.cargo_list();
+            // The service's own listeners always have something to serve TLS with.
+            assert!(compose.contains("  step-ca:\n"), "{label}");
+            assert!(
+                compose_service(compose, "app")
+                    .contains("      certs:\n        condition: service_completed_successfully\n"),
+                "{label}"
             );
-            assert_eq!(has("deploy/dev/certs.sh"), nats || postgres, "{features}");
-            assert_eq!(has("deploy/dev/nats.conf"), nats, "{features}");
-            assert_eq!(has("deploy/dev/postgres-tls.sh"), postgres, "{features}");
-            let script = plan.contents("deploy/dev/certs.sh").unwrap_or_default();
-            assert_eq!(script.contains("issue nats "), nats, "{features}");
-            assert_eq!(script.contains("issue postgres "), postgres, "{features}");
+            assert!(has("deploy/dev/certs.sh"), "{label}");
+            assert_eq!(has("deploy/dev/nats.conf"), nats, "{label}");
+            assert_eq!(has("deploy/dev/postgres-tls.sh"), postgres, "{label}");
+            let script = plan.contents("deploy/dev/certs.sh").unwrap();
+            assert_eq!(script.contains("issue nats "), nats, "{label}");
+            assert_eq!(script.contains("issue postgres "), postgres, "{label}");
+            assert!(script.contains("keep server app 1h "), "{label}");
         }
     }
 
@@ -990,7 +1030,7 @@ mod tests {
             &Features::default(),
             "version = \"0.1\"",
             None,
-            true,
+            false,
             None,
         )
         .unwrap();
@@ -998,10 +1038,7 @@ mod tests {
         assert!(compose.contains("  app:\n"), "{compose}");
         assert!(!compose.contains("depends_on"), "{compose}");
         assert!(!compose.contains("  postgres:"), "{compose}");
-        assert!(
-            !compose.contains("  step-ca:"),
-            "nothing to talk TLS to: {compose}"
-        );
+        assert!(!compose.contains("  step-ca:"), "--no-dev-tls: {compose}");
         let devcontainer = plan.contents(".devcontainer/devcontainer.json").unwrap();
         assert!(devcontainer.contains("\"runServices\": [\n    \"app\"\n  ]"));
     }
@@ -1351,7 +1388,6 @@ mod tests {
                 "\nmessaging:\n",
                 "\nobjects:\n",
                 "\ntelemetry:\n",
-                "\ntls:\n",
                 "\n  nats:\n    enabled: true\n",
                 "\n  trust:\n",
             ] {
@@ -1370,19 +1406,26 @@ mod tests {
             ] {
                 assert!(readme.contains(expected), "{expected:?} in the README");
             }
-            for expected in ["kind: ClusterIssuer\n", "StepClusterIssuer", "step-issuer"] {
-                assert_eq!(readme.contains(expected), all, "{expected:?} in the README");
+            for expected in [
+                "kind: ClusterIssuer\n",
+                "StepClusterIssuer",
+                "tls.listeners.enabled",
+                "BackendTLSPolicy",
+                "TLSRoute",
+            ] {
+                assert!(readme.contains(expected), "{expected:?} in the README");
             }
+            assert!(values.contains("\ntls:\n"), "{values}");
         }
     }
 
     #[test]
-    fn the_chart_offers_tls_only_with_something_to_use_it_for() {
+    fn the_chart_offers_tls_for_the_listeners_and_whatever_else_uses_it() {
         for (features, tls, nats, trust_fallback) in [
             ("persistence", true, false, false),
             ("messaging", true, true, false),
             ("persistence,messaging", true, true, true),
-            ("objects,security,telemetry", false, false, false),
+            ("objects,security,telemetry", true, false, false),
         ] {
             let plan = plan_project(
                 "/tmp/does-not-matter",
@@ -1398,6 +1441,14 @@ mod tests {
             let values = plan.contents("deploy/helm/my-notes/values.yaml").unwrap();
             assert_eq!(values.contains("\ntls:\n"), tls, "{features}");
             assert_eq!(values.contains("\n  nats:\n"), nats, "{features}");
+            assert!(
+                values.contains("\n  listeners:\n    enabled: false\n"),
+                "the listeners' certificate is asked for: {features}"
+            );
+            assert_eq!(
+                values.contains("\n  trust:\n"),
+                features.contains("persistence")
+            );
             assert_eq!(
                 values.contains("else the ca.crt of the NATS client certificate"),
                 trust_fallback,

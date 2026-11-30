@@ -34,6 +34,21 @@ server:
   # shutdown_delay_seconds: 5
   # Then wait at most this long for in-flight requests and scheduled runs.
   # shutdown_timeout_seconds: 30
+{{#if dev_tls}}
+  # The dev environment (compose.yaml's `app`) sets these through the environment, with
+  # the dev CA's certificates, renewed hourly and reloaded:
+  # tls:
+  #   cert: .dev/certs/server/tls.crt     # for app, localhost and 127.0.0.1
+  #   key: .dev/certs/server/tls.key
+  # management:
+  #   address: "[::]:8081"
+  #   tls:
+  #     cert: .dev/certs/server/tls.crt
+  #     key: .dev/certs/server/tls.key
+  #     client_ca: .dev/certs/server/ca.crt   # the dev CA: .dev/certs/developer/ is yours
+  #     client_auth: required
+  #
+{{/if}}
   # HTTPS on `address`, unset here so `cargo run` serves plain HTTP. Files are PEM and
   # are reloaded when they change (cert-manager rotates them); a change that does not
   # load keeps the previous certificate. With client_ca, client certificates: none |
