@@ -240,13 +240,17 @@ pub enum CredentialKind {
     SignedKey,
     /// A client certificate the TLS handshake verified (ADR-023).
     Certificate,
+    /// An opaque bearer token the identity provider vouched for through token
+    /// introspection (RFC 7662, ADR-024).
+    OpaqueToken,
 }
 
 impl CredentialKind {
-    /// A stable name: `jwt`, `api_key`, `signed_key`, `certificate`.
+    /// A stable name: `jwt`, `opaque_token`, `api_key`, `signed_key`, `certificate`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::JsonWebToken => "jwt",
+            Self::OpaqueToken => "opaque_token",
             Self::ApiKey => "api_key",
             Self::SignedKey => "signed_key",
             Self::Certificate => "certificate",

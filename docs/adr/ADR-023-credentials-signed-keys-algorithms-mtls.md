@@ -106,8 +106,8 @@ hashed key; any other `ApiKey` goes to the hashed store. As a bearer token it is
 refused outright, by its `typ`: a JWT verifier trusting the service's JWKS would
 otherwise accept it without its scopes. The principal is the owner with the `attrs`, and a
 `CredentialDescriptor` (a plain, unserialised field of `Principal` in `jenny-core`)
-records the kind, the `jti`, the scopes and the actions. JWTs and hashed keys set the
-kind, and their `jti` when they have one.
+records the kind, the `jti`, the scopes and the actions. JWTs, hashed keys and
+introspected opaque tokens (ADR-024) set the kind, and their `jti` when they have one.
 
 `CedarAuthorizer` evaluates the two forbids above (`jenny::credential-scopes`, and
 `jenny::credential-actions` for `unless { action in context.credential.actions }`) as a

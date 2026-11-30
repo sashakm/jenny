@@ -1,6 +1,7 @@
 //! Turning credentials into a [`Principal`].
 pub mod api_key;
 pub mod certificate;
+pub mod introspection;
 pub mod jwk;
 pub mod jwt;
 pub mod policy;
@@ -20,6 +21,7 @@ use jenny_core::port::outbound::Authenticator;
 use crate::authentication::{
     api_key::{ApiKeyAuthContextConfig, ApiKeyClaims},
     certificate::{CertificateAuthConfig, CertificateError},
+    introspection::Introspection,
     jwt::{JwtAuthContextConfig, JwtClaims},
     signed_key::SignedKeys,
 };
@@ -60,12 +62,19 @@ impl From<JwtClaims> for Principal {
 /// A [client certificate](Self::with_certificates_enabled) is one the server's TLS
 /// handshake verified; `jenny-rest` hands it over only when the request has no
 /// `Authorization` header.
+///
+/// A `Bearer` token whose header does not decode as a JWS is an opaque token: with
+/// [introspection](Self::with_introspection_enabled) on, the identity provider is asked
+/// about it (RFC 7662), and without, it is refused like any token that is not a JWT
+/// (`malformed` when JWTs are enabled). A token whose header decodes is never
+/// introspected, whether or not JWTs are enabled.
 #[derive(Clone, Debug, Default)]
 pub struct AuthenticationConfig {
     api_key: Option<ApiKeyAuthContextConfig>,
     jwt: Option<JwtAuthContextConfig>,
     signed_keys: Option<Arc<SignedKeys>>,
     certificates: Option<CertificateAuthConfig>,
+    introspection: Option<Arc<Introspection>>,
 }
 
 impl AuthenticationConfig {
@@ -92,6 +101,20 @@ impl AuthenticationConfig {
     pub fn with_certificates_enabled(mut self, config: CertificateAuthConfig) -> Self {
         self.certificates = Some(config);
         self
+    }
+
+    /// Authenticate opaque bearer tokens through the identity provider's token
+    /// introspection (RFC 7662, ADR-024). See [`introspection`].
+    pub fn with_introspection_enabled(
+        mut self,
+        introspection: impl Into<Arc<Introspection>>,
+    ) -> Self {
+        self.introspection = Some(introspection.into());
+        self
+    }
+
+    pub fn introspection(&self) -> Option<&Arc<Introspection>> {
+        self.introspection.as_ref()
     }
 
     pub fn certificates(&self) -> Option<&CertificateAuthConfig> {
@@ -136,6 +159,13 @@ pub enum FailureReason {
     /// Anything else: a wrong issuer or audience, an algorithm the key policy refuses for
     /// its key, a mechanism that is not enabled, a store that could not be read.
     Other,
+    /// An opaque token the identity provider's introspection says is not active (or past
+    /// its `exp`), or names no subject.
+    Inactive,
+    /// Whether the credential is good could not be found out: the identity provider's
+    /// introspection, or a required `userinfo`, failed (an
+    /// [`Unavailable`](AuthenticationError::Unavailable) error).
+    Unavailable,
 }
 
 impl FailureReason {
@@ -148,6 +178,8 @@ impl FailureReason {
             Self::UnknownKey => "unknown_key",
             Self::Revoked => "revoked",
             Self::RevocationStale => "revocation_stale",
+            Self::Inactive => "inactive",
+            Self::Unavailable => "unavailable",
             Self::Other => "other",
         }
     }
@@ -260,6 +292,18 @@ impl AuthenticationConfig {
                 )
             }
             Credentials::JsonWebToken(token) => {
+                if let Some(introspection) = &self.introspection
+                    && jsonwebtoken::decode_header(token).is_err()
+                {
+                    // Not a JWS, so not a JWT nor a signed key: an opaque token.
+                    return match introspection.principal(token).await {
+                        Ok(principal) => (Ok(principal), None),
+                        Err(e) => (
+                            Err(introspection.authentication_error(&e)),
+                            Some(e.reason()),
+                        ),
+                    };
+                }
                 let Some(config) = self.jwt() else {
                     return refuse(
                         FailureReason::Other,
@@ -590,12 +634,116 @@ mod tests {
                     "unknown_key",
                     "revoked",
                     "revocation_stale",
+                    "inactive",
+                    "unavailable",
                     "other"
                 ]
                 .contains(&point.attribute("reason").unwrap()),
                 "{point:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn opaque_tokens_are_introspected_and_a_jws_never_is() {
+        crate::remote::test_server::listened(async {
+            use crate::remote::test_server::serve;
+            use base64::Engine as _;
+            let recording = jenny_core::testing::metrics::recording();
+            let server = serve(std::time::Duration::ZERO, |seen| {
+                let body = if seen.body == "token=opaque-good" {
+                    serde_json::json!({ "active": true, "sub": "u-1" })
+                } else {
+                    serde_json::json!({ "active": false })
+                };
+                (200, "application/json", body.to_string())
+            })
+            .await;
+            let introspection: introspection::IntrospectionConfig =
+                serde_json::from_value(serde_json::json!({
+                    "url": server.url, "client_id": "c", "client_secret": "s",
+                }))
+                .unwrap();
+            let config = AuthenticationConfig::default()
+                .with_introspection_enabled(introspection.load().unwrap());
+            let bearer = |token: &str| Credentials::JsonWebToken(token.into());
+
+            let principal = config.authenticate(&bearer("opaque-good")).await.unwrap();
+            assert_eq!(principal.id(), "u-1");
+            assert_eq!(
+                principal.credential().unwrap().kind(),
+                CredentialKind::OpaqueToken
+            );
+            let inactive = config
+                .authenticate(&bearer("opaque-old"))
+                .await
+                .unwrap_err();
+            assert!(!inactive.is_unavailable(), "{inactive}");
+            assert_eq!(server.calls(), 2);
+
+            // A token whose header decodes is a JWS: never introspected, whether JWTs are
+            // enabled or not (here they are not).
+            let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(r#"{"alg":"RS256","typ":"JWT","kid":"k"}"#);
+            let error = config
+                .authenticate(&bearer(&format!("{header}.e30.c2ln")))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("jwt authentication"), "{error}");
+            assert_eq!(server.calls(), 2);
+
+            // Without introspection, an opaque token is refused as before.
+            let error = AuthenticationConfig::default()
+                .authenticate(&bearer("opaque-good"))
+                .await
+                .unwrap_err();
+            assert!(!error.is_unavailable());
+
+            // A provider that is down: 503 material, counted as unavailable.
+            let unavailable = || {
+                recording
+                    .points("jenny.auth.failures")
+                    .iter()
+                    .filter(|p| p.attribute("reason") == Some("unavailable"))
+                    .count()
+            };
+            let before = unavailable();
+            let down: introspection::IntrospectionConfig =
+                serde_json::from_value(serde_json::json!({
+                    "url": "http://127.0.0.1:9/introspect", "client_id": "c", "client_secret": "s",
+                }))
+                .unwrap();
+            let error = AuthenticationConfig::default()
+                .with_introspection_enabled(down.load().unwrap())
+                .authenticate(&bearer("opaque-good"))
+                .await
+                .unwrap_err();
+            assert!(error.is_unavailable(), "{error}");
+            assert_eq!(
+                error.retry_after(),
+                Some(crate::remote::DEFAULT_FAILURE_TTL)
+            );
+            assert!(unavailable() > before);
+
+            // Each call is timed, by source and outcome.
+            let calls = recording.points("jenny.identity.source.duration");
+            assert!(
+                calls
+                    .iter()
+                    .any(|p| p.attribute("jenny.source") == Some("introspection")
+                        && p.attribute("outcome") == Some("error")),
+                "{calls:?}"
+            );
+            for point in calls {
+                assert_eq!(point.keys(), ["jenny.source", "outcome"]);
+                assert!(
+                    ["introspection", "userinfo"]
+                        .contains(&point.attribute("jenny.source").unwrap())
+                );
+                assert!(["ok", "timeout", "error"].contains(&point.attribute("outcome").unwrap()));
+            }
+        })
+        .await;
     }
 
     #[test]

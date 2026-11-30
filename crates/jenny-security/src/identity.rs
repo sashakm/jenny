@@ -64,6 +64,16 @@
 //! absent, so a policy that reads it denies. Every undeclared claim is dropped, the
 //! registered ones included.
 //!
+//! A `userinfo` source (`{ userinfo: email }`) applies when the identity provider's
+//! `userinfo` endpoint answered for the token the request presented with a value at its
+//! dotted path that matches the declared type. It is asked only for a bearer token, and
+//! only when the schema has a `userinfo` source; see [`userinfo`](crate::userinfo) for
+//! the configuration, the cache and what happens when it fails. A `userinfo` source
+//! takes no `if`.
+//!
+//! An opaque token authenticated through [introspection](crate::authentication::introspection)
+//! has the introspection answer's fields as its claims, so `claim` sources read them.
+//!
 //! ### The `claimed` namespace
 //!
 //! A `user_editable` attribute is what the user says about themselves. It has no
@@ -83,8 +93,8 @@
 //!
 //! ### Not supported yet
 //!
-//! The `userinfo` and `certificate` sources of ADR-024 are recognised, and refused when
-//! the schema loads.
+//! The `certificate` source of ADR-024 is recognised, and refused when the schema
+//! loads.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Display, Write};
@@ -101,6 +111,7 @@ use jenny_core::domain::{AuthenticationError, Credentials, Principal, Profile};
 use jenny_core::port::outbound::Authenticator;
 
 use crate::profiles::CachedProfiles;
+use crate::userinfo::Userinfo;
 
 /// The attribute names a schema may not declare: the principal's id, and the record its
 /// claimed values are shown to Cedar as.
@@ -154,6 +165,8 @@ pub struct IdentitySchema {
     attributes: BTreeMap<String, Attribute>,
     /// Worked out once, when the schema loads: it is asked on every authentication.
     needs_profiles: bool,
+    /// The same, for `userinfo` sources.
+    needs_userinfo: bool,
 }
 
 /// One declared attribute.
@@ -340,15 +353,19 @@ pub enum Source {
     /// `{ profile: <name> }`: the value under the attribute's own name in the
     /// principal's stored profile's `attributes`.
     Profile { name: String },
+    /// `{ userinfo: <path> }`: a value in the identity provider's `userinfo` answer for
+    /// the presented bearer token.
+    Userinfo { path: ClaimPath },
 }
 
 impl Source {
-    /// The value this source supplies from `claims` or `profile`, if it applies at all;
-    /// type aside.
+    /// The value this source supplies from `claims`, `profile` or `userinfo`, if it
+    /// applies at all; type aside.
     fn lookup<'a>(
         &self,
         claims: &'a HashMap<String, Value>,
         profile: Option<&'a Profile>,
+        userinfo: Option<&'a Map<String, Value>>,
     ) -> Option<&'a Value> {
         match self {
             Source::Claim { path, condition } => {
@@ -360,6 +377,7 @@ impl Source {
                 path.lookup(claims)
             }
             Source::Profile { name } => profile?.attribute(name),
+            Source::Userinfo { path } => path.lookup_in(userinfo?),
         }
     }
 }
@@ -370,6 +388,7 @@ impl Display for Source {
         match self {
             Source::Claim { path, .. } => write!(f, "claim:{path}"),
             Source::Profile { name } => write!(f, "profile:{name}"),
+            Source::Userinfo { path } => write!(f, "userinfo:{path}"),
         }
     }
 }
@@ -382,7 +401,16 @@ impl ClaimPath {
     /// The value at this path, `None` when absent or `null`.
     pub fn lookup<'a>(&self, claims: &'a HashMap<String, Value>) -> Option<&'a Value> {
         let (first, rest) = self.0.split_first()?;
-        let mut value = claims.get(first)?;
+        Self::walk(claims.get(first)?, rest)
+    }
+
+    /// The value at this path in a JSON object, `None` when absent or `null`.
+    pub fn lookup_in<'a>(&self, fields: &'a Map<String, Value>) -> Option<&'a Value> {
+        let (first, rest) = self.0.split_first()?;
+        Self::walk(fields.get(first)?, rest)
+    }
+
+    fn walk<'a>(mut value: &'a Value, rest: &[String]) -> Option<&'a Value> {
         for segment in rest {
             value = value.as_object()?.get(segment)?;
         }
@@ -432,6 +460,12 @@ impl IdentitySchema {
         self.needs_profiles
     }
 
+    /// Whether resolving reads the identity provider's `userinfo`: when an attribute has
+    /// a `userinfo` source.
+    pub fn needs_userinfo(&self) -> bool {
+        self.needs_userinfo
+    }
+
     /// The names of the `user_editable` attributes: what a user may set.
     pub fn user_editable(&self) -> impl Iterator<Item = (&str, &Attribute)> {
         self.attributes().filter(|(_, a)| a.user_editable)
@@ -453,6 +487,17 @@ impl IdentitySchema {
     /// `claimed` value, which the result carries as a claimed value
     /// ([`Principal::claimed`]) and never as an attribute.
     pub fn resolve_with(&self, principal: Principal, profile: Option<&Profile>) -> Principal {
+        self.resolve_from(principal, profile, None)
+    }
+
+    /// [`resolve_with`](Self::resolve_with), with the identity provider's `userinfo`
+    /// answer for the presented token, if there is one: `userinfo` sources read it.
+    pub fn resolve_from(
+        &self,
+        principal: Principal,
+        profile: Option<&Profile>,
+        userinfo: Option<&Map<String, Value>>,
+    ) -> Principal {
         if principal.is_system() {
             return principal;
         }
@@ -474,7 +519,7 @@ impl IdentitySchema {
                 continue;
             }
             for source in &attribute.from {
-                let Some(value) = source.lookup(claims, profile) else {
+                let Some(value) = source.lookup(claims, profile, userinfo) else {
                     continue;
                 };
                 match attribute.kind.conform(value) {
@@ -630,6 +675,10 @@ impl RawSource {
                     .map_err(refuse)?;
                 Ok(Source::Claim { path, condition })
             }
+            ["userinfo"] if self.condition.is_none() => {
+                let path = self.userinfo.expect("checked").parse().map_err(refuse)?;
+                Ok(Source::Userinfo { path })
+            }
             [kind] if self.condition.is_some() => Err(refuse(format!(
                 "`if` applies to a claim source, not to `{kind}`"
             ))),
@@ -711,9 +760,16 @@ impl TryFrom<BTreeMap<String, RawAttribute>> for IdentitySchema {
                     .iter()
                     .any(|source| matches!(source, Source::Profile { .. }))
         });
+        let needs_userinfo = attributes.values().any(|attribute| {
+            attribute
+                .from
+                .iter()
+                .any(|source| matches!(source, Source::Userinfo { .. }))
+        });
         Ok(Self {
             attributes,
             needs_profiles,
+            needs_userinfo,
         })
     }
 }
@@ -769,6 +825,7 @@ pub struct IdentityAuthenticator {
     inner: Arc<dyn Authenticator>,
     schema: Arc<IdentitySchema>,
     profiles: Option<Arc<CachedProfiles>>,
+    userinfo: Option<Arc<Userinfo>>,
 }
 
 impl IdentityAuthenticator {
@@ -783,6 +840,7 @@ impl IdentityAuthenticator {
             inner,
             schema: schema.into(),
             profiles: None,
+            userinfo: None,
         }
     }
 
@@ -798,6 +856,15 @@ impl IdentityAuthenticator {
         self
     }
 
+    /// Ask the identity provider's `userinfo` endpoint, for `userinfo` sources. Without
+    /// it those are always absent. It is asked only when the schema
+    /// [needs it](IdentitySchema::needs_userinfo), only for a bearer token, and never for
+    /// a system principal. See [`userinfo`](crate::userinfo) for what a failure does.
+    pub fn with_userinfo(mut self, userinfo: Arc<Userinfo>) -> Self {
+        self.userinfo = Some(userinfo);
+        self
+    }
+
     /// The schema principals are resolved through.
     pub fn schema(&self) -> &IdentitySchema {
         &self.schema
@@ -809,6 +876,7 @@ impl fmt::Debug for IdentityAuthenticator {
         f.debug_struct("IdentityAuthenticator")
             .field("schema", &self.schema)
             .field("profiles", &self.profiles.is_some())
+            .field("userinfo", &self.userinfo)
             .finish_non_exhaustive()
     }
 }
@@ -826,7 +894,19 @@ impl Authenticator for IdentityAuthenticator {
             }
             _ => None,
         };
-        Ok(self.schema.resolve_with(principal, profile.as_deref()))
+        let userinfo = match (&self.userinfo, credentials) {
+            // A bearer token only: an API key, a signed key or a certificate is no
+            // token to present to the provider.
+            (Some(userinfo), Credentials::JsonWebToken(token))
+                if !principal.is_system() && self.schema.needs_userinfo() =>
+            {
+                userinfo.fetch(token, &principal).await?
+            }
+            _ => None,
+        };
+        Ok(self
+            .schema
+            .resolve_from(principal, profile.as_deref(), userinfo.as_deref()))
     }
 }
 
@@ -1144,9 +1224,14 @@ mod tests {
                 "not a claim path",
             ),
             (
-                json!({ "dept": { "type": "string", "from": [{ "userinfo": "dept" }] } }),
+                json!({ "dept": { "type": "string", "from": [{ "userinfo": "a..b" }] } }),
                 "`dept`",
-                "not supported yet",
+                "not a claim path",
+            ),
+            (
+                json!({ "dept": { "type": "string", "from": [{ "userinfo": "d", "if": "x" }] } }),
+                "`dept`",
+                "`if` applies to a claim source",
             ),
             (
                 json!({ "dept": { "type": "string", "from": [{ "profile": "department" }] } }),
@@ -1430,5 +1515,207 @@ mod tests {
                 .reason(),
             "no"
         );
+    }
+
+    #[test]
+    fn userinfo_takes_its_turn_in_the_order_written() {
+        let schema = schema(json!({
+            "email": { "type": "string", "from": [
+                { "claim": "email", "if": "email_verified" },
+                { "userinfo": "email" },
+            ] },
+            "country": { "type": "string", "from": [{ "userinfo": "address.country" }, { "claim": "c" }] },
+        }));
+        assert!(schema.needs_userinfo());
+        assert!(!schema.needs_profiles());
+        let userinfo = json!({ "sub": "u-1", "email": "info@x", "address": { "country": "DE" } });
+        let userinfo = userinfo.as_object().unwrap();
+        // The verified claim first; userinfo's `address.country` before the claim.
+        let resolved = schema.resolve_from(
+            principal(json!({ "email": "token@x", "email_verified": true, "c": "FR" })),
+            None,
+            Some(userinfo),
+        );
+        assert_eq!(
+            resolved.attribute::<String>("email").as_deref(),
+            Some("token@x")
+        );
+        assert_eq!(
+            resolved.attribute::<String>("country").as_deref(),
+            Some("DE")
+        );
+        // Unverified, userinfo's.
+        let resolved = schema.resolve_from(
+            principal(json!({ "email": "token@x" })),
+            None,
+            Some(userinfo),
+        );
+        assert_eq!(
+            resolved.attribute::<String>("email").as_deref(),
+            Some("info@x")
+        );
+        // Without userinfo, its sources are absent and the next one applies.
+        let resolved = schema.resolve_from(principal(json!({ "c": "FR" })), None, None);
+        assert!(!resolved.has_attribute("email"));
+        assert_eq!(
+            resolved.attribute::<String>("country").as_deref(),
+            Some("FR")
+        );
+        assert_eq!(
+            schema.attribute("country").unwrap().sources()[0].to_string(),
+            "userinfo:address.country"
+        );
+    }
+
+    mod userinfo {
+        use super::*;
+        use crate::remote::test_server::serve;
+        use crate::userinfo::UserinfoConfig;
+        use std::time::Duration;
+
+        /// The inner authenticator: every credential is `u-1`, whose token expires in
+        /// a minute.
+        struct Anyone;
+        #[async_trait]
+        impl Authenticator for Anyone {
+            async fn authenticate(
+                &self,
+                _: &Credentials,
+            ) -> Result<Principal, AuthenticationError> {
+                Ok(Principal::builder("u-1")
+                    .with_attribute("expiration", crate::remote::now() + 60)
+                    .build())
+            }
+        }
+
+        fn resolving(url: &str, required: bool) -> IdentityAuthenticator {
+            let config: UserinfoConfig = serde_json::from_value(json!({
+                "url": format!("{url}/userinfo"),
+                "required": required,
+                "timeout": 1,
+            }))
+            .unwrap();
+            IdentityAuthenticator::new(
+                Arc::new(Anyone),
+                super::schema(json!({
+                    "email": { "type": "string", "from": [{ "userinfo": "email" }] },
+                })),
+            )
+            .with_userinfo(Arc::new(config.load().unwrap()))
+        }
+
+        #[tokio::test]
+        async fn it_enriches_bearer_tokens_only() {
+            let server = serve(Duration::ZERO, |_| {
+                (
+                    200,
+                    "application/json",
+                    json!({ "sub": "u-1", "email": "a@x" }).to_string(),
+                )
+            })
+            .await;
+            let authenticator = resolving(&server.url, false);
+            let principal = authenticator
+                .authenticate(&Credentials::JsonWebToken("opaque".into()))
+                .await
+                .unwrap();
+            assert_eq!(
+                principal.attribute::<String>("email").as_deref(),
+                Some("a@x")
+            );
+            for credentials in [
+                Credentials::ApiKey("k".into()),
+                Credentials::Certificate(jenny_core::domain::ClientCertificate::new(
+                    b"x".to_vec(),
+                    [],
+                )),
+            ] {
+                let principal = authenticator.authenticate(&credentials).await.unwrap();
+                assert!(!principal.has_attribute("email"));
+            }
+            assert_eq!(server.calls(), 1, "never for API keys or certificates");
+
+            // A schema without userinfo sources never calls it.
+            let quiet = IdentityAuthenticator::new(
+                Arc::new(Anyone),
+                super::schema(
+                    json!({ "email": { "type": "string", "from": [{ "claim": "email" }] } }),
+                ),
+            )
+            .with_userinfo(resolving(&server.url, false).userinfo.unwrap());
+            quiet
+                .authenticate(&Credentials::JsonWebToken("other".into()))
+                .await
+                .unwrap();
+            assert_eq!(server.calls(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_failure_is_absent_unless_required_and_neither_the_token_nor_the_answer_is_logged()
+         {
+            use std::sync::Mutex;
+            #[derive(Clone, Default)]
+            struct Captured(Arc<Mutex<Vec<u8>>>);
+            impl std::io::Write for Captured {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    self.0.lock().unwrap().extend_from_slice(buf);
+                    Ok(buf.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let captured = Captured::default();
+            let writer = captured.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+            tracing::callsite::rebuild_interest_cache();
+
+            let down = serve(Duration::ZERO, |_| {
+                (502, "text/plain", "secret-body".into())
+            })
+            .await;
+            let optional = resolving(&down.url, false);
+            let principal = optional
+                .authenticate(&Credentials::JsonWebToken("token-4711".into()))
+                .await
+                .unwrap();
+            assert!(!principal.has_attribute("email"));
+
+            let required = resolving(&down.url, true);
+            let error = required
+                .authenticate(&Credentials::JsonWebToken("token-4711".into()))
+                .await
+                .unwrap_err();
+            assert!(error.is_unavailable());
+            assert_eq!(
+                error.retry_after(),
+                Some(crate::remote::DEFAULT_FAILURE_TTL)
+            );
+
+            let mismatch = serve(Duration::ZERO, |_| {
+                (
+                    200,
+                    "application/json",
+                    json!({ "sub": "u-2", "email": "mallory@x" }).to_string(),
+                )
+            })
+            .await;
+            let principal = resolving(&mismatch.url, true)
+                .authenticate(&Credentials::JsonWebToken("token-4711".into()))
+                .await
+                .unwrap();
+            assert!(!principal.has_attribute("email"));
+
+            let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+            assert!(log.contains("userinfo failed"), "{log}");
+            assert!(log.contains("is discarded"), "{log}");
+            for secret in ["token-4711", "secret-body", "mallory", "u-2"] {
+                assert!(!log.contains(secret), "{secret} in {log}");
+            }
+        }
     }
 }

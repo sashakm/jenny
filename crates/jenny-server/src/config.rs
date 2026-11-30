@@ -111,6 +111,19 @@
 //!     profiles:                   # the per-principal cache of stored profiles
 //!       cache_ttl: 60s
 //!       failure_ttl: 5s
+//!     userinfo:                   # for `{ userinfo: <path> }` sources; bearer tokens only
+//!       url: https://idp.example.com/oauth2/userinfo
+//!       timeout: 2s
+//!       failure_ttl: 5s
+//!       max_cache_ttl: 1h
+//!       required: false           # true: 503 rather than absent attributes
+//!     introspection:              # opaque bearer tokens (RFC 7662): JennyServer::introspection
+//!       url: https://idp.example.com/oauth2/introspect
+//!       client_id: notes
+//!       client_secret_path: /etc/jenny-idp/client-secret   # or JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET
+//!       timeout: 2s
+//!       failure_ttl: 5s
+//!       max_cache_ttl: 1h
 //! applications:
 //!   my-notes:            # your shape, your business
 //!     greeting: "hello"
@@ -743,6 +756,12 @@ pub struct SecurityConfig {
 ///
 /// `profiles` says how long stored profiles
 /// ([`JennyServer::with_profiles`](crate::JennyServer::with_profiles)) are cached.
+///
+/// `userinfo` is the identity provider's endpoint that `{ userinfo: <path> }` sources
+/// read; a schema with one and no `userinfo` stops the service at startup.
+/// `introspection` authenticates opaque bearer tokens
+/// ([`JennyServer::introspection`](crate::JennyServer::introspection)); its client secret
+/// is read at startup, and a missing one stops the service.
 #[cfg(feature = "security")]
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -751,6 +770,11 @@ pub struct IdentityConfig {
     pub attributes: Option<jenny_security::IdentitySchema>,
     /// The cache of stored profiles. See [`jenny_security::profiles`].
     pub profiles: jenny_security::ProfilesConfig,
+    /// The identity provider's `userinfo` endpoint. See [`jenny_security::userinfo`].
+    pub userinfo: Option<jenny_security::UserinfoConfig>,
+    /// The identity provider's token introspection. See
+    /// [`jenny_security::authentication::introspection`].
+    pub introspection: Option<jenny_security::IntrospectionConfig>,
 }
 
 /// The part of the configuration tree the framework itself interprets.

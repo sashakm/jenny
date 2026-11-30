@@ -568,7 +568,7 @@ never carries a value:
 | outbox | `jenny.outbox.lag`, `jenny.outbox.delivered`, `jenny.outbox.failed` |
 | stores | `jenny.store.operation.duration` by table, bucket or graph, operation and outcome |
 | events | `jenny.events.published`, `.delivered`, `.handler_failures`, by event and `bus`/`jetstream` |
-| security | `jenny.auth.failures` by reason, `jenny.authz.denials` by policy id and action |
+| security | `jenny.auth.failures` by reason, `jenny.authz.denials` by policy id and action, `jenny.identity.source.duration` by source (`introspection`, `userinfo`) and outcome |
 | tasks | `jenny.task.duration`, `jenny.task.last_success`, `jenny.task.skipped` |
 | runtime | `jenny.build.info` with both versions |
 
@@ -643,8 +643,8 @@ reads every key to list; see above.)
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced, the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases) |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`) |
+| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced, the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases), `userinfo` (`Userinfo`) and token introspection of opaque tokens (`Introspection`) with per-token caches |
+| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), `security.identity.userinfo` and `security.identity.introspection` (`introspection()`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`) |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding, and `cargo jenny dev` |
 
@@ -904,7 +904,7 @@ security:
         from: [{ claim: realm_access.roles }, { claim: groups }]
       email:
         type: string
-        from: [{ claim: email, if: email_verified }]   # absent unless verified
+        from: [{ claim: email, if: email_verified }, { userinfo: email }]   # else the provider's userinfo
       department:
         type: string
         from: [{ claim: dept }, { profile: department }]   # else what an admin stored
@@ -914,6 +914,13 @@ security:
     profiles:
       cache_ttl: 60s
       failure_ttl: 5s
+    userinfo:                                          # for `userinfo` sources, bearer tokens only
+      url: https://idp.example.com/oauth2/userinfo
+      required: false                                  # true: 503 rather than absent attributes
+    introspection:                                     # opaque bearer tokens (RFC 7662)
+      url: https://idp.example.com/oauth2/introspect
+      client_id: notes
+      client_secret_path: /etc/jenny-idp/client-secret
 ```
 
 Resolve principals through it with `server.identity_authenticator(authenticator)`, and
@@ -937,6 +944,15 @@ signed keys), gated by Cedar's `"read-own-profile"`/`"write-own-profile"` on
 `Profile::"<id>"`; admins write either map through `server.user_profiles()` from routes
 of their own, gated by `"write-profile"`.
 
+A bearer token that is not a JWS is opaque: with `introspection`, give
+`server.introspection()` to `AuthenticationConfig::with_introspection_enabled`, and the
+provider's answer authenticates it (its `sub` the id, its fields the claims). Both calls
+time out after 2 s, are cached per token (SHA-256) until its `exp`, at most an hour, with
+one call for concurrent requests, and remember a failure for 5 s; nothing is served past
+its cache time. A failed `userinfo` leaves its attributes absent, so a policy needing one
+denies; a `required` one, and introspection always, answer 503 with `Retry-After`
+(`AuthenticationError::Unavailable`).
+
 ## Roadmap
 
 What comes next is written up as ADRs. Most have the status *Proposed*: the need is
@@ -948,7 +964,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | **Day 2** | | |
 | [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON | ADR-005, ADR-011 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
-| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), the rest to be built by [#41](https://github.com/sashakm/jenny/issues/41) and [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
+| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys to be built by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |
 | [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), and TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
