@@ -1,7 +1,8 @@
 {{- /*
-Certificates cert-manager issues, one per use, against any issuer: an Issuer, a
-ClusterIssuer, or an external one such as step-issuer's StepClusterIssuer. The Secret
-each writes has tls.crt, tls.key and ca.crt, the layout the dev PKI writes too.
+Certificates cert-manager issues, one per use (the NATS client's, the listeners'),
+against any issuer: an Issuer, a ClusterIssuer, or an external one such as
+step-issuer's StepClusterIssuer. The Secret each writes has tls.crt, tls.key and
+ca.crt, the layout the dev PKI writes too.
 */}}
 {{- if eq (dig "tls" "mode" "none" .Values.AsMap) "certManager" }}
 {{- $cm := .Values.tls.certManager }}
@@ -24,6 +25,42 @@ spec:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   usages: [client auth, digital signature]
+  duration: {{ $cm.duration }}
+  renewBefore: {{ $cm.renewBefore }}
+  privateKey:
+    algorithm: {{ $cm.privateKey.algorithm }}
+    size: {{ $cm.privateKey.size }}
+    encoding: PKCS8
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ required "tls.certManager.issuerRef.name: the issuer to request certificates from" $cm.issuerRef.name }}
+    kind: {{ $cm.issuerRef.kind }}
+    group: {{ $cm.issuerRef.group }}
+{{- end }}
+{{- if include "jenny.listenerTlsSecret" . }}
+{{- $fullname := include "jenny.fullname" . }}
+{{- $names := list $fullname (printf "%s.%s" $fullname .Release.Namespace) (printf "%s.%s.svc" $fullname .Release.Namespace) (printf "%s.%s.svc.cluster.local" $fullname .Release.Namespace) }}
+{{- $names = concat $names (.Values.route.hostnames | default list) (.Values.tls.listeners.dnsNames | default list) | uniq }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $fullname }}-tls
+  labels:
+    {{- include "jenny.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "jenny.listenerTlsSecret" . }}
+  # The listeners' certificate (server.tls, server.management.tls): the Service's names,
+  # for callers in the cluster and a gateway that re-encrypts, and the route's hostnames,
+  # for TLS passed through to the pod.
+  dnsNames:
+    {{- toYaml $names | nindent 4 }}
+  usages:
+    - server auth
+    - digital signature
+    {{- if eq $cm.privateKey.algorithm "RSA" }}
+    - key encipherment
+    {{- end }}
   duration: {{ $cm.duration }}
   renewBefore: {{ $cm.renewBefore }}
   privateKey:

@@ -383,12 +383,7 @@ pub fn plan_project(
                     .any(|feature| features.has(feature)),
         )
         .flag("jenny_path", jenny_checkout.is_some())
-        .flag("dev_tls", dev_tls)
-        // Whether the chart has a certificate to use: NATS's or Postgres's CA bundle.
-        .flag(
-            "chart_tls",
-            features.has("messaging") || features.has("persistence"),
-        );
+        .flag("dev_tls", dev_tls);
     if let Some(checkout) = jenny_checkout {
         bindings = bindings.set("jenny_path", checkout.display().to_string());
     }
@@ -1393,7 +1388,6 @@ mod tests {
                 "\nmessaging:\n",
                 "\nobjects:\n",
                 "\ntelemetry:\n",
-                "\ntls:\n",
                 "\n  nats:\n    enabled: true\n",
                 "\n  trust:\n",
             ] {
@@ -1412,20 +1406,26 @@ mod tests {
             ] {
                 assert!(readme.contains(expected), "{expected:?} in the README");
             }
-            // step-issuer is in the dev PKI's section too, which every project has.
-            for expected in ["kind: ClusterIssuer\n", "StepClusterIssuer"] {
-                assert_eq!(readme.contains(expected), all, "{expected:?} in the README");
+            for expected in [
+                "kind: ClusterIssuer\n",
+                "StepClusterIssuer",
+                "tls.listeners.enabled",
+                "BackendTLSPolicy",
+                "TLSRoute",
+            ] {
+                assert!(readme.contains(expected), "{expected:?} in the README");
             }
+            assert!(values.contains("\ntls:\n"), "{values}");
         }
     }
 
     #[test]
-    fn the_chart_offers_tls_only_with_something_to_use_it_for() {
+    fn the_chart_offers_tls_for_the_listeners_and_whatever_else_uses_it() {
         for (features, tls, nats, trust_fallback) in [
             ("persistence", true, false, false),
             ("messaging", true, true, false),
             ("persistence,messaging", true, true, true),
-            ("objects,security,telemetry", false, false, false),
+            ("objects,security,telemetry", true, false, false),
         ] {
             let plan = plan_project(
                 "/tmp/does-not-matter",
@@ -1441,6 +1441,14 @@ mod tests {
             let values = plan.contents("deploy/helm/my-notes/values.yaml").unwrap();
             assert_eq!(values.contains("\ntls:\n"), tls, "{features}");
             assert_eq!(values.contains("\n  nats:\n"), nats, "{features}");
+            assert!(
+                values.contains("\n  listeners:\n    enabled: false\n"),
+                "the listeners' certificate is asked for: {features}"
+            );
+            assert_eq!(
+                values.contains("\n  trust:\n"),
+                features.contains("persistence")
+            );
             assert_eq!(
                 values.contains("else the ca.crt of the NATS client certificate"),
                 trust_fallback,

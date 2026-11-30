@@ -77,7 +77,11 @@ service:
   type: ClusterIP
   annotations: {}
 
-# What publishes the API port: an HTTPRoute (Gateway API), an Ingress, or nothing.
+# What publishes the API port: an HTTPRoute (Gateway API), an Ingress, or nothing. TLS
+# ends at the gateway, which sends plain HTTP to the pod, or, with tls.listeners
+# enabled, re-encrypts: a BackendTLSPolicy for the Service (Gateway API) or, with
+# ingress-nginx, `nginx.ingress.kubernetes.io/backend-protocol: HTTPS` in annotations.
+# TLS passthrough to the pod (a TLSRoute) is not rendered: see templates/route.yaml.
 route:
   kind: httproute  # httproute | ingress | none
   hostnames: []
@@ -102,6 +106,9 @@ serviceMonitor:
   enabled: false
   interval: 30s
   labels: {}
+  # When the scraped port serves HTTPS (tls.listeners). Empty: the issuer's CA, from
+  # the listeners' Secret's ca.crt, and serverName <fullname>.<namespace>.svc.
+  tlsConfig: {}
   # With server.endpoints.metrics.auth set in config.yaml:
   # basicAuth:
   #   username: { name: {{project_kebab}}-metrics, key: username }
@@ -155,7 +162,6 @@ telemetry:
     # e.g. http://alloy.monitoring.svc:4317
     endpoint: ""
 {{/if}}
-{{#if chart_tls}}
 
 # Certificates, issued by cert-manager or taken from Secrets you manage. Either way a
 # Secret holds tls.crt, tls.key and ca.crt, mounted read-only as a directory; jenny
@@ -206,5 +212,33 @@ tls:
     existingConfigMap: ""
     key: ca.crt
 {{/if}}
-  # The listeners' own certificates (server.tls) are not issued by this chart yet.
-{{/if}}
+  # The listeners' certificate (server.tls, server.management.tls), mounted at
+  # /etc/tls/server: HTTPS on the API port, and on the management port unless
+  # management.tls is false. Probes, and the ServiceMonitor, then use HTTPS. Issued for
+  # the Service's names (<fullname>, …, <fullname>.<namespace>.svc.cluster.local) and
+  # route.hostnames, for a gateway that re-encrypts or passes TLS through. The issuer
+  # must be able to sign cluster-internal names: a private CA, not ACME.
+  listeners:
+    enabled: false
+    # With mode existingSecret: the Secret to mount (tls.crt, tls.key, ca.crt).
+    existingSecret: ""
+    # More DNS names for the certificate.
+    dnsNames: []
+    # Client certificates, per listener: none | optional (anonymous callers too) |
+    # required. They are checked against clientCa, a Secret or a ConfigMap of yours, or
+    # unnamed, against the ca.crt of the listeners' Secret: the issuer's CA.
+    api:
+      clientAuth: none
+      clientCa:
+        existingSecret: ""
+        existingConfigMap: ""
+        key: ca.crt
+    management:
+      tls: true
+      # The kubelet's probes present no certificate: `required` is refused here
+      # (and on the API port, when management.enabled is false).
+      clientAuth: none
+      clientCa:
+        existingSecret: ""
+        existingConfigMap: ""
+        key: ca.crt

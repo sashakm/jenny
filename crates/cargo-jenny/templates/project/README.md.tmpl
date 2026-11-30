@@ -307,7 +307,6 @@ telemetry:
     endpoint: http://alloy.monitoring.svc:4317
 {{/if}}
 ```
-{{#if chart_tls}}
 
 ### Certificates from cert-manager
 
@@ -351,9 +350,38 @@ spec:
 A cluster that runs [step-ca](https://smallstep.com/docs/step-ca/), the CA of the dev
 PKI, issues through smallstep's [step-issuer](https://github.com/smallstep/step-issuer):
 `issuerRef: { name: step-issuer, kind: StepClusterIssuer, group: certmanager.step.sm }`.
+{{#if persistence}}
 To trust a bundle that [trust-manager](https://cert-manager.io/docs/trust/trust-manager/)
 distributes, name its ConfigMap in `tls.trust.existingConfigMap`.
 {{/if}}
+
+With `tls.listeners.enabled`, the service serves HTTPS itself (`server.tls`, and
+`server.management.tls` unless `tls.listeners.management.tls: false`), with a
+certificate for the Service's names and `route.hostnames`, mounted at
+`/etc/tls/server`; the probes switch to HTTPS. Each listener can ask for client
+certificates (`clientAuth: optional` or `required`), checked against the issuer's CA or
+a `clientCa` Secret or ConfigMap you name. The kubelet presents none, so the probed
+port refuses `required`:
+
+```yaml
+tls:
+  mode: certManager
+  certManager:
+    issuerRef: { name: internal-ca, kind: ClusterIssuer, group: cert-manager.io }
+  listeners:
+    enabled: true
+    api:
+      clientAuth: optional          # asks for a certificate; callers without one are served too
+    management:
+      clientAuth: optional
+      clientCa: { existingConfigMap: ops-ca }
+```
+
+Public TLS still ends at the gateway by default. To the pod it is then plain HTTP, or,
+with the listeners' certificate, HTTPS that the gateway re-encrypts: a `BackendTLSPolicy`
+(Gateway API) or `nginx.ingress.kubernetes.io/backend-protocol: HTTPS` (ingress-nginx).
+The alternative, TLS passed through to the pod by SNI (a `TLSRoute`), is documented in
+`templates/route.yaml` and not rendered: set `route.kind: none` and add your own.
 
 ## Adding a resource
 

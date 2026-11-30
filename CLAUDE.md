@@ -61,7 +61,7 @@ just test-cli           # scaffold a default project; it must build, test and li
 just test-cli-features  # the same once per optional feature and once per --idp (slow; shared target dir)
 just test-image         # build the generated Containerfile (default, all features) and probe it (docker)
 just test-chart         # helm lint/template the generated chart with several value sets, kubeconform -strict, yq asserts (docker)
-just test-dev-env       # `cargo jenny dev` on an all-features project, --no-dev-tls then the dev PKI: ready, TLS enforced, rotation, restart on an edit, --down; per --idp (keycloak dex; `zitadel` on request) tokens accepted and refused (docker, slow)
+just test-dev-env       # `cargo jenny dev` on an all-features project, --no-dev-tls then the dev PKI: ready, TLS enforced (HTTPS, mTLS on the management port), rotation of both app certificates, restart on an edit, --down; per --idp (keycloak dex; `zitadel` on request) tokens accepted and refused (docker, slow)
 just test-postgres      # database tests + the example against a disposable Postgres 18 (docker)
 just test-nats          # key-value, TLS, inbound and lease tests + the example against two disposable NATS (docker)
 just test-objects       # object-storage tests + the example against a disposable S3 (RustFS, docker)
@@ -232,7 +232,7 @@ check publishability. Details: `RELEASING.md`.
 ## Known gaps (not yet built, recorded in ADRs)
 
 Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 024, 025, 028 to
-030), plus ADR-027 and ADR-034, which are Accepted, built by #31–#35 and to be completed by #36; all are
+030); ADR-027 and ADR-034 are Accepted and built by #31–#36 (ADR-027's platform chart is deferred); all are
 indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in

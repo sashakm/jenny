@@ -18,6 +18,20 @@ spec:
     - port: {{ include "jenny.frameworkPort" . }}
       path: {{ $framework }}/metrics
       interval: {{ .Values.serviceMonitor.interval }}
+      {{- if include "jenny.frameworkTls" . }}
+      scheme: https
+      tlsConfig:
+        {{- with .Values.serviceMonitor.tlsConfig }}
+        {{- toYaml . | nindent 8 }}
+        {{- else }}
+        # The issuer's CA, from the listeners' Secret, and the name it certifies.
+        ca:
+          secret:
+            name: {{ include "jenny.listenerTlsSecret" . }}
+            key: ca.crt
+        serverName: {{ printf "%s.%s.svc" (include "jenny.fullname" .) .Release.Namespace }}
+        {{- end }}
+      {{- end }}
       {{- with .Values.serviceMonitor.basicAuth }}
       basicAuth:
         {{- toYaml . | nindent 8 }}

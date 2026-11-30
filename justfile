@@ -241,7 +241,9 @@ test-image:
 # all-features project. `helm lint --strict`, then `helm template` with several value
 # sets, each checked against the Kubernetes and CRD schemas by `kubeconform -strict` and
 # asserted on with `yq`: no Secret ever, the security context, one route of the kind
-# asked for, the Certificate's issuerRef, the ServiceMonitor only where its CRD exists.
+# asked for, the Certificate's issuerRef, the ServiceMonitor only where its CRD exists,
+# and the listeners' certificate (`tls.listeners`): its names, mounts, `server.tls`, the
+# client CAs per listener, probes over HTTPS, and no `required` on the probed port.
 # The tools run as pinned containers; containers may have no network (the sandbox's do
 # not), so the schemas are fetched on the host, once, into target/test-chart-schemas,
 # from pinned commits. The projects go under `target/`, where a sandboxed docker can
@@ -384,6 +386,75 @@ test-chart:
       "management /j/metrics"
     render monitor-without-crd --set serviceMonitor.enabled=true
     expect '[select(.kind == "ServiceMonitor")] | length' 0
+
+    # The listeners' certificate from cert-manager: HTTPS on both ports, the probes and
+    # the ServiceMonitor follow, the management port asks for client certificates from
+    # the issuer's CA.
+    listeners=(--set tls.mode=certManager --set tls.certManager.issuerRef.name=ca
+               --set tls.listeners.enabled=true --set 'route.hostnames={api.example.com}'
+               --set tls.listeners.dnsNames={internal.example.com}
+               --set tls.listeners.management.clientAuth=optional)
+    [ "$features" != default ] && listeners+=(--set tls.nats.enabled=false)
+    helm lint --strict /chart "${listeners[@]}"
+    render listeners "${listeners[@]}" --set serviceMonitor.enabled=true \
+      --api-versions monitoring.coreos.com/v1
+    expect '[select(.kind == "Certificate")] | length' 1
+    expect 'select(.kind == "Certificate") | .spec | [.secretName, (.dnsNames | join(" ")), (.usages | join(","))] | join(" | ")' \
+      "svc-$name-tls | svc-$name svc-$name.apps svc-$name.apps.svc svc-$name.apps.svc.cluster.local api.example.com internal.example.com | server auth,digital signature"
+    expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "listener-tls") | .secret.secretName' "svc-$name-tls"
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].volumeMounts[] | select(.name == "listener-tls") | [.mountPath, .readOnly] | join(" ")' \
+      "/etc/tls/server true"
+    expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.tls | to_entries | map(.key + "=" + .value) | join(" ")' \
+      "cert=/etc/tls/server/tls.crt key=/etc/tls/server/tls.key"
+    expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.management.tls | [.cert, .client_ca, .client_auth] | join(" ")' \
+      "/etc/tls/server/tls.crt /etc/tls/server/ca.crt optional"
+    expect '[select(.kind == "Deployment") | .spec.template.spec.containers[0] | (.startupProbe, .livenessProbe, .readinessProbe) | .httpGet | .port + " " + .scheme] | unique | join(",")' \
+      "management HTTPS"
+    expect 'select(.kind == "ServiceMonitor") | .spec.endpoints[0] | [.scheme, .tlsConfig.ca.secret.name, .tlsConfig.serverName] | join(" ")' \
+      "https svc-$name-tls svc-$name.apps.svc"
+    expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
+      "http=https,management=https"
+
+    # From Secrets of your own, without TLS on the management port, and the API's
+    # client CA from a ConfigMap.
+    render listeners-existingSecret --set tls.mode=existingSecret --set tls.listeners.enabled=true \
+      --set tls.listeners.existingSecret=listener --set tls.listeners.management.tls=false \
+      --set tls.listeners.api.clientAuth=required --set tls.listeners.api.clientCa.existingConfigMap=clients \
+      --set tls.listeners.api.clientCa.key=bundle.pem $( [ "$features" != default ] && echo --set tls.nats.existingSecret=nats-client )
+    expect '[select(.kind == "Certificate")] | length' 0
+    expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "listener-tls") | .secret.secretName' listener
+    expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "client-ca-api") | .configMap | .name + " " + .items[0].key + " " + .items[0].path' \
+      "clients bundle.pem ca.crt"
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].volumeMounts[] | select(.name == "client-ca-api") | .mountPath' /etc/tls/client-ca-api
+    expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.tls | [.client_ca, .client_auth] | join(" ")' \
+      "/etc/tls/client-ca-api/ca.crt required"
+    expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.management | has("tls")' false
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].readinessProbe.httpGet.scheme' HTTP
+    expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
+      "http=https,management="
+
+    # Without a management port the probes go to the API port, over HTTPS; the
+    # management listener's own client CA comes from a Secret.
+    render listeners-one-port "${listeners[@]}" --set management.enabled=false
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].readinessProbe.httpGet | .port + " " + .scheme' "http HTTPS"
+    expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server | has("management")' false
+    render listeners-management-ca "${listeners[@]}" --set tls.listeners.management.clientCa.existingSecret=ops-ca
+    expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "client-ca-management") | .secret.secretName' ops-ca
+    expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.management.tls.client_ca' \
+      /etc/tls/client-ca-management/ca.crt
+
+    # The kubelet presents no client certificate, so the probed port cannot require one.
+    refuse "tls.listeners.management.clientAuth: required refuses the kubelet" "${listeners[@]}" \
+      --set tls.listeners.management.clientAuth=required
+    refuse "tls.listeners.api.clientAuth: required refuses the kubelet" "${listeners[@]}" \
+      --set management.enabled=false --set tls.listeners.api.clientAuth=required
+    refuse "tls.listeners.api.clientAuth must be" "${listeners[@]}" --set management.enabled=false \
+      --set tls.listeners.api.clientAuth=sometimes
+    refuse "tls.listeners.enabled needs tls.mode" --set tls.listeners.enabled=true
+    refuse "not both" "${listeners[@]}" --set tls.listeners.management.clientCa.existingSecret=a \
+      --set tls.listeners.management.clientCa.existingConfigMap=b
+    refuse "tls.listeners.existingSecret" --set tls.mode=existingSecret --set tls.listeners.enabled=true \
+      $( [ "$features" != default ] && echo --set tls.nats.existingSecret=nats-client )
 
     [ "$features" = default ] && continue
 
