@@ -696,6 +696,7 @@ impl IdentityAuthenticator {
         }
     }
 
+    /// The schema principals are resolved through.
     pub fn schema(&self) -> &IdentitySchema {
         &self.schema
     }
