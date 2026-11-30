@@ -593,7 +593,8 @@ impl TryFrom<BTreeMap<String, RawAttribute>> for IdentitySchema {
             }
             if !is_identifier(&name) {
                 return Err(refuse(
-                    "not a name Cedar can read (letters, digits and `_`, not starting with a digit)"
+                    "not a name Cedar can read (letters, digits and `_`, not starting with a digit \
+                     or `__`)"
                         .into(),
                 ));
             }
@@ -629,7 +630,12 @@ impl TryFrom<BTreeMap<String, RawAttribute>> for IdentitySchema {
     }
 }
 
+/// Letters, digits and `_`, not starting with a digit, and not with `__`, which Cedar's
+/// JSON entity format reserves for its escapes (`__entity`).
 fn is_identifier(name: &str) -> bool {
+    if name.starts_with("__") {
+        return false;
+    }
     let mut chars = name.chars();
     chars
         .next()
@@ -677,6 +683,12 @@ pub struct IdentityAuthenticator {
 }
 
 impl IdentityAuthenticator {
+    /// `inner`'s principals, resolved through `schema`.
+    ///
+    /// Wrap an authenticator once. An `inner` that already resolves through a schema
+    /// would hand this one only the declared attributes, so a source naming a claim that
+    /// is not itself declared (`if: email_verified`, `claim: realm_access.roles`) would
+    /// find nothing the second time.
     pub fn new(inner: Arc<dyn Authenticator>, schema: impl Into<Arc<IdentitySchema>>) -> Self {
         Self {
             inner,
@@ -1055,6 +1067,16 @@ mod tests {
                 json!({ "dept": { "type": { "record": { "a-b": "string" } }, "from": [{ "claim": "d" }] } }),
                 "`dept`",
                 "record field `a-b`",
+            ),
+            (
+                json!({ "__dept": { "type": "string", "from": [{ "claim": "d" }] } }),
+                "`__dept`",
+                "not a name",
+            ),
+            (
+                json!({ "dept": { "type": { "record": { "__entity": "string" } }, "from": [{ "claim": "d" }] } }),
+                "`dept`",
+                "record field `__entity`",
             ),
         ];
         for (declared, attribute, reason) in cases {
