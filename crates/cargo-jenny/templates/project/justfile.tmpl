@@ -9,17 +9,17 @@ test:
     cargo test
 
 run:
-    cargo run -- --config-path config.yaml
+    {{host_run}}cargo run -- --config-path config.yaml
 {{#if persistence}}
 
 # Run against the Postgres from `just up`; `/j/health/ready` then reports it.
 {{#if dev_tls}}
 # Over TLS, verifying its certificate against the dev CA's root.
 run-postgres:
-    JENNY__PERSISTENCE__POSTGRES__URL='postgres://{{project_snake}}:{{project_snake}}@localhost:5432/{{project_snake}}?sslmode=verify-full&sslrootcert=.dev/certs/app/ca.crt' cargo run -- --config-path config.yaml
+    {{host_run}}JENNY__PERSISTENCE__POSTGRES__URL='postgres://{{project_snake}}:{{project_snake}}@localhost:5432/{{project_snake}}?sslmode=verify-full&sslrootcert=.dev/certs/app/ca.crt' cargo run -- --config-path config.yaml
 {{else}}
 run-postgres:
-    JENNY__PERSISTENCE__POSTGRES__URL=postgres://{{project_snake}}:{{project_snake}}@localhost:5432/{{project_snake}} cargo run -- --config-path config.yaml
+    {{host_run}}JENNY__PERSISTENCE__POSTGRES__URL=postgres://{{project_snake}}:{{project_snake}}@localhost:5432/{{project_snake}} cargo run -- --config-path config.yaml
 {{/if}}
 {{/if}}
 {{#if messaging}}
@@ -31,10 +31,10 @@ run-postgres:
 # longer runs, `docker compose up -d certs-renew` renews it in place, and the service
 # picks the new one up.
 run-nats:
-    JENNY__MESSAGING__NATS__URL=tls://localhost:4222 JENNY__MESSAGING__NATS__TLS__CA=.dev/certs/app/ca.crt JENNY__MESSAGING__NATS__TLS__CERT=.dev/certs/app/tls.crt JENNY__MESSAGING__NATS__TLS__KEY=.dev/certs/app/tls.key cargo run -- --config-path config.yaml
+    {{host_run}}JENNY__MESSAGING__NATS__URL=tls://localhost:4222 JENNY__MESSAGING__NATS__TLS__CA=.dev/certs/app/ca.crt JENNY__MESSAGING__NATS__TLS__CERT=.dev/certs/app/tls.crt JENNY__MESSAGING__NATS__TLS__KEY=.dev/certs/app/tls.key cargo run -- --config-path config.yaml
 {{else}}
 run-nats:
-    JENNY__MESSAGING__NATS__URL=nats://localhost:4222 cargo run -- --config-path config.yaml
+    {{host_run}}JENNY__MESSAGING__NATS__URL=nats://localhost:4222 cargo run -- --config-path config.yaml
 {{/if}}
 {{/if}}
 {{#if objects}}
@@ -42,9 +42,13 @@ run-nats:
 # Run with the object store from `just up`: `build` takes it from `server.objects()`
 # instead of memory, and `/j/health/ready` reports it.
 run-objects:
-    JENNY__OBJECTS__URL=s3://{{project_kebab}} AWS_ENDPOINT=http://localhost:9000 AWS_ALLOW_HTTP=true AWS_REGION=us-east-1 AWS_ACCESS_KEY_ID={{project_snake}} AWS_SECRET_ACCESS_KEY={{project_snake}}-secret cargo run -- --config-path config.yaml
+    {{host_run}}JENNY__OBJECTS__URL=s3://{{project_kebab}} AWS_ENDPOINT=http://localhost:9000 AWS_ALLOW_HTTP=true AWS_REGION=us-east-1 AWS_ACCESS_KEY_ID={{project_snake}} AWS_SECRET_ACCESS_KEY={{project_snake}}-secret cargo run -- --config-path config.yaml
 {{/if}}
 
+{{#if idp}}
+{{idp_just}}
+
+{{/if}}
 # Development dependencies (Postgres, collector, ...), for `just run` on the host.
 {{#if dev_tls}}
 # Also issues their certificates, and the app's, into .dev/certs/.

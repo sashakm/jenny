@@ -1,0 +1,26 @@
+  # The dev identity provider (ADR-034): Keycloak, with the realm in
+  # deploy/dev/keycloak/realm.json imported on its first start. Tokens name it as
+  # http://localhost:8180/realms/{{project_kebab}}, the address your browser and `just
+  # token` use; the service fetches its keys from http://keycloak:8080 instead. The admin
+  # console is at http://localhost:8180/admin (admin / admin). For development only:
+  # every password and secret here is public.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: http://localhost:8180
+      # Requests from other containers (the service's key fetches) keep their own host.
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./deploy/dev/keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:8180:8080"
+    healthcheck:
+      # The image has no curl or wget; bash talks HTTP to the management port itself.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 5s
+      timeout: 3s
+      retries: 60

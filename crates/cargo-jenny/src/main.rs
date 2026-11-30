@@ -9,10 +9,12 @@
 //! ```text
 //! cargo jenny new my-notes --features persistence,messaging
 //! cargo jenny add resource order
+//! cargo jenny add idp keycloak   # a dev identity provider, and tokens on the API
 //! cargo jenny dev            # the dependencies and the service, in containers
 //! ```
 
 mod dev;
+mod idp;
 mod names;
 mod scaffold;
 mod template;
@@ -22,8 +24,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 
+use idp::Idp;
 use names::{ProjectNames, ResourceNames};
-use scaffold::{Features, plan_project, plan_project_test, plan_resource};
+use scaffold::{Features, Plan, plan_project, plan_project_test, plan_resource};
 
 /// Cargo invokes `cargo-jenny jenny <args>`, so the outer level swallows that first
 /// `jenny`. Running the binary directly works too.
@@ -88,6 +91,11 @@ struct NewArgs {
     #[arg(long)]
     no_dev_tls: bool,
 
+    /// A dev identity provider in compose.yaml, pre-seeded with clients and the users
+    /// alice and bob, whose tokens the API's routes then require. Implies `security`.
+    #[arg(long, value_enum)]
+    idp: Option<Idp>,
+
     /// Print what would be written, without writing it.
     #[arg(long)]
     dry_run: bool,
@@ -97,6 +105,25 @@ struct NewArgs {
 enum AddCommand {
     /// Add a resource: aggregate, store port, use cases, REST routes and tests.
     Resource(AddResourceArgs),
+    /// Add a dev identity provider to compose.yaml, its seed files under deploy/dev/, its
+    /// configuration to config.yaml and a `token` recipe to the justfile. Prints the
+    /// src/lib.rs wiring rather than editing it.
+    Idp(AddIdpArgs),
+}
+
+#[derive(Args)]
+struct AddIdpArgs {
+    /// The identity provider.
+    #[arg(value_enum)]
+    name: Idp,
+
+    /// The project root. Defaults to the current directory.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+
+    /// Print what would be written, without writing it.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Args)]
@@ -122,6 +149,7 @@ fn main() -> Result<()> {
     match cli.command {
         Command::New(args) => new_project(args),
         Command::Add(AddCommand::Resource(args)) => add_resource(args),
+        Command::Add(AddCommand::Idp(args)) => add_idp(args),
         Command::Dev(args) => {
             let cwd = std::env::current_dir().context("reading the current directory")?;
             dev::run(&args, &cwd, &mut dev::SystemRunner::new()?)
@@ -132,7 +160,11 @@ fn main() -> Result<()> {
 fn new_project(args: NewArgs) -> Result<()> {
     let project = ProjectNames::parse(&args.name)?;
     let resource = ResourceNames::parse(&args.resource)?;
-    let features = Features::parse(&args.features)?;
+    let mut features = Features::parse(&args.features)?;
+    // The provider's tokens are checked by jenny-security, as `graph` needs `persistence`.
+    if args.idp.is_some() {
+        features.insert("security");
+    }
 
     let root = args.path.unwrap_or_else(|| PathBuf::from(&project.kebab));
     if root.exists() && root.read_dir().is_ok_and(|mut d| d.next().is_some()) {
@@ -170,8 +202,9 @@ fn new_project(args: NewArgs) -> Result<()> {
         &dependency,
         checkout.as_deref(),
         !args.no_dev_tls,
+        args.idp,
     )?;
-    plan_project_test(&mut plan, &project, &resource, &features)?;
+    plan_project_test(&mut plan, &project, &resource, &features, args.idp)?;
 
     if args.dry_run {
         report(&plan);
@@ -187,6 +220,13 @@ fn new_project(args: NewArgs) -> Result<()> {
     println!("  just test");
     println!("  cargo jenny dev   # the service and its dependencies, in containers");
     println!("  just run          # or the service on the host");
+    if let Some(idp) = args.idp {
+        println!();
+        println!(
+            "The API takes tokens from {} (compose.yaml): `just token` gets one for alice.",
+            idp.name()
+        );
+    }
     Ok(())
 }
 
@@ -233,6 +273,147 @@ fn add_resource(args: AddResourceArgs) -> Result<()> {
          left for you to edit rather than rewritten by a generator."
     );
     Ok(())
+}
+
+/// `cargo jenny add idp`: the same compose services, seed files, configuration and
+/// `token` recipe `new --idp` writes, added to a project by editing text, so its
+/// comments stay. Running it again adds only what is missing; a second, different
+/// provider is refused. Nothing is written unless every edit can be made.
+fn add_idp(args: AddIdpArgs) -> Result<()> {
+    let root = &args.path;
+    let manifest = root.join("Cargo.toml");
+    if !manifest.exists() {
+        bail!(
+            "{} does not look like a cargo project (no Cargo.toml)",
+            root.display()
+        );
+    }
+    let project = project_name_from(&manifest)?;
+    let idp = args.name;
+    let bindings = scaffold::idp_bindings(&project, idp)?;
+    let fragment = |key: &str| bindings.get(key).unwrap_or_default().to_string();
+
+    let read = |name: &str| {
+        let path = root.join(name);
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
+    };
+    let compose = read("compose.yaml").context(
+        "`add idp` adds to the dev environment's compose.yaml, which this project does not have",
+    )?;
+    let existing = idp::existing(&compose);
+    idp::ensure_compatible(existing, idp)?;
+
+    // (file, new contents) for files that exist, decided before anything is written.
+    let mut changes: Vec<(&str, String)> = Vec::new();
+    let mut compose_now = compose.clone();
+    if existing.is_none() {
+        compose_now = idp::insert_compose_services(&compose_now, &fragment("idp_compose"))
+            .with_context(|| {
+                format!(
+                    "add these services under `services:` by hand:\n\n{}",
+                    fragment("idp_compose")
+                )
+            })?;
+    }
+    if let Some(updated) = idp::add_no_proxy(&compose_now, idp) {
+        compose_now = updated;
+    }
+    if compose_now != compose {
+        changes.push(("compose.yaml", compose_now));
+    }
+
+    let config = read("config.yaml")?;
+    let block = fragment("idp_config");
+    match idp::insert_config_block(&config, &project, &block).with_context(|| {
+        format!(
+            "add this to `applications.{}` by hand:\n\n{block}",
+            project.kebab
+        )
+    })? {
+        Some(updated) => changes.push(("config.yaml", updated)),
+        None if existing.is_none() => println!(
+            "config.yaml already has `applications.{}.authentication`; left as it is",
+            project.kebab
+        ),
+        None => {}
+    }
+
+    if let Ok(justfile) = read("justfile")
+        && !idp::has_recipe(&justfile, "token")
+    {
+        changes.push((
+            "justfile",
+            format!("{}\n\n{}\n", justfile.trim_end(), fragment("idp_just")),
+        ));
+    }
+
+    let mut plan = Plan::new(root);
+    for (path, contents) in idp::seed_files(idp, &bindings)? {
+        if !root.join(path).exists() {
+            plan.add(path, contents);
+        }
+    }
+
+    if changes.is_empty() && plan.paths().is_empty() {
+        println!("This project already has {}; nothing to add.", idp.name());
+    } else if args.dry_run {
+        for (path, _) in &changes {
+            println!("  {path} (changed)");
+        }
+        report(&plan);
+        return Ok(());
+    } else {
+        plan.write()?;
+        for (path, contents) in &changes {
+            let path = root.join(path);
+            std::fs::write(&path, contents)
+                .with_context(|| format!("writing {}", path.display()))?;
+        }
+        println!("Added the dev identity provider `{}`", idp.name());
+        for (path, _) in &changes {
+            println!("  {path} (changed)");
+        }
+        report(&plan);
+    }
+
+    let manifest = std::fs::read_to_string(&manifest).unwrap_or_default();
+    if let Some(line) = idp::jenny_line_without_security(&manifest) {
+        println!();
+        println!("Cargo.toml's jenny has no `security` feature, which checks the tokens. Make it:");
+        println!();
+        println!("    {}", with_security(line));
+    }
+    println!();
+    println!("Wire it up in src/lib.rs, so the API's routes require its tokens:");
+    println!();
+    println!("{}", idp::wiring(&project));
+    println!();
+    println!(
+        "Requests in your tests then need credentials too: a project generated with\n\
+         `cargo jenny new --idp` shows how (`build_with` and tests/api_test.rs). A service\n\
+         run on the host fetches the keys from localhost; prefix its command with\n\n    {}\n\n\
+         and a dev container starts the provider once `{}` is in\n\
+         .devcontainer/devcontainer.json's `runServices`. `just token` gets a token for alice.",
+        fragment("host_run").trim_end(),
+        fragment("idp_entry"),
+    );
+    Ok(())
+}
+
+/// A `jenny = …` dependency line with `security` among its features.
+fn with_security(line: &str) -> String {
+    if let Some((before, after)) = line.split_once("features = [") {
+        let separator = if after.trim_start().starts_with(']') {
+            ""
+        } else {
+            ", "
+        };
+        format!("{before}features = [\"security\"{separator}{after}")
+    } else if let Some(open) = line.strip_suffix('}') {
+        format!("{}, features = [\"security\"] }}", open.trim_end())
+    } else {
+        format!("{} # with features = [\"security\"]", line)
+    }
 }
 
 /// The lines `add resource` prints for the composition root: the same Postgres-or-memory
@@ -365,6 +546,150 @@ mod tests {
         assert_eq!(args.engine, Some(dev::Engine::Podman));
         assert!(args.no_follow && !args.down);
         assert_eq!(args.up_args, ["--wait"]);
+    }
+
+    #[test]
+    fn an_identity_provider_is_one_of_the_known_ones() {
+        let CargoCli::Jenny(cli) =
+            CargoCli::parse_from(["cargo", "jenny", "new", "my-notes", "--idp", "dex"]);
+        let Command::New(args) = cli.command else {
+            panic!("expected `new`");
+        };
+        assert_eq!(args.idp, Some(Idp::Dex));
+
+        let err = CargoCli::try_parse_from(["cargo", "jenny", "new", "x", "--idp", "okta"])
+            .err()
+            .unwrap()
+            .to_string();
+        for known in ["keycloak", "zitadel", "dex"] {
+            assert!(err.contains(known), "{err}");
+        }
+
+        let CargoCli::Jenny(cli) =
+            CargoCli::parse_from(["cargo", "jenny", "add", "idp", "keycloak", "--dry-run"]);
+        let Command::Add(AddCommand::Idp(args)) = cli.command else {
+            panic!("expected `add idp`");
+        };
+        assert_eq!(args.name, Idp::Keycloak);
+        assert!(args.dry_run);
+    }
+
+    #[test]
+    fn the_printed_cargo_line_gains_security() {
+        assert_eq!(
+            with_security(r#"jenny = { version = "0.9", features = ["server"] }"#),
+            r#"jenny = { version = "0.9", features = ["security", "server"] }"#
+        );
+        assert_eq!(
+            with_security(r#"jenny = { version = "0.9", features = [] }"#),
+            r#"jenny = { version = "0.9", features = ["security"] }"#
+        );
+        assert_eq!(
+            with_security(r#"jenny = { version = "0.9" }"#),
+            r#"jenny = { version = "0.9", features = ["security"] }"#
+        );
+    }
+
+    /// A project as `new` writes it, in a temporary directory.
+    fn generated(features: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let project = ProjectNames::parse("my-notes").unwrap();
+        let resource = ResourceNames::parse("item").unwrap();
+        let features = Features::parse(&[features.to_string()]).unwrap();
+        plan_project(
+            dir.path(),
+            &project,
+            &resource,
+            &features,
+            "version = \"0.1\"",
+            None,
+            true,
+            None,
+        )
+        .unwrap()
+        .write()
+        .unwrap();
+        dir
+    }
+
+    fn add(dir: &tempfile::TempDir, idp: Idp) -> Result<()> {
+        add_idp(AddIdpArgs {
+            name: idp,
+            path: dir.path().to_path_buf(),
+            dry_run: false,
+        })
+    }
+
+    #[test]
+    fn add_idp_writes_what_new_does_once_and_refuses_a_second_provider() {
+        let dir = generated("persistence,messaging");
+        let read = |path: &str| std::fs::read_to_string(dir.path().join(path)).unwrap();
+        let before = read("compose.yaml");
+
+        add(&dir, Idp::Keycloak).unwrap();
+        let compose = read("compose.yaml");
+        assert_eq!(idp::existing(&compose), Some(Idp::Keycloak));
+        assert!(
+            compose.starts_with(&before[..before.find("services:").unwrap()]),
+            "the comments stay"
+        );
+        assert!(
+            compose.ends_with("\nvolumes:\n  cargo-target:\n  cargo-registry:\n  postgres-data:\n  step-ca-data:\n"),
+            "{compose}"
+        );
+        // Only the app's NO_PROXY: the dev PKI's services do not talk to the provider.
+        assert_eq!(compose.matches(",keycloak\n").count(), 2, "{compose}");
+        assert!(compose.contains("      NO_PROXY: step-ca\n"), "{compose}");
+        assert!(read("config.yaml").contains(
+            "    authentication:\n      issuer: [http://localhost:8180/realms/my-notes]\n"
+        ));
+        assert!(idp::has_recipe(&read("justfile"), "token"));
+        assert!(read("deploy/dev/keycloak/realm.json").contains("\"realm\": \"my-notes\""));
+
+        // What `new --idp keycloak` writes, in the same words.
+        let bindings =
+            scaffold::idp_bindings(&ProjectNames::parse("my-notes").unwrap(), Idp::Keycloak)
+                .unwrap();
+        assert!(compose.contains(bindings.get("idp_compose").unwrap()));
+
+        // Again: nothing changes.
+        let snapshot: Vec<String> = ["compose.yaml", "config.yaml", "justfile"]
+            .map(read)
+            .to_vec();
+        add(&dir, Idp::Keycloak).unwrap();
+        assert_eq!(
+            ["compose.yaml", "config.yaml", "justfile"]
+                .map(read)
+                .to_vec(),
+            snapshot
+        );
+
+        // A missing seed file comes back; one you edited is kept.
+        std::fs::remove_file(dir.path().join("deploy/dev/keycloak/realm.json")).unwrap();
+        add(&dir, Idp::Keycloak).unwrap();
+        assert!(dir.path().join("deploy/dev/keycloak/realm.json").exists());
+
+        let err = add(&dir, Idp::Dex).unwrap_err().to_string();
+        assert!(err.contains("`keycloak`"), "{err}");
+        assert!(
+            !dir.path().join("deploy/dev/dex").exists(),
+            "nothing written"
+        );
+    }
+
+    #[test]
+    fn add_idp_refuses_a_compose_file_it_cannot_edit_and_writes_nothing() {
+        let dir = generated("persistence");
+        std::fs::write(dir.path().join("compose.yaml"), "services: {}\n").unwrap();
+        let config = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+        let err = format!("{:#}", add(&dir, Idp::Dex).unwrap_err());
+        assert!(err.contains("by hand"), "{err}");
+        assert!(err.contains("  dex:"), "the services to add: {err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.yaml")).unwrap(),
+            config
+        );
+        assert!(!dir.path().join("deploy/dev/dex").exists());
     }
 
     #[test]

@@ -366,6 +366,7 @@ The example keeps the links between notes this way, or in memory without a datab
 cargo install cargo-jenny
 cargo jenny new my-notes --features persistence,messaging
 cargo jenny add resource order
+cargo jenny add idp keycloak   # a dev identity provider, and tokens on the API
 cargo jenny dev          # inside the project: the service and its dependencies, in containers
 ```
 
@@ -392,6 +393,17 @@ plaintext from other hosts, and the client certificate lives an hour and is rene
 place by a sidecar, so jenny's certificate reloading runs in every development session.
 The files land in `.dev/certs/<name>/` in cert-manager's layout. `new --no-dev-tls`
 keeps the dev dependencies plaintext.
+
+`new --idp keycloak|zitadel|dex` (which implies `security`) puts a dev identity
+provider in `compose.yaml` (ADR-034), pre-seeded with clients and the users `alice` and
+`bob`, and makes every route of the starter resource require its tokens (`OidcConfig`
+under `applications.<project>.authentication`). Tokens name the provider as
+`localhost`, the service fetches its keys from inside compose, and `just token` gets
+one for alice; the project's own tests authenticate with an API key, so they need no
+provider. `add idp <name>` adds the same provider to an existing project, editing
+`compose.yaml`, `config.yaml` and the `justfile` as text; it adds only what is missing
+when run again, refuses a second provider, and prints the `src/lib.rs` wiring, leaving
+it and the tests to you.
 
 `add resource` stubs a vertical slice across every ring — aggregate, store port, use
 cases, REST routes, tests — inserts the `mod` declarations, and prints the wiring
@@ -871,7 +883,7 @@ policy set; ADR-011 has the reasoning.
 
 What comes next is written up as ADRs. Most have the status *Proposed*: the need is
 agreed, the design is open for discussion, and each one lists its open questions. Those
-marked *accepted* are decided and wait for the issues named.
+marked *accepted* are decided and wait for the issues named, unless marked built.
 
 | ADR | What | Builds on |
 |---|---|---|
@@ -881,7 +893,7 @@ marked *accepted* are decided and wait for the issues named.
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance | ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the rest by [#35](https://github.com/sashakm/jenny/issues/35), [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-020, ADR-023, ADR-031 |
-| [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33), [#34](https://github.com/sashakm/jenny/issues/34), [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
+| [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
 | **After day 2** | | |
 | [ADR-028](docs/adr/ADR-028-rust-frontends-with-dioxus.md) | Rust frontends with Dioxus, and a typed `jenny-client` | most of the above |
 | [ADR-030](docs/adr/ADR-030-server-side-wasm-components.md) | server-side WebAssembly components | ADR-023, ADR-025 |

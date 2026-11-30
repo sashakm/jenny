@@ -1,0 +1,15 @@
+    # Every route of the API takes a token from the dev identity provider, compose.yaml's
+    # `{{idp_name}}` (src/lib.rs; jenny-security's OidcConfig). `issuer` is what its tokens
+    # name, the provider as your browser and `just token` reach it; the keys are fetched
+    # from inside compose. A service on the host fetches them from localhost instead: the
+    # justfile's run recipes set
+    #   {{idp_env}}={{idp_host_jwks_url}}
+    authentication:
+      issuer: [{{idp_issuer}}]
+      jwks_url: {{idp_jwks_url}}
+      # Only tokens issued for this service: any other client of the same provider is
+      # refused.
+      valid_audience: [{{project_kebab}}]
+{{#if idp_keycloak}}
+      valid_authorizing_parties: [{{project_kebab}}, {{project_kebab}}-web]
+{{/if}}

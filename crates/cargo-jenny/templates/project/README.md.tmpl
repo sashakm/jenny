@@ -104,9 +104,64 @@ step-issuer), into Secrets with the same layout. `cargo jenny new --no-dev-tls` 
 a project whose dev environment is plaintext.
 
 {{/if}}
+{{#if idp}}
+### The dev identity provider
+
+Every route of the API takes a token (`src/lib.rs`), from the identity provider in
+`compose.yaml`, which starts with the other dependencies:
+{{#if idp_keycloak}}
+**Keycloak** on `http://localhost:8180`. Its realm `{{project_kebab}}`
+(`deploy/dev/keycloak/realm.json`, imported on its first start) has the clients
+`{{project_kebab}}` (confidential: client credentials and the password grant),
+`{{project_kebab}}-web` (a browser's: authorization code with PKCE, any `localhost` port) and
+`other-service`, and the users `alice` (role `editor`) and `bob` (role `viewer`), their
+realm roles in each token's `roles` claim. The admin console is at
+`http://localhost:8180/admin` (admin / admin).
+{{/if}}
+{{#if idp_dex}}
+**Dex** on `http://localhost:5556/dex`, configured by `deploy/dev/dex/config.yaml`: the
+clients `{{project_kebab}}`, `{{project_kebab}}-web` (public, for a browser) and `other-service`, and
+the users `alice@example.com` and `bob@example.com`, kept in memory.
+{{/if}}
+{{#if idp_zitadel}}
+**Zitadel** on `http://localhost:8280`, with a Postgres of its own. `zitadel-setup`
+(`deploy/dev/zitadel/setup.sh`) seeds it through its APIs on every `up`: the projects
+`{{project_kebab}}` and `other-service`, each with an API and a browser application, and the
+users `alice` and `bob`. Zitadel has no password grant, so `just token` signs in the way
+a login UI would (`deploy/dev/zitadel/token.sh`). The console is at
+`http://localhost:8280/ui/console` (root / Root-dev-1); its state is in `.dev/zitadel/`.
+It is slower to start than the rest: give it a minute.
+{{/if}}
+
+```sh
+just token                                # a token for alice (password Alice-dev-1)
+just token bob Bob-dev-1                  # for bob
+curl -H "Authorization: Bearer $(just token)" http://localhost:8000/api/{{resource_plural}}
+```
+
+Without a token the API answers 401, and so it does with a token issued for another
+service (`just token alice Alice-dev-1 other-service`): only tokens whose audience is
+`{{project_kebab}}` are accepted (`config.yaml`, `applications.{{project_kebab}}.authentication`).
+Tokens name the provider as `localhost`, the address you and your browser reach it at,
+while the service fetches its keys from inside compose (`{{idp_jwks_url}}`).
+A service on the host fetches them from localhost instead, which `just run` and the other
+run recipes set. **These users, passwords, secrets and keys are for development only**:
+they are in this repository for anyone to read, so nothing here may reach production,
+where the service's configuration names the real provider. The provider speaks plain
+HTTP in development. The tests need none of it: they authenticate with an API key
+(`tests/api_test.rs`), and `tests/auth_test.rs` checks that a request without a token
+is refused.
+
+{{/if}}
 **On the host**, `cargo run` and `just run` need nothing: without configuration the
 service keeps everything in memory, which is the fastest loop and the one `just test`
-uses. `just up` starts the dependencies alone, published on `localhost`, for:
+uses.
+{{#if idp}}
+Its API then accepts tokens only once the provider runs (`just up`), and only under
+`just run` and the other run recipes, which point the key fetch at localhost; plain
+`cargo run` fetches from the compose name, which the host cannot resolve.
+{{/if}}
+`just up` starts the dependencies alone, published on `localhost`, for:
 
 ```sh
 just up      # development dependencies, if any

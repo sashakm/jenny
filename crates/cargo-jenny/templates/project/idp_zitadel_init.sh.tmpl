@@ -1,0 +1,22 @@
+#!/bin/sh
+# Prepares .dev/zitadel/ before Zitadel starts (compose.yaml's `zitadel-init`): as
+# yours, with the key the system API user `setup` signs its requests with, and the
+# configuration file that declares that user. The key is made once.
+set -eu
+mkdir -p /dev-state/zitadel
+state=/dev-state/zitadel
+if [ ! -s "$state/system-key.pem" ]; then
+  step crypto keypair "$state/system-key.pub" "$state/system-key.pem" \
+      --kty RSA --size 2048 --no-password --insecure --force
+fi
+cat > "$state/system.yaml" <<YAML
+SystemAPIUsers:
+  - setup:
+      KeyData: $(base64 -w0 "$state/system-key.pub")
+      Memberships:
+        - MemberType: System
+          Roles: ["SYSTEM_OWNER"]
+YAML
+chown "$DEV_UID:$DEV_GID" /dev-state
+chown -R "$DEV_UID:$DEV_GID" "$state"
+chmod 0700 /dev-state "$state"

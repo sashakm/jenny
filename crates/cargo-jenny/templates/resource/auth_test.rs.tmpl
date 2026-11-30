@@ -1,0 +1,39 @@
+//! The API takes the identity provider's tokens: the real `build`, configured by
+//! config.yaml's `applications.{{project_kebab}}.authentication`, refuses a request without
+//! one. No provider needs to run: nothing is fetched until a token arrives.
+//!
+//! A file of its own, so a process of its own: a server installs the process's tracing
+//! subscriber, and `api_test.rs` starts another.
+
+use jenny::server::{JennyServer, ServerArgs};
+use reqwest::StatusCode;
+use serde_json::Value;
+
+#[tokio::test]
+async fn the_api_requires_a_token() {
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(format!("{}/config.yaml", env!("CARGO_MANIFEST_DIR"))),
+        ..Default::default()
+    };
+    let parts = {{project_snake}}::build(JennyServer::from_parsed_args(args, jenny::service!()).unwrap())
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let base = format!("http://{}", parts.local_addr().unwrap());
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+
+    let response = reqwest::get(format!("{base}/api/{{resource_plural}}")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let problem: Value = response.json().await.unwrap();
+    assert_eq!(problem["type"], "urn:jenny:problem:unauthenticated");
+
+    // The framework's own endpoints stay open, for probes.
+    let response = reqwest::get(format!("{base}/j/health/live")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+}

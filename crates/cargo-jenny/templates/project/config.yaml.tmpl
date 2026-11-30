@@ -206,6 +206,9 @@ persistence:
 applications:
   {{project_kebab}}:
     greeting: "hello from config.yaml"
+{{#if idp}}
+{{idp_config}}
+{{/if}}
 {{#if objects}}
 
 # Object storage. Unset, there is none and `server.objects()` is `None`. `just up`

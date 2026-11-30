@@ -1,6 +1,6 @@
 # ADR-009: The `cargo jenny` Scaffolder
 
-**Status:** Accepted — implemented; the generated resource layout follows ADR-012 (a store port and no outbound adapter, wiring printed for `src/lib.rs`) and ADR-014; with `persistence`, a project stores in Postgres when configured and memory otherwise (ADR-015), with the outbox on when `messaging` is too (ADR-016); `graph` implies `persistence` and runs Postgres with Apache AGE in `compose.yaml` (ADR-019); `objects` takes a `Blobs` from `server.objects()`, memory without one, and runs RustFS in `compose.yaml` (ADR-018); `security` gets a commented `security.signed_keys` block in `config.yaml` (ADR-023); every project gets commented `server.tls` and `server.forwarded_client_cert` blocks (ADR-023); the scaffold's dev loop (a `compose.yaml` with dependencies only, the service run from `just run`) is superseded by ADR-034 (the service in compose under an `app` profile, `cargo jenny dev`, a dev container; implemented)
+**Status:** Accepted — implemented; `--idp keycloak|zitadel|dex` and `add idp` add a dev identity provider (ADR-034); the generated resource layout follows ADR-012 (a store port and no outbound adapter, wiring printed for `src/lib.rs`) and ADR-014; with `persistence`, a project stores in Postgres when configured and memory otherwise (ADR-015), with the outbox on when `messaging` is too (ADR-016); `graph` implies `persistence` and runs Postgres with Apache AGE in `compose.yaml` (ADR-019); `objects` takes a `Blobs` from `server.objects()`, memory without one, and runs RustFS in `compose.yaml` (ADR-018); `security` gets a commented `security.signed_keys` block in `config.yaml` (ADR-023); every project gets commented `server.tls` and `server.forwarded_client_cert` blocks (ADR-023); the scaffold's dev loop (a `compose.yaml` with dependencies only, the service run from `just run`) is superseded by ADR-034 (the service in compose under an `app` profile, `cargo jenny dev`, a dev container; implemented)
 **Date:** 2026-08-24
 
 ## Context
@@ -54,6 +54,19 @@ file whose readability matters most (ADR-007), and a generator is bad at preserv
 
 One name in, every spelling out: `note` becomes the module `note`, the type `Note`, the
 path segment `notes`. Four flags would be four chances to make them disagree.
+
+### `cargo jenny add idp <name>`
+
+Adds a dev identity provider (ADR-034) to an existing project: the compose services
+`new --idp` would have written, appended under `services:`, its seed files under
+`deploy/dev/<name>/`, the `authentication` block under the service's section of
+`config.yaml`, and a `token` recipe. All by editing text, never by a YAML round-trip,
+which would drop the comments; a file without the expected shape is an error that
+prints what to add by hand, and nothing is written. Run again, it adds only what is
+missing, and it refuses a second provider by name. It also adds the provider's host to
+the `app` service's `NO_PROXY`. As with `add resource`, the `src/lib.rs` wiring is
+printed, not written, and so are a missing `security` feature in `Cargo.toml` and the
+dev container's `runServices` entry.
 
 ### A template renderer, not a template engine
 
