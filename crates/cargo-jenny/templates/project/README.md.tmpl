@@ -58,10 +58,11 @@ yours differ, put them in a `.env` next to `compose.yaml`:
 {{#if dev_tls}}
 ### The dev PKI
 
-The dev environment talks TLS to its dependencies, as a cluster would. A throwaway
-certificate authority, smallstep's [step-ca](https://smallstep.com/docs/step-ca/), runs in
-`compose.yaml` (`step-ca`, on `https://localhost:9443`), initialises itself on its first
-start, and issues every certificate:
+The dev environment talks TLS, as a cluster would: the service serves HTTPS, and its
+dependencies take TLS. A throwaway certificate authority, smallstep's
+[step-ca](https://smallstep.com/docs/step-ca/), runs in `compose.yaml` (`step-ca`, on
+`https://localhost:9443`), initialises itself on its first start, and issues every
+certificate:
 
 | `.dev/certs/…` | For | Lifetime |
 |---|---|---|
@@ -71,16 +72,31 @@ start, and issues every certificate:
 {{#if persistence}}
 | `postgres/` | the Postgres server (`postgres`, `localhost`, `127.0.0.1`) | 30 days, issued anew on every `up` |
 {{/if}}
-| `app/` | the service's NATS client certificate, named `{{project_kebab}}` | 1 hour, renewed in place |
+| `app/` | the service's NATS client certificate, named `{{project_kebab}}`; its `ca.crt` is the dev CA's root | 1 hour, renewed in place |
+| `server/` | the service's listeners (`app`, `localhost`, `127.0.0.1`) | 1 hour, renewed in place |
+| `developer/` | your client certificate, for the management port | 30 days, renewed by `up` when due |
 
 Each directory has `tls.crt`, `tls.key` and `ca.crt`, the layout of a cert-manager
 Secret, so `config.yaml`'s paths look the same here as in a cluster. The `certs` job
-writes them on every `up`; the servers' certificates are re-issued because neither server
-reloads its files. The service's certificate is renewed by the `certs-renew` sidecar
-(with the `app` profile) two thirds into its hour, and the service picks the new one up
-without a restart, so certificate rotation runs in every development session rather than
-first in production. For a service run on the host (`just run-nats`), start the sidecar
-with `docker compose up -d certs-renew`.
+writes them on every `up`; the dependencies' certificates are re-issued because they
+do not reload their files. The service's certificates are renewed by the `certs-renew` sidecar
+(with the `app` profile) two thirds into their hour, and the service picks the new ones
+up without a restart, so certificate rotation runs in every development session rather
+than first in production. For a service run on the host (`just run-nats`), start the
+sidecar with `docker compose up -d certs-renew`.
+
+The service in containers (`cargo jenny dev`) serves HTTPS on `https://localhost:8000`
+(`server.tls`), and its health, metrics and OpenAPI on a management port of their own,
+`https://localhost:8081`, which refuses a caller without a client certificate from the
+dev CA (`server.management.tls`, `client_auth: required`):
+
+```sh
+curl --cacert .dev/certs/server/ca.crt https://localhost:8000/api/{{resource_plural}}
+just ready    # curl --cert .dev/certs/developer/tls.crt --key … https://localhost:8081/j/health/ready
+```
+
+compose.yaml's `app` sets both through the environment, so `config.yaml` stays as it is
+and **`just run` on the host stays plain HTTP** on one port, `http://localhost:8000`.
 
 {{#if messaging}}
 NATS requires a client certificate from this CA (mutual TLS, `deploy/dev/nats.conf`):
@@ -90,7 +106,7 @@ the name in it is the NATS user, and there is no anonymous access.
 Postgres refuses plaintext connections from other hosts (`deploy/dev/postgres-tls.sh`)
 and the service verifies its certificate (`sslmode=verify-full`); the password stays.
 {{/if}}
-Only these use TLS: object storage and identity providers stay plain HTTP in dev.
+Object storage and identity providers stay plain HTTP in dev.
 
 The root certificate is `.dev/certs/app/ca.crt`. To have your browser or `curl` trust
 it, install it into the host's trust store yourself (this is not done for you):
@@ -136,7 +152,12 @@ It is slower to start than the rest: give it a minute.
 ```sh
 just token                                # a token for alice (password Alice-dev-1)
 just token bob Bob-dev-1                  # for bob
+{{#if dev_tls}}
+curl --cacert .dev/certs/server/ca.crt -H "Authorization: Bearer $(just token)" \
+    https://localhost:8000/api/{{resource_plural}}
+{{else}}
 curl -H "Authorization: Bearer $(just token)" http://localhost:8000/api/{{resource_plural}}
+{{/if}}
 ```
 
 Without a token the API answers 401, and so it does with a token issued for another
@@ -190,6 +211,9 @@ just test
 
 With `server.management.address` set (see `config.yaml`), the `/j/…` endpoints move to
 that port, at the same paths, and the API's port answers them with 404.
+{{#if dev_tls}}
+The dev environment sets it: there, they are on `https://localhost:8081`, for `just ready`.
+{{/if}}
 
 Listings accept `?page=`, `?page_size=`, repeatable `?sort=` (`field`, `-field`,
 `field:desc`) and repeatable `?filter=` (`field:check:value`, checks `eq`, `begins`,

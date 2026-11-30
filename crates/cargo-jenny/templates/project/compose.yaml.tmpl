@@ -10,9 +10,12 @@
 # their service names instead.
 {{#if dev_tls}}
 #
-# Connections to NATS and Postgres use TLS, with certificates from a dev CA (step-ca)
-# that `certs` writes into .dev/certs/ on every `up`. `cargo jenny dev --down` (`just
-# dev-down`) removes the CA with the other volumes; the next `up` makes a new one.
+# TLS throughout, with certificates from a dev CA (step-ca) that `certs` writes into
+# .dev/certs/ on every `up`: the service serves HTTPS (https://localhost:8000), its
+# management port (https://localhost:8081) also wants your client certificate (`just
+# ready`), and the dependencies that can take TLS only take TLS. `cargo jenny dev
+# --down` (`just dev-down`) removes the CA with the other volumes; the next `up` makes
+# a new one.
 {{/if}}
 services:
   # The service, built from the Containerfile's `dev` stage and run from the mounted
@@ -67,16 +70,33 @@ services:
 {{/if}}
     ports:
       - "8000:8000"
+{{#if dev_tls}}
+      # The management listener, which the environment below turns on.
+      - "8081:8081"
+{{else}}
       # The management listener, once `server.management.address` is set in config.yaml.
       # - "8081:8081"
+{{/if}}
     environment:
       # Dependencies are other hosts here, never a proxy's business.
       NO_PROXY: localhost,127.0.0.1,postgres,nats,objects,otel-collector,step-ca{{idp_no_proxy}}
       no_proxy: localhost,127.0.0.1,postgres,nats,objects,otel-collector,step-ca{{idp_no_proxy}}
+{{#if dev_tls}}
+      # HTTPS with the dev CA's certificate for `app`, `localhost` and 127.0.0.1, which
+      # `certs-renew` renews in place every 40 minutes; jenny reloads the files without a
+      # restart. Paths are relative: the service runs in /src, the project.
+      JENNY__SERVER__TLS__CERT: .dev/certs/server/tls.crt
+      JENNY__SERVER__TLS__KEY: .dev/certs/server/tls.key
+      # Health, metrics and OpenAPI on a port of their own, which refuses callers
+      # without a client certificate from the dev CA: yours is .dev/certs/developer/.
+      JENNY__SERVER__MANAGEMENT__ADDRESS: "[::]:8081"
+      JENNY__SERVER__MANAGEMENT__TLS__CERT: .dev/certs/server/tls.crt
+      JENNY__SERVER__MANAGEMENT__TLS__KEY: .dev/certs/server/tls.key
+      JENNY__SERVER__MANAGEMENT__TLS__CLIENT_CA: .dev/certs/server/ca.crt
+      JENNY__SERVER__MANAGEMENT__TLS__CLIENT_AUTH: required
+{{/if}}
 {{#if persistence}}
 {{#if dev_tls}}
-      # Relative paths: the service runs in /src, the project, as `just run-*` do on
-      # the host.
       JENNY__PERSISTENCE__POSTGRES__URL: postgres://{{project_snake}}:{{project_snake}}@postgres:5432/{{project_snake}}?sslmode=verify-full&sslrootcert=.dev/certs/app/ca.crt
 {{else}}
       JENNY__PERSISTENCE__POSTGRES__URL: postgres://{{project_snake}}:{{project_snake}}@postgres:5432/{{project_snake}}
@@ -316,14 +336,16 @@ services:
       - ./.dev/certs:/certs
       - ./deploy/dev/certs.sh:/deploy/certs.sh:ro
 
-  # Renews the app's 1-hour client certificate in place, two thirds into its life;
-  # jenny's file watcher picks the new one up. It runs with the `app` profile. For a
-  # service run on the host (`just run-nats`), start it by name: `docker compose up -d
-  # certs-renew`; `just up` also issues a new one once this one is due.
+  # Renews the app's 1-hour certificates in place, two thirds into their life: app/,
+  # its NATS client certificate, and server/, its listeners'. jenny's file watchers pick
+  # the new ones up. It runs with the `app` profile. For a service run on the host
+  # (`just run-nats`), start it by name: `docker compose up -d certs-renew`; `just up`
+  # also issues new ones once these are due.
   certs-renew:
     profiles: [app]
     image: smallstep/step-cli:0.30.2
-    # The daemon reads the files once; restarted, it starts again from what is on disk.
+    # A daemon per certificate. Each reads its files once; if one stops, the container
+    # exits and is restarted, starting both again from what is on disk.
     restart: unless-stopped
     user: "${UID:-1000}:${GID:-1000}"
     depends_on:
@@ -333,19 +355,19 @@ services:
       STEPPATH: /tmp/step
       NO_PROXY: step-ca
       no_proxy: step-ca
+    entrypoint: ["sh", "-c"]
     command:
-      - step
-      - ca
-      - renew
-      - --daemon
-      - --ca-url
-      - https://step-ca:9443
-      - --root
-      - /certs/ca.crt
-      - /certs/tls.crt
-      - /certs/tls.key
+      - >-
+        trap 'kill $$pids 2>/dev/null; exit 0' TERM INT;
+        pids="";
+        for name in app server; do
+        step ca renew --daemon --ca-url https://step-ca:9443 --root /certs/$$name/ca.crt
+        /certs/$$name/tls.crt /certs/$$name/tls.key & pids="$$pids $$!";
+        done;
+        while kill -0 $$pids 2>/dev/null; do sleep 5; done;
+        kill $$pids 2>/dev/null; exit 1
     volumes:
-      - ./.dev/certs/app:/certs
+      - ./.dev/certs:/certs
 {{/if}}
 {{#if telemetry}}
 

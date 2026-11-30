@@ -1,5 +1,6 @@
 # An access token from the dev identity provider (`{{idp_name}}`, ADR-034), for the API:
 #   curl -H "Authorization: Bearer $(just token)" http://localhost:8000/api/...
+#   (with the dev PKI, the containers serve https://localhost:8000: add --cacert .dev/certs/server/ca.crt)
 # Users alice (Alice-dev-1) and bob (Bob-dev-1); `client` other-service gets a token for
 # another service, which this one refuses. Dev-only credentials, all of them public. It
 # runs on the host, which reaches the provider on localhost, not in the dev container.

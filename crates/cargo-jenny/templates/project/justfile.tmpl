@@ -8,6 +8,10 @@ check:
 test:
     cargo test
 
+{{#if dev_tls}}
+# Plain HTTP on http://localhost:8000, and one port: the HTTPS listeners and the
+# management port are the dev environment's (`just dev`), set in compose.yaml's `app`.
+{{/if}}
 run:
     {{host_run}}cargo run -- --config-path config.yaml
 {{#if persistence}}
@@ -71,6 +75,13 @@ down:
 dev:
     env UID="$(id -u)" GID="$(id -g)" docker compose --profile app up --build
 
+{{#if dev_tls}}
+# Readiness from the management port of the service `just dev` runs, which only answers
+# a client certificate from the dev CA: yours, in .dev/certs/developer/.
+ready:
+    curl --noproxy localhost --cacert .dev/certs/developer/ca.crt --cert .dev/certs/developer/tls.crt --key .dev/certs/developer/tls.key https://localhost:8081/j/health/ready
+
+{{/if}}
 # Remove the dev containers and their volumes: the build cache and every database.
 dev-down:
     docker compose --profile app down --volumes

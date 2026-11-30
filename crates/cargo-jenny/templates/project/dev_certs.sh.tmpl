@@ -8,11 +8,14 @@
 #
 # - Server certificates (NATS, Postgres) are issued anew every time, for the CA's maximum
 #   lifetime: neither server reloads its files, so a restart is what picks one up.
-# - The app's NATS client certificate lives 1 hour and is renewed in place by the
-#   `certs-renew` sidecar. Here it is left alone while it is valid, renewed (same key)
-#   when it is due or expired, and only issued with a new key when it is missing, does
-#   not match its key, or belongs to another CA. So the key a running sidecar holds is
-#   always the one on disk.
+# - The app's certificates live 1 hour and are renewed in place by the `certs-renew`
+#   sidecar: app/, its NATS client certificate, and server/, the one its own listeners
+#   serve (`server.tls`, `server.management.tls`). Here each is left alone while it is
+#   valid, renewed (same key) when it is due or expired, and only issued with a new key
+#   when it is missing, does not match its key, or belongs to another CA. So the key a
+#   running sidecar holds is always the one on disk.
+# - developer/ is your client certificate for the management port, which requires one
+#   (`just ready`). It lives 30 days, and is kept or replaced the same way.
 set -eu
 # Even when a step fails: nothing in your tree may stay root's.
 trap 'chown -R "$DEV_UID:$DEV_GID" /certs' EXIT
@@ -51,21 +54,31 @@ issue nats nats 720h nats localhost 127.0.0.1
 issue postgres postgres 720h postgres localhost 127.0.0.1
 {{/if}}
 
-app=/certs/app
-matching() {
-  [ -f "$app/tls.crt" ] && [ -f "$app/tls.key" ] \
-    && [ "$(step crypto key public "$app/tls.key" 2>/dev/null)" = "$(step certificate key "$app/tls.crt" 2>/dev/null)" ]
+# keep <name> <subject> <lifetime> <san>...: keep the certificate in /certs/<name>
+# while it is valid, renew it with the same key when it is due, else issue a new one.
+keep() {
+  name=$1
+  dir=/certs/$name
+  if matching "$dir" && step certificate verify "$dir/tls.crt" --roots "$root" >/dev/null 2>&1 \
+    && ! step certificate needs-renewal "$dir/tls.crt" >/dev/null 2>&1; then
+    cp "$root" "$dir/ca.crt"
+    echo "kept $name: still valid"
+  elif matching "$dir" && step ca renew --force --ca-url "$ca_url" --root "$root" \
+    "$dir/tls.crt" "$dir/tls.key" >/dev/null 2>&1; then
+    # Expired certificates renew too (`allowRenewalAfterExpiry`, compose.yaml).
+    cp "$root" "$dir/ca.crt"
+    echo "renewed $name: same key"
+  else
+    issue "$@"
+  fi
 }
-if matching && step certificate verify "$app/tls.crt" --roots "$root" >/dev/null 2>&1 \
-  && ! step certificate needs-renewal "$app/tls.crt" >/dev/null 2>&1; then
-  cp "$root" "$app/ca.crt"
-  echo "kept app: still valid"
-elif matching && step ca renew --force --ca-url "$ca_url" --root "$root" \
-  "$app/tls.crt" "$app/tls.key" >/dev/null 2>&1; then
-  # Expired certificates renew too (`allowRenewalAfterExpiry`, compose.yaml).
-  cp "$root" "$app/ca.crt"
-  echo "renewed app: same key"
-else
-  # Subject and SAN are the service's name: NATS maps the certificate to that user.
-  issue app {{project_kebab}} 1h {{project_kebab}}
-fi
+matching() {
+  [ -f "$1/tls.crt" ] && [ -f "$1/tls.key" ] \
+    && [ "$(step crypto key public "$1/tls.key" 2>/dev/null)" = "$(step certificate key "$1/tls.crt" 2>/dev/null)" ]
+}
+
+# Subject and SAN are the service's name: NATS maps the certificate to that user.
+keep app {{project_kebab}} 1h {{project_kebab}}
+# The service's listeners, reached as `app` in compose and on localhost from the host.
+keep server app 1h app localhost 127.0.0.1
+keep developer developer 720h developer

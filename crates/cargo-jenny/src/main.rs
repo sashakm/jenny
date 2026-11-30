@@ -83,11 +83,11 @@ struct NewArgs {
     #[arg(long)]
     jenny_path: Option<PathBuf>,
 
-    /// Keep the dev environment's NATS and Postgres in plaintext.
+    /// Keep the dev environment plaintext: the service's listeners, NATS and Postgres.
     ///
-    /// By default, with `messaging` or `persistence`, compose.yaml runs a dev CA
-    /// (step-ca) and the service talks TLS to both, with a client certificate that
-    /// rotates hourly (ADR-034).
+    /// By default compose.yaml runs a dev CA (step-ca): the service serves HTTPS, its
+    /// management port requires a client certificate, and it talks TLS to NATS and
+    /// Postgres, with certificates of its own that rotate hourly (ADR-034).
     #[arg(long)]
     no_dev_tls: bool,
 

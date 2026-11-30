@@ -1,6 +1,6 @@
 # ADR-034: A Container-Based Dev Environment
 
-**Status:** Accepted — dev mode, `cargo jenny dev`, the dev container and `just test-dev-env` are implemented (#32), the dev PKI too (#33), the dev identity providers Keycloak, Zitadel and Dex too (#34); TLS on the service's own listeners is built by #36
+**Status:** Accepted — dev mode, `cargo jenny dev`, the dev container and `just test-dev-env` are implemented (#32), the dev PKI too (#33), the dev identity providers Keycloak, Zitadel and Dex too (#34), and TLS on the service's own listeners (#36)
 **Date:** 2026-11-29
 
 ## Context
@@ -97,11 +97,10 @@ replacing openssl scripts in the scaffold:
   sidecar would need the engine's socket in a container, which was rejected.
 - **The app's certificates** are short-lived (1 hour) and renewed by a
   `step ca renew --daemon` sidecar under the `app` profile. jenny reloads them, the NATS
-  client certificate (ADR-031) and its listeners' certificates (ADR-023, implemented
-  for the scaffold by #36), so rotation is exercised in every development session rather
+  client certificate (ADR-031) and its listeners' certificates (ADR-023), so rotation is exercised in every development session rather
   than first in production.
-- TLS is on by default: NATS with mTLS, Postgres with
-  `sslmode=verify-full`. `cargo jenny new --no-dev-tls` turns it off for a project.
+- TLS is on by default: the service's listeners serve HTTPS, NATS with mTLS, Postgres
+  with `sslmode=verify-full`. `cargo jenny new --no-dev-tls` turns it off for a project.
   Object storage (RustFS) and the identity providers stay plain HTTP in dev.
 
 As built (#33), with `messaging` or `persistence`: a root-run `pki-init` job creates
@@ -121,6 +120,19 @@ rights to everything (any service's events). Postgres (`deploy/dev/postgres-tls.
 copies its key to a private directory first, because Postgres refuses a key it does not
 own, and accepts only `hostssl` from other hosts. The service's paths are relative
 (`.dev/certs/app/…`), so they hold in `/src` and on the host alike.
+
+As built (#36), the dev PKI comes with every project, since the service's own listeners
+always have a use for it. `certs` also keeps `server/` (SANs `app`, `localhost`,
+`127.0.0.1`, 1 hour) and `developer/` (a 30-day client certificate for the developer)
+the way it keeps `app/`, and `certs-renew` runs one renewal daemon for `app/` and one
+for `server/`, exiting, to be restarted, when either stops. compose's `app` sets
+`server.tls` and a management listener on 8081 (`server.management.tls` with the dev
+CA as `client_ca` and `client_auth: required`) through the environment, so `config.yaml`
+is untouched and `just run` on the host stays plain HTTP on one port. `just ready` asks
+the management port for readiness with the developer's certificate. `just test-dev-env`
+checks that HTTPS verifies against the dev CA, that plain HTTP and a caller without a
+certificate are refused, and that a force-renewed server certificate is served without
+the container or the process restarting and without a failed request meanwhile.
 
 The production counterpart is cert-manager (ADR-027), optionally with smallstep's
 step-issuer, so the same kind of CA can issue in a cluster.
@@ -210,6 +222,5 @@ runs it.
 
 ## Not built yet
 
-- TLS on the service's listeners, by #36.
 - Janssen as a dev identity provider (see above), and Authentik and Ory Hydra.
 - A Podman gate.

@@ -451,13 +451,18 @@ test-chart:
 # all-features project with `--jenny-path`, `cargo jenny dev --no-follow`, then
 # `/j/health/ready` must report Postgres, NATS and the object store, and an edit to
 # config.yaml must restart the service (seen in its startup log line, which prints the
-# greeting). First with `--no-dev-tls` (plaintext dependencies), then with the default
+# greeting). First with `--no-dev-tls` (plaintext throughout), then with the default
 # dev PKI, which must also: issue certificates that verify against the dev CA's root,
-# refuse plaintext NATS and Postgres from another container, and, once the app's client
-# certificate is force-renewed, have the service reconnect, stay ready and keep
-# publishing events. Both projects share a compose project name of their own (the first
-# is stopped, keeping its volumes, so the second reuses its build), and a
-# `compose.override.yaml` that publishes the app's port on a free one and no other, so
+# serve HTTPS on the API port that verifies against it, refuse plain HTTP there, refuse
+# the management port to a caller without a client certificate and answer the
+# developer's (readiness is asked there), refuse plaintext NATS and Postgres from
+# another container; once the app's client certificate is force-renewed, have the
+# service reconnect, stay ready and keep publishing events; and once its server
+# certificate is force-renewed, serve the new serial (`openssl s_client`) without the
+# container or the service restarting and without a failed request meanwhile. Both
+# projects share a compose project name of their own (the first is stopped, keeping its
+# volumes, so the second reuses its build), and a `compose.override.yaml` that publishes
+# the app's ports on free ones and no other, so
 # a dev environment already running does not collide. The projects go under `target/`,
 # where a sandboxed docker can bind-mount from; the scaffold writes no collector
 # configuration, so a minimal one is added. Slow: the first build compiles the project
@@ -519,7 +524,7 @@ test-dev-env idp="keycloak dex":
     {
       echo "services:"
       echo "  app:"
-      echo "    ports: !override [\"127.0.0.1::8000\"]"
+      echo "    ports: !override [\"127.0.0.1::8000\", \"127.0.0.1::8081\"]"
       # A proxy the docker client hands to containers by a name only the host resolves
       # (the sandbox's) is reachable from the build on the host's network, and from the
       # running app through an extra hosts entry. A plain network needs neither.
@@ -538,10 +543,18 @@ test-dev-env idp="keycloak dex":
     (cd "$dir" && docker compose --profile app config --quiet)
   }
 
+  # How the service is reached: plain HTTP on one port, or, with the dev PKI, HTTPS
+  # verified against the dev CA on the API port and the developer's client certificate
+  # on the management port. Set before `start`.
+  scheme=http
+  health_container_port=8000
+  api_curl=(--noproxy '*')
+  health_curl=(--noproxy '*')
+
   ready() {
     local deadline=$((SECONDS + $1)) body
     while [ "$SECONDS" -lt "$deadline" ]; do
-      if body="$(curl -sf "http://127.0.0.1:$port/j/health/ready")"; then
+      if body="$(curl -sf "${health_curl[@]}" "$scheme://127.0.0.1:$health_port/j/health/ready")"; then
         echo "$body"
         return 0
       fi
@@ -562,6 +575,7 @@ test-dev-env idp="keycloak dex":
     echo "==> cargo jenny dev --no-follow ($1)"
     "$cli" jenny dev --no-follow
     port="$(docker compose port app 8000 | sed 's/.*://')"
+    health_port="$(docker compose port app "$health_container_port" | sed 's/.*://')"
     body="$(ready 2400)"
     echo "$body"
     for check in postgres nats objects; do
@@ -580,8 +594,8 @@ test-dev-env idp="keycloak dex":
 
   # publish <name>: create a resource; its event must reach the service's listener.
   publish() {
-    curl -sf -o /dev/null -X POST -H 'content-type: application/json' \
-        -d "{\"name\":\"$1\"}" "http://127.0.0.1:$port/api/items" \
+    curl -sf "${api_curl[@]}" -o /dev/null -X POST -H 'content-type: application/json' \
+        -d "{\"name\":\"$1\"}" "$scheme://127.0.0.1:$port/api/items" \
         || { echo "POST /api/items failed" >&2; exit 1; }
     for attempt in $(seq 1 30); do
       docker compose logs app 2>/dev/null | grep 'domain event' | grep -q "$1" && return 0
@@ -606,7 +620,7 @@ test-dev-env idp="keycloak dex":
 
   # status [curl options]: what GET /api/items answers.
   status() {
-    curl -s -o /dev/null -w '%{http_code}' "$@" "http://127.0.0.1:$port/api/items"
+    curl -s "${api_curl[@]}" -o /dev/null -w '%{http_code}' "$@" "$scheme://127.0.0.1:$port/api/items"
   }
   # `just test-dev-env idp=zitadel` reads as the argument `idp=zitadel`.
   idps="{{idp}}"
@@ -641,13 +655,28 @@ test-dev-env idp="keycloak dex":
   echo "==> the default: the dev PKI"
   generate "$workdir/tls/svc"
   cd "$workdir/tls/svc"
+  scheme=https
+  health_container_port=8081
+  api_curl=(--noproxy '*' --cacert .dev/certs/server/ca.crt)
+  health_curl=(--noproxy '*' --cacert .dev/certs/developer/ca.crt
+               --cert .dev/certs/developer/tls.crt --key .dev/certs/developer/tls.key)
   start tls
 
   echo "==> every certificate verifies against the dev CA's root"
-  for name in nats postgres app; do
+  for name in nats postgres app server developer; do
     docker compose run --rm --no-deps --entrypoint step certs \
         certificate verify "/certs/$name/tls.crt" --roots "/certs/$name/ca.crt"
   done
+
+  echo "==> the listeners: HTTPS on the API port, a client certificate on the management port"
+  curl -sf "${api_curl[@]}" -o /dev/null "https://127.0.0.1:$port/api/items" \
+      || { echo "HTTPS on the API port does not verify against the dev CA" >&2; exit 1; }
+  curl -sf "${api_curl[@]}" -o /dev/null "https://localhost:$port/api/items" \
+      || { echo "the server certificate does not name localhost" >&2; exit 1; }
+  ! curl -sf --noproxy '*' -o /dev/null "http://127.0.0.1:$port/api/items" \
+      || { echo "the API port answered plain HTTP" >&2; exit 1; }
+  ! curl -sf "${api_curl[@]}" -o /dev/null "https://127.0.0.1:$health_port/j/health/ready" \
+      || { echo "the management port answered without a client certificate" >&2; exit 1; }
 
   echo "==> plaintext and certificate-less clients are refused"
   nats_box() {
@@ -691,8 +720,8 @@ test-dev-env idp="keycloak dex":
   before="$(serial)"
   # Only a reconnect after this renewal counts, not the sidecar's own an hour in.
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  docker compose --profile app run --rm --no-deps certs-renew step ca renew --force \
-      --ca-url https://step-ca:9443 --root /certs/ca.crt /certs/tls.crt /certs/tls.key
+  docker compose --profile app run --rm --no-deps --entrypoint step certs-renew ca renew --force \
+      --ca-url https://step-ca:9443 --root /certs/app/ca.crt /certs/app/tls.crt /certs/app/tls.key
   after="$(serial)"
   [ -n "$after" ] && [ "$before" != "$after" ] || { echo "the serial did not change: $before" >&2; exit 1; }
   echo "serial $before -> $after"
@@ -706,6 +735,49 @@ test-dev-env idp="keycloak dex":
   grep -qE '"name":"nats","kind":"[a-z]+","status":"up"' <<<"$body" \
       || { echo "NATS is not up after the rotation: $body" >&2; exit 1; }
   publish "rotated-$$"
+
+  echo "==> rotation: force-renew the server certificate, under load"
+  served() {
+    openssl s_client -connect "127.0.0.1:$port" -servername localhost </dev/null 2>/dev/null \
+        | openssl x509 -noout -serial
+  }
+  on_disk() { openssl x509 -in .dev/certs/server/tls.crt -noout -serial; }
+  app_started() { docker inspect -f '{{{{.State.StartedAt}}' "$(docker compose ps -q app)"; }
+  starts() { docker compose logs app 2>/dev/null | grep -c 'says: '; }
+  before="$(served)"
+  [ -n "$before" ] && [ "$before" = "$(on_disk)" ] \
+      || { echo "the API port serves $before, not the certificate on disk, $(on_disk)" >&2; exit 1; }
+  started_before="$(app_started)"
+  starts_before="$(starts)"
+  # Requests throughout the switch; every one must succeed.
+  load_stop="$workdir/load-stop" load_failed="$workdir/load-failed"
+  (
+    sent=0 failed=0
+    while [ ! -e "$load_stop" ]; do
+      sent=$((sent + 1))
+      curl -sf "${api_curl[@]}" -o /dev/null "https://127.0.0.1:$port/api/items" || failed=$((failed + 1))
+      sleep 0.2
+    done
+    echo "$failed of $sent" > "$load_failed"
+  ) &
+  load=$!
+  docker compose --profile app run --rm --no-deps --entrypoint step certs-renew ca renew --force \
+      --ca-url https://step-ca:9443 --root /certs/server/ca.crt /certs/server/tls.crt /certs/server/tls.key
+  renewed="$(on_disk)"
+  [ "$renewed" != "$before" ] || { echo "the server certificate's serial did not change" >&2; exit 1; }
+  # jenny looks at the files every 10 s (`refresh_interval`); new connections get the new one.
+  for attempt in $(seq 1 24); do
+    [ "$(served)" = "$renewed" ] && break
+    [ "$attempt" = 24 ] && { docker compose logs app | tail -30; echo "the API port still serves $(served), not $renewed" >&2; exit 1; }
+    sleep 5
+  done
+  touch "$load_stop"
+  wait "$load"
+  echo "served $before -> $renewed; requests failed during the switch: $(cat "$load_failed")"
+  grep -q '^0 of [1-9]' "$load_failed" || { echo "requests failed during the switch" >&2; exit 1; }
+  [ "$(app_started)" = "$started_before" ] || { echo "the app container restarted" >&2; exit 1; }
+  [ "$(starts)" = "$starts_before" ] || { echo "the service restarted" >&2; exit 1; }
+  ready 60 >/dev/null
   owned
 
   echo "==> cargo jenny dev --down"
