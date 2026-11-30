@@ -642,8 +642,8 @@ reads every key to list; see above.)
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh |
+| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced, the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024) |
+| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`) |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding, and `cargo jenny dev` |
 
@@ -753,7 +753,8 @@ let mut auth = AuthenticationConfig::default();
 if let Some(keys) = server.signed_keys() {
     auth = auth.with_signed_keys_enabled(keys);       // `Authorization: ApiKey <jws>`
 }
-let auth: Arc<dyn Authenticator> = Arc::new(auth);
+// Resolved through `security.identity.attributes` when set; `auth` itself otherwise.
+let auth = server.identity_authenticator(Arc::new(auth));
 server.with_authenticator(auth.clone());              // for `/j/keys`: mint and revoke
 server.with_authorizer(Arc::new(cedar))?;
 ```
