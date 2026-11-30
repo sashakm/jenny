@@ -1,0 +1,120 @@
+{
+  "realm": "{{project_kebab}}",
+  "enabled": true,
+  "displayName": "{{project_kebab}} (development)",
+  "sslRequired": "none",
+  "roles": {
+    "realm": [
+      { "name": "editor", "description": "alice's role" },
+      { "name": "viewer", "description": "bob's role" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "{{project_kebab}}",
+      "name": "{{project_kebab}}: this service (dev only: client credentials and the password grant)",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "{{project_kebab}}-dev-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "{{project_kebab}}",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "{{project_kebab}}-web",
+      "name": "{{project_kebab}}: a browser frontend (authorization code with PKCE)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:*"],
+      "webOrigins": ["+"],
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "{{project_kebab}}",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "other-service",
+      "name": "another service, whose tokens this one refuses",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "other-service-dev-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
+      "protocol": "openid-connect"
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@example.com",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Dev",
+      "credentials": [{ "type": "password", "value": "Alice-dev-1", "temporary": false }],
+      "realmRoles": ["editor"]
+    },
+    {
+      "username": "bob",
+      "enabled": true,
+      "email": "bob@example.com",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Dev",
+      "credentials": [{ "type": "password", "value": "Bob-dev-1", "temporary": false }],
+      "realmRoles": ["viewer"]
+    }
+  ]
+}

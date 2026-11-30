@@ -1,0 +1,86 @@
+  # The dev identity provider (ADR-034): Zitadel, with a database of its own, seeded by
+  # `zitadel-setup` (deploy/dev/zitadel/setup.sh) on every `up`. Tokens name it as
+  # http://localhost:8280, the address your browser and `just token` use; the service
+  # fetches its keys from http://zitadel:8080 instead. The console is at
+  # http://localhost:8280/ui/console (root / Root-dev-1). Its
+  # state, the PATs `zitadel-setup` and `just token` use among it, is in .dev/zitadel/.
+  # For development only: every password, key and secret here is public.
+  zitadel-db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: zitadel
+      POSTGRES_PASSWORD: zitadel
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zitadel"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  # Makes .dev/zitadel/ as yours (as root: the engine creates a missing bind-mount
+  # directory as root), with the key of the system API user `setup`.
+  zitadel-init:
+    image: smallstep/step-cli:0.30.2
+    user: "0:0"
+    environment:
+      DEV_UID: "${UID:-1000}"
+      DEV_GID: "${GID:-1000}"
+    entrypoint: ["sh", "/deploy/init.sh"]
+    volumes:
+      - ./.dev:/dev-state
+      - ./deploy/dev/zitadel/init.sh:/deploy/init.sh:ro
+  zitadel:
+    image: ghcr.io/zitadel/zitadel:v4.20.6
+    user: "${UID:-1000}:${GID:-1000}"
+    command: start-from-init --config /state/system.yaml --masterkey MasterkeyNeedsToHave32Characters --tlsMode disabled
+    environment:
+      ZITADEL_EXTERNALSECURE: "false"
+      ZITADEL_EXTERNALDOMAIN: localhost
+      ZITADEL_EXTERNALPORT: "8280"
+      ZITADEL_TLS_ENABLED: "false"
+      ZITADEL_DATABASE_POSTGRES_HOST: zitadel-db
+      ZITADEL_DATABASE_POSTGRES_PORT: "5432"
+      ZITADEL_DATABASE_POSTGRES_DATABASE: zitadel
+      ZITADEL_DATABASE_POSTGRES_USER_USERNAME: zitadel
+      ZITADEL_DATABASE_POSTGRES_USER_PASSWORD: zitadel
+      ZITADEL_DATABASE_POSTGRES_USER_SSL_MODE: disable
+      ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME: zitadel
+      ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD: zitadel
+      ZITADEL_DATABASE_POSTGRES_ADMIN_SSL_MODE: disable
+      ZITADEL_FIRSTINSTANCE_ORG_NAME: {{project_kebab}}
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_USERNAME: root
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: Root-dev-1
+      ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: "false"
+      # A machine user with IAM_OWNER, whose token seeds the instance.
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME: admin
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME: admin
+      ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+      ZITADEL_FIRSTINSTANCE_PATPATH: /state/admin.pat
+      # The login client, whose token signs users in for `just token`.
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_USERNAME: login-client
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_MACHINE_NAME: login-client
+      ZITADEL_FIRSTINSTANCE_ORG_LOGINCLIENT_PAT_EXPIRATIONDATE: "2099-01-01T00:00:00Z"
+      ZITADEL_FIRSTINSTANCE_LOGINCLIENTPATPATH: /state/login-client.pat
+    volumes:
+      - ./.dev/zitadel:/state
+    ports:
+      - "127.0.0.1:8280:8080"
+    healthcheck:
+      test: ["CMD", "/app/zitadel", "ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      zitadel-db:
+        condition: service_healthy
+      zitadel-init:
+        condition: service_completed_successfully
+  # Creates the project, its applications and the users through Zitadel's APIs.
+  zitadel-setup:
+    image: smallstep/step-cli:0.30.2
+    user: "${UID:-1000}:${GID:-1000}"
+    entrypoint: ["sh", "/deploy/setup.sh"]
+    volumes:
+      - ./.dev/zitadel:/state:ro
+      - ./deploy/dev/zitadel:/deploy:ro
+    depends_on:
+      zitadel:
+        condition: service_healthy

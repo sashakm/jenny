@@ -1,0 +1,39 @@
+#!/bin/sh
+# token.sh <user> <password> [project]: prints an access token for a seeded user, issued
+# for the project's browser application (default: {{project_kebab}}). `just token` runs it in
+# `zitadel-setup`'s container.
+#
+# Zitadel has no password grant, so this signs in the way a login UI does: an
+# authorization request from the application, a session checked with the password and
+# made by the login client, the request finished with that session, and the code
+# exchanged, with PKCE. For development only.
+set -eu
+api=http://zitadel:8080
+host=localhost:8280
+redirect=http://localhost:8000/callback
+user="$1"
+password="$2"
+project="${3:-{{project_kebab}}}"
+admin="$(cat /state/admin.pat)"
+login="$(cat /state/login-client.pat)"
+
+post() {
+  curl -sf --noproxy '*' -H "Host: $host" -H "Authorization: Bearer $1" \
+      -H 'Content-Type: application/json' "$api$2" -d "$3"
+}
+client="$(post "$admin" /zitadel.application.v2.ApplicationService/GetApplication \
+    "{\"applicationId\":\"$project-web\"}" | jq -r .application.oidcConfiguration.clientId)"
+verifier="$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')"
+challenge="$(printf %s "$verifier" | sha256sum | cut -d' ' -f1 | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n')"
+location="$(curl -s --noproxy '*' -o /dev/null -w '%{redirect_url}' -H "Host: $host" \
+    "$api/oauth/v2/authorize?client_id=$client&redirect_uri=$redirect&response_type=code&scope=openid&code_challenge=$challenge&code_challenge_method=S256")"
+request="$(printf %s "$location" | sed -n 's/.*authRequest=\([^&]*\).*/\1/p')"
+session="$(post "$login" /v2/sessions \
+    "{\"checks\":{\"user\":{\"loginName\":\"$user\"},\"password\":{\"password\":\"$password\"}}}")"
+callback="$(post "$login" "/v2/oidc/auth_requests/$request" \
+    "{\"session\":{\"sessionId\":\"$(echo "$session" | jq -r .sessionId)\",\"sessionToken\":\"$(echo "$session" | jq -r .sessionToken)\"}}" \
+    | jq -r .callbackUrl)"
+code="$(printf %s "$callback" | sed -n 's/.*code=\([^&]*\).*/\1/p')"
+curl -sf --noproxy '*' -H "Host: $host" "$api/oauth/v2/token" -d grant_type=authorization_code \
+    -d "code=$code" -d "redirect_uri=$redirect" -d "client_id=$client" -d "code_verifier=$verifier" \
+    | jq -r .access_token

@@ -23,6 +23,9 @@
 {{#if telemetry}}
     "otel-collector",
 {{/if}}
+{{#if idp}}
+    "{{idp_entry}}",
+{{/if}}
     "app"
   ],
   "workspaceFolder": "/src",

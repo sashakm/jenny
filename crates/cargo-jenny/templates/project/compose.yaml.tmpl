@@ -71,8 +71,8 @@ services:
       # - "8081:8081"
     environment:
       # Dependencies are other hosts here, never a proxy's business.
-      NO_PROXY: localhost,127.0.0.1,postgres,nats,objects,otel-collector,step-ca
-      no_proxy: localhost,127.0.0.1,postgres,nats,objects,otel-collector,step-ca
+      NO_PROXY: localhost,127.0.0.1,postgres,nats,objects,otel-collector,step-ca{{idp_no_proxy}}
+      no_proxy: localhost,127.0.0.1,postgres,nats,objects,otel-collector,step-ca{{idp_no_proxy}}
 {{#if persistence}}
 {{#if dev_tls}}
       # Relative paths: the service runs in /src, the project, as `just run-*` do on
@@ -357,6 +357,10 @@ services:
     ports:
       - "4317:4317"
       - "4318:4318"
+{{/if}}
+{{#if idp}}
+
+{{idp_compose}}
 {{/if}}
 
 volumes:

@@ -1,0 +1,28 @@
+# An access token from the dev identity provider (`{{idp_name}}`, ADR-034), for the API:
+#   curl -H "Authorization: Bearer $(just token)" http://localhost:8000/api/...
+# Users alice (Alice-dev-1) and bob (Bob-dev-1); `client` other-service gets a token for
+# another service, which this one refuses. Dev-only credentials, all of them public. It
+# runs on the host, which reaches the provider on localhost, not in the dev container.
+{{#if idp_keycloak}}
+token $user="alice" $password="Alice-dev-1" $client="{{project_kebab}}":
+    #!/bin/sh
+    set -eu
+    # Captured first: a refused login must fail the recipe, not print nothing.
+    out="$(curl -sf --noproxy '*' http://localhost:8180/realms/{{project_kebab}}/protocol/openid-connect/token -d grant_type=password -d "client_id=$client" -d "client_secret=$client-dev-secret" -d "username=$user" -d "password=$password" -d scope=openid)"
+    printf '%s\n' "$out" | sed -E 's/.*"access_token":"([^"]+)".*/\1/'
+{{/if}}
+{{#if idp_dex}}
+token $user="alice" $password="Alice-dev-1" $client="{{project_kebab}}":
+    #!/bin/sh
+    set -eu
+    # Captured first: a refused login must fail the recipe, not print nothing.
+    out="$(curl -sf --noproxy '*' http://localhost:5556/dex/token -d grant_type=password -d "client_id=$client" -d "client_secret=$client-dev-secret" -d "username=$user@example.com" -d "password=$password" -d scope=openid)"
+    printf '%s\n' "$out" | sed -E 's/.*"access_token":"([^"]+)".*/\1/'
+{{/if}}
+{{#if idp_zitadel}}
+# Zitadel has no password grant: deploy/dev/zitadel/token.sh signs in as a login UI
+# would, in `zitadel-setup`'s container, which reads the tokens it needs in .dev/zitadel/
+# (yours: hence your ids, which shells do not export).
+token $user="alice" $password="Alice-dev-1" $client="{{project_kebab}}":
+    @env UID="$(id -u)" GID="$(id -g)" docker compose run --rm --no-deps -T --entrypoint sh zitadel-setup /deploy/token.sh "$user" "$password" "$client"
+{{/if}}

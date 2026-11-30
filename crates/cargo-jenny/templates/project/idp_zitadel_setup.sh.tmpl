@@ -1,0 +1,57 @@
+#!/bin/sh
+# Seeds the dev Zitadel through its APIs (compose.yaml's `zitadel-setup`). Every id is
+# chosen here rather than generated, so config.yaml can name the project, whose id is
+# in every token's audience. It runs on every `up`, and what already exists is left
+# alone. For development only.
+set -eu
+api=http://zitadel:8080
+# The name tokens are issued under: requests made here carry it, as a browser's would.
+host=localhost:8280
+admin="$(cat /state/admin.pat)"
+
+# call <token> <path> <json>: POST to the API. A 2xx is done, and so is something that
+# already exists (a 409, or a 400 saying so); anything else fails the job.
+call() {
+  out="$(curl -s --noproxy '*' -w '\n%{http_code}' -H "Host: $host" -H "Authorization: Bearer $1" \
+      -H 'Content-Type: application/json' "$api$2" -d "$3")"
+  status="$(printf '%s\n' "$out" | tail -n1)"
+  case "$status" in
+    2??|409) ;;
+    *) printf '%s\n' "$out" | grep -q 'AlreadyExist' || { echo "$2: $out" >&2; exit 1; } ;;
+  esac
+}
+
+# The service fetches the keys from http://zitadel:8080, and Zitadel picks the instance
+# by the host it is asked under: `zitadel` must be one of the instance's domains. Only
+# a system user may add one, and it authenticates with a token it signs itself.
+system="$(echo '{}' | step crypto jwt sign --key /state/system-key.pem --iss setup --sub setup \
+    --aud "http://$host" --nbf "$(date +%s)" --exp "$(($(date +%s) + 300))" --subtle)"
+instance="$(curl -sf --noproxy '*' -H "Host: $host" -H "Authorization: Bearer $admin" \
+    -H 'Content-Type: application/json' "$api/zitadel.instance.v2.InstanceService/GetInstance" -d '{}' | jq -r .instance.id)"
+call "$system" /zitadel.instance.v2.InstanceService/AddCustomDomain \
+    "{\"instanceId\":\"$instance\",\"customDomain\":\"zitadel\"}"
+
+org="$(curl -sf --noproxy '*' -H "Host: $host" -H "Authorization: Bearer $admin" "$api/auth/v1/users/me" \
+    | jq -r .user.details.resourceOwner)"
+
+# project <id>: a project, an API application and a browser application (authorization
+# code with PKCE, any localhost redirect in development mode), with JWT access tokens.
+project() {
+  call "$admin" /zitadel.project.v2beta.ProjectService/CreateProject \
+      "{\"id\":\"$1\",\"organizationId\":\"$org\",\"name\":\"$1\"}"
+  call "$admin" /zitadel.application.v2.ApplicationService/CreateApplication \
+      "{\"projectId\":\"$1\",\"applicationId\":\"$1-api\",\"name\":\"$1-api\",\"apiConfiguration\":{\"authMethodType\":\"API_AUTH_METHOD_TYPE_PRIVATE_KEY_JWT\"}}"
+  call "$admin" /zitadel.application.v2.ApplicationService/CreateApplication \
+      "{\"projectId\":\"$1\",\"applicationId\":\"$1-web\",\"name\":\"$1-web\",\"oidcConfiguration\":{\"redirectUris\":[\"http://localhost:8000/callback\"],\"responseTypes\":[\"OIDC_RESPONSE_TYPE_CODE\"],\"grantTypes\":[\"OIDC_GRANT_TYPE_AUTHORIZATION_CODE\"],\"applicationType\":\"OIDC_APP_TYPE_USER_AGENT\",\"authMethodType\":\"OIDC_AUTH_METHOD_TYPE_NONE\",\"accessTokenType\":\"OIDC_TOKEN_TYPE_JWT\",\"developmentMode\":true}}"
+}
+# This service, and another one whose tokens it refuses.
+project {{project_kebab}}
+project other-service
+
+for user in alice:Alice bob:Bob; do
+  name="${user%%:*}"
+  given="${user##*:}"
+  call "$admin" /zitadel.user.v2.UserService/AddHumanUser \
+      "{\"userId\":\"$name\",\"username\":\"$name\",\"profile\":{\"givenName\":\"$given\",\"familyName\":\"Dev\"},\"email\":{\"email\":\"$name@example.com\",\"isVerified\":true},\"password\":{\"password\":\"$given-dev-1\",\"changeRequired\":false}}"
+done
+echo "zitadel: seeded {{project_kebab}}, other-service, alice and bob"

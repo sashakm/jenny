@@ -129,6 +129,19 @@ test-cli-features:
     compose_config "$workdir/$name"
     (cd "$workdir/$name" && cargo test && cargo clippy --all-targets -- -D warnings)
   done
+  # Each dev identity provider (ADR-034), which implies `security`: the API then requires
+  # its tokens, and the project's own tests authenticate otherwise. One with every
+  # feature, for the `build_with` that takes a `mut` server.
+  for choice in :keycloak :dex persistence,graph,messaging,objects,swagger-ui,telemetry:zitadel; do
+    features="${choice%%:*}"
+    idp="${choice##*:}"
+    name="svc-idp-$idp"
+    echo "==> cargo jenny new --idp $idp ${features:+--features $features}"
+    "$root/target/debug/cargo-jenny" jenny new "$name" --idp "$idp" ${features:+--features "$features"} \
+        --path "$workdir/$name" --jenny-path "$root"
+    compose_config "$workdir/$name"
+    (cd "$workdir/$name" && cargo test && cargo clippy --all-targets -- -D warnings)
+  done
   # The same files without the dev PKI parse too; their Rust is the same, so no build,
   # and the all-features project has every block `--no-dev-tls` changes.
   "$root/target/debug/cargo-jenny" jenny new svc-plain \
@@ -239,8 +252,14 @@ test-image:
 # where a sandboxed docker can bind-mount from; the scaffold writes no collector
 # configuration, so a minimal one is added. Slow: the first build compiles the project
 # and jenny inside the dev image, which is removed afterwards with the volumes.
+#
+# Between the two, one more project per dev identity provider in `idp` (`--idp`, ADR-034;
+# Keycloak and Dex by default, `idp=zitadel` for the slow one): `just token` must get a
+# token for alice from the provider on localhost, which the API (through the app
+# container) must accept (200), and refuse without a token, or with one issued for
+# another service (401). Their ports are published at the fixed ones the issuers name.
 [doc('start a generated project with cargo jenny dev and probe it, then edit it (docker, slow)')]
-test-dev-env:
+test-dev-env idp="keycloak dex":
   #!/usr/bin/env bash
   set -euo pipefail
   root="$(pwd)"
@@ -251,7 +270,7 @@ test-dev-env:
   nats_box=natsio/nats-box:0.18.1
   cleanup() {
     set +e
-    for dir in "$workdir/tls/svc" "$workdir/plain/svc"; do
+    for dir in "$workdir"/*/svc; do
       if [ -f "$dir/compose.yaml" ]; then
         (cd "$dir" && "$cli" jenny dev --down >/dev/null 2>&1)
         (cd "$dir" && docker compose --profile app down --volumes --remove-orphans --rmi local >/dev/null 2>&1)
@@ -372,8 +391,42 @@ test-dev-env:
   start plain
   publish "plain-$$"
   owned
-  # Stopped, not removed: the TLS project below reuses the image and the build volumes.
+  # Stopped, not removed: the projects below reuse the image and the build volumes.
   docker compose --profile app down
+
+  # status [curl options]: what GET /api/items answers.
+  status() {
+    curl -s -o /dev/null -w '%{http_code}' "$@" "http://127.0.0.1:$port/api/items"
+  }
+  # `just test-dev-env idp=zitadel` reads as the argument `idp=zitadel`.
+  idps="{{idp}}"
+  for idp in ${idps#idp=}; do
+    echo "==> --idp $idp: the API takes its tokens"
+    generate "$workdir/idp-$idp/svc" --no-dev-tls --idp "$idp"
+    cd "$workdir/idp-$idp/svc"
+    start "idp $idp"
+    # The provider may still be starting, or seeding itself.
+    token=""
+    for attempt in $(seq 1 120); do
+      token="$(just token 2>/dev/null || true)"
+      [[ "$token" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] && break
+      token=""
+      sleep 5
+    done
+    [ -n "$token" ] || { docker compose logs --tail 50; echo "no token for alice from $idp" >&2; exit 1; }
+    got="$(status -H "Authorization: Bearer $token")"
+    [ "$got" = 200 ] || { docker compose logs --tail 30 app; echo "alice's token: $got, not 200" >&2; exit 1; }
+    got="$(status)"
+    [ "$got" = 401 ] || { echo "no token: $got, not 401" >&2; exit 1; }
+    other="$(just token bob Bob-dev-1 other-service)"
+    [[ "$other" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] \
+        || { echo "no token for another service from $idp: $other" >&2; exit 1; }
+    got="$(status -H "Authorization: Bearer $other")"
+    [ "$got" = 401 ] || { echo "another service's token: $got, not 401" >&2; exit 1; }
+    echo "$idp: alice 200, no token 401, another service's token 401"
+    owned
+    docker compose --profile app down
+  done
 
   echo "==> the default: the dev PKI"
   generate "$workdir/tls/svc"

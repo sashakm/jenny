@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+use crate::idp::{self, Idp};
 use crate::names::{ProjectNames, ResourceNames};
 use crate::template::{Bindings, render};
 
@@ -49,6 +50,11 @@ impl Features {
 
     pub fn has(&self, name: &str) -> bool {
         self.0.contains(name)
+    }
+
+    /// Turn a feature on, as another choice implies it (`--idp` implies `security`).
+    pub fn insert(&mut self, name: &str) {
+        self.0.insert(name.to_string());
     }
 
     /// The features to put in the generated `Cargo.toml`.
@@ -233,7 +239,9 @@ macro_rules! resource_template {
 ///
 /// `jenny_checkout` is the jenny checkout a `--jenny-path` project depends on, which the
 /// dev container must mount to build it. `dev_tls` asks for the dev PKI (ADR-034), which
-/// is only generated when there is NATS or Postgres to talk TLS to.
+/// is only generated when there is NATS or Postgres to talk TLS to. `idp` is the dev
+/// identity provider, whose tokens the API then requires; it needs `security`.
+#[allow(clippy::too_many_arguments)] // one per `cargo jenny new` choice
 pub fn plan_project(
     root: impl Into<PathBuf>,
     project: &ProjectNames,
@@ -242,7 +250,11 @@ pub fn plan_project(
     jenny_dependency: &str,
     jenny_checkout: Option<&Path>,
     dev_tls: bool,
+    idp: Option<Idp>,
 ) -> Result<Plan> {
+    if idp.is_some() && !features.has("security") {
+        bail!("a dev identity provider needs the `security` feature");
+    }
     let mut plan = Plan::new(root);
     let dev_tls = dev_tls && (features.has("messaging") || features.has("persistence"));
     let mut bindings = with_resource(base_bindings(project, features), resource)
@@ -260,6 +272,7 @@ pub fn plan_project(
     if let Some(checkout) = jenny_checkout {
         bindings = bindings.set("jenny_path", checkout.display().to_string());
     }
+    let bindings = idp::bind(bindings, project, idp)?;
 
     for (path, source) in [
         ("Cargo.toml", project_template!("Cargo.toml.tmpl")),
@@ -322,6 +335,13 @@ pub fn plan_project(
         }
     }
 
+    // The identity provider's seed files, mounted read-only by compose.yaml.
+    if let Some(idp) = idp {
+        for (path, contents) in idp::seed_files(idp, &bindings)? {
+            plan.add(path, contents);
+        }
+    }
+
     // The module files a resource declares itself into.
     for (path, doc) in [
         ("src/domain/model/mod.rs", "//! Entities and value objects."),
@@ -343,6 +363,13 @@ pub fn plan_project(
 
     add_resource_files(&mut plan, resource, features, /* declare = */ true)?;
     Ok(plan)
+}
+
+/// The bindings `add idp` renders an identity provider's files with: the same ones a
+/// new project gets.
+pub fn idp_bindings(project: &ProjectNames, idp: Idp) -> Result<Bindings> {
+    let features = Features::parse(&["security".to_string()])?;
+    idp::bind(base_bindings(project, &features), project, Some(idp))
 }
 
 /// Plan the files for one resource, across every ring.
@@ -411,12 +438,20 @@ pub fn plan_project_test(
     project: &ProjectNames,
     resource: &ResourceNames,
     features: &Features,
+    idp: Option<Idp>,
 ) -> Result<()> {
-    let bindings = with_resource(base_bindings(project, features), resource);
+    let bindings =
+        with_resource(base_bindings(project, features), resource).flag("idp", idp.is_some());
     plan.add(
         "tests/api_test.rs",
         render(resource_template!("api_test.rs.tmpl"), &bindings)?,
     );
+    if idp.is_some() {
+        plan.add(
+            "tests/auth_test.rs",
+            render(resource_template!("auth_test.rs.tmpl"), &bindings)?,
+        );
+    }
     Ok(())
 }
 
@@ -471,6 +506,7 @@ mod tests {
             "version = \"0.1\"",
             None,
             true,
+            None,
         )
         .unwrap();
 
@@ -516,6 +552,7 @@ mod tests {
                 "version = \"0.1\"",
                 None,
                 true,
+                None,
             )
             .unwrap();
             assert!(
@@ -577,6 +614,7 @@ mod tests {
             "version = \"0.1\"",
             None,
             false,
+            None,
         )
         .unwrap();
         let compose = plan.contents("compose.yaml").unwrap();
@@ -672,6 +710,7 @@ mod tests {
             "version = \"0.1\"",
             None,
             true,
+            None,
         )
         .unwrap();
         let compose = plan.contents("compose.yaml").unwrap();
@@ -785,6 +824,7 @@ mod tests {
                 "version = \"0.1\"",
                 None,
                 true,
+                None,
             )
             .unwrap();
             let compose = plan.contents("compose.yaml").unwrap();
@@ -814,6 +854,7 @@ mod tests {
             "version = \"0.1\"",
             None,
             true,
+            None,
         )
         .unwrap();
         let compose = plan.contents("compose.yaml").unwrap();
@@ -839,6 +880,7 @@ mod tests {
             "path = \"/work/jenny/crates/jenny\"",
             Some(checkout),
             true,
+            None,
         )
         .unwrap();
         let compose = plan.contents("compose.yaml").unwrap();
@@ -858,6 +900,7 @@ mod tests {
             "version = \"0.1\"",
             None,
             true,
+            None,
         )
         .unwrap();
         assert!(
@@ -878,6 +921,7 @@ mod tests {
             "version = \"0.1\"",
             None,
             true,
+            None,
         )
         .unwrap();
         let justfile = plan.contents("justfile").unwrap();
@@ -900,6 +944,172 @@ mod tests {
                 .lines()
                 .any(|l| l == "/.dev/")
         );
+    }
+
+    fn with_idp(features: &str, idp: Idp) -> Plan {
+        let mut features = Features::parse(&[features.to_string()]).unwrap();
+        features.insert("security");
+        let mut plan = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &features,
+            "version = \"0.1\"",
+            None,
+            true,
+            Some(idp),
+        )
+        .unwrap();
+        plan_project_test(&mut plan, &project(), &resource(), &features, Some(idp)).unwrap();
+        plan
+    }
+
+    #[test]
+    fn a_dev_identity_provider_runs_in_compose_and_guards_the_api() {
+        for (idp, seeds, issuer, jwks) in [
+            (
+                Idp::Keycloak,
+                &["deploy/dev/keycloak/realm.json"][..],
+                "http://localhost:8180/realms/my-notes",
+                "http://keycloak:8080/realms/my-notes/protocol/openid-connect/certs",
+            ),
+            (
+                Idp::Dex,
+                &["deploy/dev/dex/config.yaml"][..],
+                "http://localhost:5556/dex",
+                "http://dex:5556/dex/keys",
+            ),
+            (
+                Idp::Zitadel,
+                &[
+                    "deploy/dev/zitadel/init.sh",
+                    "deploy/dev/zitadel/setup.sh",
+                    "deploy/dev/zitadel/token.sh",
+                ][..],
+                "http://localhost:8280",
+                "http://zitadel:8080/oauth/v2/keys",
+            ),
+        ] {
+            let plan = with_idp("persistence", idp);
+            for seed in seeds {
+                let contents = plan.contents(seed).unwrap_or_else(|| panic!("{seed}"));
+                assert!(!contents.contains("{{"), "{seed}");
+            }
+            assert!(
+                seeds
+                    .iter()
+                    .any(|seed| plan.contents(seed).unwrap().contains("my-notes")),
+                "the seed names the project"
+            );
+
+            let compose = plan.contents("compose.yaml").unwrap();
+            assert!(!compose.contains("{{"), "{compose}");
+            assert_eq!(crate::idp::existing(compose), Some(idp));
+            let service = compose_service(compose, idp.name());
+            for expected in ["    image: ", "    healthcheck:\n", "      - \"127.0.0.1:"] {
+                assert!(service.contains(expected), "{expected:?} in\n{service}");
+            }
+            let app = compose_service(compose, "app");
+            assert!(
+                app.contains(&format!("otel-collector,step-ca,{}\n", idp.name())),
+                "{app}"
+            );
+
+            let config = plan.contents("config.yaml").unwrap();
+            for expected in [
+                "    authentication:\n".to_string(),
+                format!("      issuer: [{issuer}]\n"),
+                format!("      jwks_url: {jwks}\n"),
+                "      valid_audience: [my-notes]\n".to_string(),
+            ] {
+                assert!(config.contains(&expected), "{expected:?} in\n{config}");
+            }
+            assert_eq!(
+                config.contains("valid_authorizing_parties: [my-notes, my-notes-web]"),
+                idp == Idp::Keycloak,
+                "only Keycloak's tokens carry an `azp`"
+            );
+
+            let justfile = plan.contents("justfile").unwrap();
+            assert!(justfile.contains("\ntoken $user=\"alice\""), "{justfile}");
+            assert!(
+                justfile.contains(&format!(
+                    "    env 'JENNY__APPLICATIONS__MY-NOTES__AUTHENTICATION__JWKS_URL={}' \
+                     JENNY__PERSISTENCE__POSTGRES__URL=",
+                    idp.jwks_url(&project(), false)
+                )),
+                "a host run fetches the keys from localhost: {justfile}"
+            );
+
+            let lib = plan.contents("src/lib.rs").unwrap();
+            for expected in [
+                "pub fn build(server: JennyServer)",
+                "pub fn build_with(\n    mut server: JennyServer,",
+                ".app_section(\"my-notes.authentication\")?",
+                "rest.layer(Authentication::required(authenticator))",
+            ] {
+                assert!(lib.contains(expected), "{expected:?} in\n{lib}");
+            }
+            let api_test = plan.contents("tests/api_test.rs").unwrap();
+            assert!(api_test.contains("my_notes::build_with(server, test_authenticator())"));
+            assert!(api_test.contains("StatusCode::UNAUTHORIZED"));
+            let auth_test = plan.contents("tests/auth_test.rs").unwrap();
+            assert!(
+                auth_test.contains("my_notes::build(JennyServer"),
+                "{auth_test}"
+            );
+
+            let devcontainer = plan.contents(".devcontainer/devcontainer.json").unwrap();
+            assert!(devcontainer.contains(&format!("\"{}\",", idp.entry_service())));
+            let readme = plan.contents("README.md").unwrap();
+            assert!(readme.contains("just token"), "the README says how");
+        }
+    }
+
+    #[test]
+    fn without_an_identity_provider_nothing_requires_a_token() {
+        let plan = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &all_features(),
+            "version = \"0.1\"",
+            None,
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(
+            !plan
+                .contents("config.yaml")
+                .unwrap()
+                .contains("authentication:")
+        );
+        let justfile = plan.contents("justfile").unwrap();
+        assert!(!justfile.contains("token"), "{justfile}");
+        assert!(!justfile.contains("env '"), "{justfile}");
+        let lib = plan.contents("src/lib.rs").unwrap();
+        assert!(!lib.contains("Authentication"), "{lib}");
+        assert!(!lib.contains("build_with"), "{lib}");
+        assert!(!plan.paths().iter().any(|p| p.ends_with("auth_test.rs")));
+        assert_eq!(
+            crate::idp::existing(plan.contents("compose.yaml").unwrap()),
+            None
+        );
+
+        let err = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &Features::default(),
+            "version = \"0.1\"",
+            None,
+            true,
+            Some(Idp::Dex),
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("security"), "{err}");
     }
 
     fn all_features() -> Features {

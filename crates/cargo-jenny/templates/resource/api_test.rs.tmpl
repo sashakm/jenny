@@ -4,10 +4,36 @@
 //! composition root. And it binds port `0` and asks the listener what it got, so the
 //! test never races another process for a fixed port.
 
+{{#if idp}}
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use jenny::security::AuthenticationConfig;
+use jenny::security::authentication::api_key::ApiKeyAuthContextConfig;
+{{/if}}
 use jenny::server::{JennyServer, ServerArgs};
+{{#if idp}}
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+{{/if}}
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
+{{#if idp}}
+
+/// The API takes tokens from an identity provider, and the test runs without one: it
+/// hands `build_with` an authenticator that accepts this one API key instead. Stored as
+/// its SHA-256, as every hashed key is (`printf test-key | sha256sum`).
+const TEST_KEY: &str = "test-key";
+const TEST_KEY_SHA256: &str = "62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef";
+
+fn test_authenticator() -> Arc<dyn jenny::Authenticator> {
+    let keys = ApiKeyAuthContextConfig::new_static(HashMap::from([(
+        TEST_KEY_SHA256.to_string(),
+        r#"{"id": "test"}"#.into(),
+    )]));
+    Arc::new(AuthenticationConfig::default().with_api_key_enabled(keys))
+}
+{{/if}}
 
 struct Api {
     client: Client,
@@ -48,16 +74,36 @@ impl Api {
     }
 }
 
-#[tokio::test]
-async fn the_service_works_end_to_end() {
-    let args = ServerArgs {
+fn args() -> ServerArgs {
+    ServerArgs {
         // Port 0: let the OS pick, then ask what it picked.
         address: Some("127.0.0.1:0".to_string()),
         config_path: Some(format!("{}/config.yaml", env!("CARGO_MANIFEST_DIR"))),
         ..Default::default()
-    };
+    }
+}
 
-    let parts = {{project_snake}}::build(JennyServer::from_parsed_args(args, jenny::service!()).unwrap())
+#[tokio::test]
+async fn the_service_works_end_to_end() {
+{{#if idp}}
+    let server = JennyServer::from_parsed_args(args(), jenny::service!()).unwrap();
+    let parts = {{project_snake}}::build_with(server, test_authenticator())
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("ApiKey {TEST_KEY}")).unwrap(),
+    );
+    let api = Api {
+        client: Client::builder().default_headers(headers).build().unwrap(),
+        base: format!("http://{}", parts.local_addr().unwrap()),
+    };
+{{else}}
+    let parts = {{project_snake}}::build(JennyServer::from_parsed_args(args(), jenny::service!()).unwrap())
         .unwrap()
         .bind()
         .await
@@ -67,6 +113,7 @@ async fn the_service_works_end_to_end() {
         client: Client::new(),
         base: format!("http://{}", parts.local_addr().unwrap()),
     };
+{{/if}}
     let handle = parts.handle();
     let serving = tokio::spawn(parts.serve());
 
@@ -91,6 +138,16 @@ async fn the_service_works_end_to_end() {
     assert!(document["components"]["schemas"]["{{resource_pascal}}Request"].is_object());
 {{/if}}
 
+{{#if idp}}
+    // --- every API route takes credentials -----------------------------------------
+    let anonymous = Client::new()
+        .get(api.url("/api/{{resource_plural}}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+{{/if}}
     // --- the API -------------------------------------------------------------------
     let (status, id) = api
         .post("/api/{{resource_plural}}", json!({ "name": "first" }))

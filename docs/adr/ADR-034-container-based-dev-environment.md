@@ -1,6 +1,6 @@
 # ADR-034: A Container-Based Dev Environment
 
-**Status:** Accepted — dev mode, `cargo jenny dev`, the dev container and `just test-dev-env` are implemented (#32), the dev PKI too (#33); the dev identity providers are built by #34, TLS on the service's own listeners by #36
+**Status:** Accepted — dev mode, `cargo jenny dev`, the dev container and `just test-dev-env` are implemented (#32), the dev PKI too (#33), the dev identity providers Keycloak, Zitadel and Dex too (#34); TLS on the service's own listeners is built by #36
 **Date:** 2026-11-29
 
 ## Context
@@ -134,7 +134,7 @@ they must not need docker.
 ### Dev identity providers
 
 `cargo jenny new --idp keycloak|janssen|zitadel|dex` and `cargo jenny add idp <name>`
-(implemented by #34) add one identity provider to compose, one per project. Each is
+(implemented by #34 for Keycloak, Zitadel and Dex; see "As built" below) add one identity provider to compose, one per project. Each is
 pre-seeded with a client and test users, so a token can be fetched on the first `up`.
 `--idp` implies `security`.
 
@@ -146,6 +146,45 @@ fetch would name a host that does not resolve where it is used.
 Keycloak, Janssen, Zitadel and Dex cover the common self-hosted choices, from a full
 identity server to a small federating one. Authentik and Ory Hydra are possible later
 additions.
+
+As built (#34), for Keycloak, Zitadel and Dex. Each is a compose service (Zitadel with a
+Postgres of its own and two one-shot jobs), with pinned images, a healthcheck, and its
+port published on `127.0.0.1`: Keycloak on 8180, Zitadel on 8280, Dex on 5556, the
+ports its issuer names. `new --idp` renders the services into `compose.yaml` and `add
+idp` appends the same text under `services:` (ADR-009). The seed files are under
+`deploy/dev/<idp>/`. Every provider has the clients of the service (`<project>`), of a
+browser frontend (`<project>-web`, authorization code with PKCE) and of another service
+(`other-service`, whose tokens the service refuses), and the users `alice` and `bob`
+(Zitadel has projects of those names instead, each with an API and a browser
+application); the dev container's `runServices` gains the provider (for Zitadel,
+`zitadel-setup`);
+Keycloak's realm also gives each a realm role, in a `roles` claim. `config.yaml`'s
+`applications.<project>.authentication` is the provider's `OidcConfig`, with
+`valid_audience: [<project>]` (Keycloak's clients add that audience with a mapper, and
+its tokens are also checked for `azp`); the run recipes of the `justfile` point a
+service on the host at the localhost key set, through
+`JENNY__APPLICATIONS__<PROJECT>__AUTHENTICATION__JWKS_URL`. With a provider, `build`
+reads that section and hands an authenticator to `build_with`, which puts jenny-rest's
+`Authentication::required` over the starter resource's routes; the generated tests call
+`build_with` with an API-key authenticator, and check that `build` answers 401 without a
+token, so `cargo test` needs no provider. `just token [user] [password] [client]`
+prints an access token.
+
+Two providers needed more than configuration. Zitadel picks its instance by the host
+it is asked under, so the service's key fetch from `http://zitadel:8080` needs
+`zitadel` as an instance domain, which only a system API user may add: `zitadel-init`
+makes that user's key and the configuration that declares it, and `zitadel-setup` signs
+its own token with it for that one call, then seeds the projects, the applications and
+the users, with ids it chooses, as the instance's admin machine user (whose token
+Zitadel writes to `.dev/zitadel/admin.pat`), so `config.yaml` can name the project in the audience. Zitadel has no password
+grant, so `just token` runs `deploy/dev/zitadel/token.sh`, which signs in through the
+session API as a login UI would. And Zitadel's issuer is a bare origin
+(`http://localhost:8280`), which jenny-security now matches with or without the slash
+a parsed URL gains.
+
+Janssen is not built: its monolith image installs itself on its first start, downloading
+the installer and Janssen's packages from the internet, so its setup cannot run headless
+and offline, and a failed download still reports the setup complete.
 
 ### Engines
 
@@ -171,6 +210,6 @@ runs it.
 
 ## Not built yet
 
-- The dev identity providers and TLS on the service's listeners, by #34 and #36.
-- Authentik and Ory Hydra as dev identity providers.
+- TLS on the service's listeners, by #36.
+- Janssen as a dev identity provider (see above), and Authentik and Ory Hydra.
 - A Podman gate.

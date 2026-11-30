@@ -57,7 +57,9 @@ pub struct JwtClaims {
 /// Holds OIDC configuration details
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct OidcConfig {
-    /// the auth providers realm url
+    /// the auth providers realm url: tokens must name one of these as `iss`. A bare
+    /// origin (`http://localhost:8080`) matches with or without a trailing slash; an
+    /// issuer with a path is compared exactly
     pub issuer: Vec<Url>,
     /// the jwks url source
     pub jwks_url: Url,
@@ -124,11 +126,28 @@ impl OidcConfig {
                 warn!("Issuer validation disabled. This is insecure.");
                 Default::default()
             } else {
-                self.issuer.iter().map(Url::to_string).collect()
+                self.issuer.iter().flat_map(issuer_spellings).collect()
             },
             self.valid_audience.clone().unwrap_or_default(),
             self.valid_authorizing_parties.clone().unwrap_or_default(),
         ))
+    }
+}
+
+/// The `iss` values a configured issuer stands for.
+///
+/// A [`Url`] with no path serialises with one (`http://localhost:8080/`), but a provider
+/// whose issuer is a bare origin, as Zitadel's and Janssen's are, puts it in its tokens
+/// without the slash, and `iss` is compared as a string. Once parsed, the two spellings
+/// of a bare origin can no longer be told apart, so both are accepted for it. An issuer
+/// with a path (`…/realms/x`, `…/dex`) has exactly one spelling.
+fn issuer_spellings(issuer: &Url) -> Vec<String> {
+    let serialised = issuer.to_string();
+    let bare_origin =
+        issuer.path() == "/" && issuer.query().is_none() && issuer.fragment().is_none();
+    match serialised.strip_suffix('/') {
+        Some(without) if bare_origin => vec![serialised.clone(), without.to_string()],
+        _ => vec![serialised],
     }
 }
 

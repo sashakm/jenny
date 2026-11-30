@@ -1,0 +1,44 @@
+# Dex for development (ADR-034), mounted by compose.yaml's `dex`. Everything here is
+# public, so none of it may reach production.
+#
+# Tokens come from the password grant (`just token`), which Dex allows for the local
+# users below. They are issued for the client that asked: `{{project_kebab}}` is the one this
+# service accepts (config.yaml, `valid_audience`), and `other-service` is another
+# service's, whose tokens it refuses.
+issuer: http://localhost:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+# /healthz/ready, for the healthcheck.
+telemetry:
+  http: 0.0.0.0:5558
+oauth2:
+  passwordConnector: local
+  skipApprovalScreen: true
+enablePasswordDB: true
+staticClients:
+  # This service: tokens for it from the password grant.
+  - id: {{project_kebab}}
+    name: {{project_kebab}}
+    secret: {{project_kebab}}-dev-secret
+    redirectURIs: ["http://localhost:8000/callback"]
+  # A browser frontend: the authorization code flow with PKCE, from any localhost port.
+  - id: {{project_kebab}}-web
+    name: {{project_kebab}}-web
+    public: true
+  # Another service: its tokens are not for this one.
+  - id: other-service
+    name: other-service
+    secret: other-service-dev-secret
+    redirectURIs: ["http://localhost:8000/callback"]
+# Sign in with the email address. The hashes are bcrypt of Alice-dev-1 and Bob-dev-1.
+staticPasswords:
+  - email: alice@example.com
+    username: alice
+    userID: alice
+    hash: "$2a$10$dnqk3HO5ea9hhBAaVYj5WepXHFQ4Fw7Ki5y0MoMjlfRLFMySE7IGa"
+  - email: bob@example.com
+    username: bob
+    userID: bob
+    hash: "$2a$10$/hDO2GOAWf2WtmVbbhCeS.gqt9HBAI9bTKb0e5.ccWSKZwSjVTYcS"
