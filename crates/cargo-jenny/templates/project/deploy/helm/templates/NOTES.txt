@@ -1,0 +1,9 @@
+{{ include "jenny.fullname" . }} is deployed as {{ include "jenny.image" . }}.
+
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "jenny.fullname" . }} {{ .Values.ports.http }}
+
+serves the API at http://localhost:{{ .Values.ports.http }}/api.
+{{- if .Values.management.enabled }}
+
+Health and metrics are on the management port, {{ .Values.ports.management }}, which no route publishes.
+{{- end }}

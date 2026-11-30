@@ -1,0 +1,8 @@
+apiVersion: v2
+name: {{project_kebab}}
+description: The {{project_kebab}} service, for Kubernetes.
+type: application
+# The chart moves with the service: keep both in step with Cargo.toml's `version`. The
+# image tag in values.yaml defaults to appVersion.
+version: 0.1.0
+appVersion: "0.1.0"

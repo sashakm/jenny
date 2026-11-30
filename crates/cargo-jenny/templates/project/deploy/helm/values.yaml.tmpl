@@ -1,0 +1,210 @@
+# Values for the {{project_kebab}} chart.
+#
+# The service reads files/config.yaml (the project's config.yaml, as it was when the
+# chart was generated), then what these values set, then `config:` below on top.
+# The chart creates no Secret: credentials come from Secrets you name (`existingSecret`).
+
+image:
+  # Where your CI pushes the image built from the Containerfile.
+  repository: {{project_kebab}}
+  # Defaults to the chart's appVersion, the project's version.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Ignored when autoscaling is enabled. Without persistence or messaging the service
+# keeps its data in memory, per replica.
+replicaCount: 1
+
+# The container's ports: the API (`server.address`) and the management listener. Set
+# them here, not through `config:`, so the Service and the probes follow.
+ports:
+  http: 8000
+  management: 8081
+
+# The management listener (ADR-020): probes, status and metrics on a port of their own,
+# which no route publishes and the API port then answers with 404.
+management:
+  enabled: true
+  # The peers the NetworkPolicy lets reach it, e.g. Prometheus's namespace. None: no
+  # pod at all, only the kubelet's probes.
+  networkPolicyFrom: []
+  # - namespaceSelector:
+  #     matchLabels:
+  #       kubernetes.io/metadata.name: monitoring
+
+# Merged over config.yaml, e.g. to set the log format or your own application section:
+#   config:
+#     telemetry:
+#       logs:
+#         stdout: { format: json }
+#     applications:
+#       {{project_kebab}}:
+#         greeting: hello from the cluster
+config: {}
+
+# More environment variables for the container (`JENNY__…` overrides any value).
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+
+# Must cover config's server.shutdown_delay_seconds plus shutdown_timeout_seconds.
+terminationGracePeriodSeconds: 30
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+
+serviceAccount:
+  create: true
+  # Defaults to the release's full name.
+  name: ""
+  annotations: {}
+  # The service does not talk to the Kubernetes API.
+  automount: false
+
+service:
+  type: ClusterIP
+  annotations: {}
+
+# What publishes the API port: an HTTPRoute (Gateway API), an Ingress, or nothing.
+route:
+  kind: httproute  # httproute | ingress | none
+  hostnames: []
+  path: /
+  annotations: {}
+  httproute:
+    # The Gateway(s) the route attaches to.
+    parentRefs:
+      - name: gateway
+        # namespace: gateway-system
+        # sectionName: https
+  ingress:
+    className: ""
+    tls: []
+    # - secretName: {{project_kebab}}-tls
+    #   hosts: [{{project_kebab}}.example.com]
+
+# A ServiceMonitor for <framework_path>/metrics, rendered only when the Prometheus
+# Operator's CRDs (monitoring.coreos.com/v1) exist. The endpoint needs jenny's
+# `telemetry-prometheus` feature, which Cargo.toml does not enable yet, hence off.
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  labels: {}
+  # With server.endpoints.metrics.auth set in config.yaml:
+  # basicAuth:
+  #   username: { name: {{project_kebab}}-metrics, key: username }
+  #   password: { name: {{project_kebab}}-metrics, key: password }
+
+podDisruptionBudget:
+  enabled: true
+  # With two replicas or more, prefer minAvailable: 1.
+  maxUnavailable: 1
+  # minAvailable: 1
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 80
+
+networkPolicy:
+  enabled: true
+  # The peers allowed to reach the API port. None: from anywhere.
+  apiFrom: []
+{{#if persistence}}
+
+persistence:
+  postgres:
+    # A Secret holding the database URL (it carries the password), set as
+    # JENNY__PERSISTENCE__POSTGRES__URL. Empty: the service keeps its data in memory.
+    existingSecret: ""
+    key: url
+{{/if}}
+{{#if messaging}}
+
+messaging:
+  nats:
+    # e.g. tls://nats.nats.svc:4222. Its client certificate is `tls.nats` below.
+    url: ""
+{{/if}}
+{{#if objects}}
+
+objects:
+  # e.g. s3://{{project_kebab}}
+  url: ""
+  # A Secret whose keys all become environment variables: AWS_ACCESS_KEY_ID,
+  # AWS_SECRET_ACCESS_KEY, AWS_ENDPOINT, AWS_REGION. Empty: none (e.g. an IAM role).
+  existingSecret: ""
+{{/if}}
+{{#if telemetry}}
+
+telemetry:
+  otlp:
+    # e.g. http://alloy.monitoring.svc:4317
+    endpoint: ""
+{{/if}}
+{{#if chart_tls}}
+
+# Certificates, issued by cert-manager or taken from Secrets you manage. Either way a
+# Secret holds tls.crt, tls.key and ca.crt, mounted read-only as a directory; jenny
+# reloads the files when they rotate, so nothing restarts the pods.
+tls:
+  mode: none  # none | existingSecret | certManager
+  certManager:
+    # Any issuer: an Issuer, a ClusterIssuer, or an external one, e.g. step-issuer's
+    # { name: step-ca, kind: StepClusterIssuer, group: certmanager.step.sm }.
+    issuerRef:
+      name: ""
+      kind: ClusterIssuer
+      group: cert-manager.io
+    duration: 720h
+    renewBefore: 240h
+    privateKey:
+      algorithm: ECDSA  # or RSA, with a size of 2048 or more, or Ed25519 (no size)
+      size: 256
+{{#if messaging}}
+  # The NATS client certificate (ADR-031), named after the service's `service_name`:
+  # mounted at /etc/tls/nats, where messaging.nats.tls points.
+  nats:
+    enabled: true
+    # With mode existingSecret: the Secret to mount.
+    existingSecret: ""
+    # More subject alternative names, e.g. a SPIFFE id.
+    uris: []
+{{/if}}
+{{#if persistence}}
+  # Check Postgres's server certificate against a CA bundle mounted at /etc/tls/trust,
+  # through PGSSLROOTCERT and PGSSLMODE (a URL's own sslmode or sslrootcert wins). Off
+  # unless asked for: it needs a Postgres with TLS and a certificate from that CA.
+{{#if messaging}}
+{{else}}
+  # There is no NATS certificate here, so cert-manager issues nothing: name the bundle.
+{{/if}}
+  postgres:
+    enabled: false
+    sslMode: verify-full
+  # The CA bundle: a Secret or a ConfigMap of yours (trust-manager writes the latter),
+{{#if messaging}}
+  # else the ca.crt of the NATS client certificate's Secret.
+{{else}}
+  # one of which is needed.
+{{/if}}
+  trust:
+    existingSecret: ""
+    existingConfigMap: ""
+    key: ca.crt
+{{/if}}
+  # The listeners' own certificates (server.tls) are not issued by this chart yet.
+{{/if}}

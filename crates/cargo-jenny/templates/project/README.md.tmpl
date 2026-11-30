@@ -225,8 +225,111 @@ It exposes 8000, the API, and 8081, the management listener, which is only used 
 the same toolchain plus `watchexec`, for running from mounted sources.
 
 `renovate.json` has [Renovate](https://docs.renovatebot.com/) keep the dependencies in
-`Cargo.toml`, the images in `Containerfile` and `compose.yaml`, and the tool versions
-pinned in `Containerfile` current.
+`Cargo.toml`, the images in `Containerfile` and `compose.yaml`, any image tag you pin in
+the chart's `values.yaml`, and the tool versions pinned in `Containerfile` current.
+
+## Kubernetes
+
+`deploy/helm/{{project_kebab}}/` is a Helm chart for the service, and only the service: the
+database, broker and observability stack are expected to be there already. It runs the
+image as a non-root user on a read-only root filesystem, with probes on the management
+port (8081) and an `HTTPRoute` (Gateway API) to the API port; `route.kind: ingress`
+renders an `Ingress` instead. `values.yaml` documents every value. Push the image where
+the cluster can pull it, then:
+
+```sh
+helm install {{project_kebab}} deploy/helm/{{project_kebab}} --namespace {{project_kebab}} --create-namespace \
+    --set image.repository=registry.example.com/{{project_kebab}} \
+    --set 'route.httproute.parentRefs[0].name=my-gateway' \
+    --set 'route.hostnames[0]={{project_kebab}}.example.com'
+```
+
+The image tag defaults to the chart's `appVersion`, the project's version: keep
+`Chart.yaml`'s `version` and `appVersion` in step with `Cargo.toml`. The service's
+configuration is `deploy/helm/{{project_kebab}}/files/config.yaml`, a copy of `config.yaml` made
+when the project was generated (copy later edits over), with the values' `config:`
+merged on top. The chart creates no Secret; credentials come from Secrets you create.
+{{#if idp}}
+That copy's `authentication` block names the dev identity provider: set the cluster's
+`issuer` and `jwks_url` under `config.applications.{{project_kebab}}.authentication`.
+{{/if}}
+For an existing cluster, the values to set are:
+
+```yaml
+image:
+  repository: registry.example.com/{{project_kebab}}
+route:
+  hostnames: [{{project_kebab}}.example.com]
+  httproute:
+    parentRefs: [{ name: my-gateway, namespace: gateway-system }]
+{{#if persistence}}
+persistence:
+  postgres:
+    existingSecret: {{project_kebab}}-postgres   # key `url`: postgres://user:password@host/db
+{{/if}}
+{{#if messaging}}
+messaging:
+  nats:
+    url: tls://nats.nats.svc:4222
+{{/if}}
+{{#if objects}}
+objects:
+  url: s3://{{project_kebab}}
+  existingSecret: {{project_kebab}}-s3              # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, …
+{{/if}}
+{{#if telemetry}}
+telemetry:
+  otlp:
+    endpoint: http://alloy.monitoring.svc:4317
+{{/if}}
+```
+{{#if chart_tls}}
+
+### Certificates from cert-manager
+
+With `tls.mode: certManager` the chart asks [cert-manager](https://cert-manager.io) for
+the certificates the service uses, against any issuer, and mounts each Secret as a
+directory; the service reloads the files when cert-manager rotates them, without a
+restart. `tls.mode: existingSecret` mounts Secrets you manage instead (`tls.crt`,
+`tls.key`, `ca.crt`).
+{{#if messaging}}
+The NATS client certificate is named after the service (`{{project_kebab}}`), the user NATS
+maps it to.
+{{/if}}
+{{#if persistence}}
+With `tls.postgres.enabled`, Postgres's certificate is checked (`sslmode=verify-full`)
+against the CA bundle that `tls.trust` names, a Secret or a ConfigMap.
+{{#if messaging}}
+Unnamed, it is the `ca.crt` of the NATS certificate's Secret: the issuer's CA.
+{{/if}}
+{{/if}}
+
+```yaml
+tls:
+  mode: certManager
+  certManager:
+    issuerRef: { name: internal-ca, kind: ClusterIssuer, group: cert-manager.io }
+```
+
+An issuer backed by a CA of your own, whose key pair is in the Secret `internal-ca` in
+cert-manager's namespace:
+
+```yaml
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: internal-ca
+spec:
+  ca:
+    secretName: internal-ca
+```
+
+A cluster that runs [step-ca](https://smallstep.com/docs/step-ca/), the CA of the dev
+PKI, issues through smallstep's [step-issuer](https://github.com/smallstep/step-issuer):
+`issuerRef: { name: step-issuer, kind: StepClusterIssuer, group: certmanager.step.sm }`.
+To trust a bundle that [trust-manager](https://cert-manager.io/docs/trust/trust-manager/)
+distributes, name its ConfigMap in `tls.trust.existingConfigMap`.
+{{/if}}
 
 ## Adding a resource
 

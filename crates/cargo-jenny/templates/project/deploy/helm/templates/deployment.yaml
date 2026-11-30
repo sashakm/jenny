@@ -1,0 +1,162 @@
+{{- $natsTls := include "jenny.natsTlsSecret" . }}
+{{- $trust := include "jenny.trustVolume" . }}
+{{- $framework := include "jenny.config" . | fromYaml | dig "server" "framework_path" "/j" }}
+{{- $postgresUrl := dig "persistence" "postgres" "existingSecret" "" .Values.AsMap }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "jenny.fullname" . }}
+  labels:
+    {{- include "jenny.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "jenny.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "jenny.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # A changed configuration rolls the pods; config.yaml is read at startup only.
+        checksum/config: {{ include "jenny.config" . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "jenny.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # Must cover server.shutdown_delay_seconds plus shutdown_timeout_seconds.
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: {{ .Chart.Name }}
+          image: {{ include "jenny.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["--config-path", "/app/config.yaml"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: {{ .Values.ports.http }}
+              protocol: TCP
+            {{- if .Values.management.enabled }}
+            - name: management
+              containerPort: {{ .Values.ports.management }}
+              protocol: TCP
+            {{- end }}
+          {{- if or $postgresUrl $trust .Values.extraEnv }}
+          env:
+            {{- with $postgresUrl }}
+            # The URL carries the password, so it comes from a Secret the chart never creates.
+            - name: JENNY__PERSISTENCE__POSTGRES__URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.persistence.postgres.key }}
+            {{- end }}
+            {{- if $trust }}
+            # Read by sqlx where the URL sets no sslrootcert or sslmode of its own.
+            - name: PGSSLROOTCERT
+              value: {{ include "jenny.trustPath" . }}/ca.crt
+            - name: PGSSLMODE
+              value: {{ .Values.tls.postgres.sslMode | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          {{- with dig "objects" "existingSecret" "" .Values.AsMap }}
+          # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and any other AWS_* the store needs.
+          envFrom:
+            - secretRef:
+                name: {{ . }}
+          {{- end }}
+          startupProbe:
+            httpGet:
+              path: {{ $framework }}/health/live
+              port: {{ include "jenny.frameworkPort" . }}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: {{ $framework }}/health/live
+              port: {{ include "jenny.frameworkPort" . }}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: {{ $framework }}/health/ready
+              port: {{ include "jenny.frameworkPort" . }}
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            # A file in /app, beside the binary, so this one mount uses subPath. It is
+            # read once at startup and the checksum above restarts the pods on a change.
+            - name: config
+              mountPath: /app/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if $natsTls }}
+            - name: nats-tls
+              mountPath: {{ include "jenny.natsTlsPath" . }}
+              readOnly: true
+            {{- end }}
+            {{- if $trust }}
+            - name: trust
+              mountPath: {{ include "jenny.trustPath" . }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "jenny.fullname" . }}
+        - name: tmp
+          emptyDir: {}
+        {{- if $natsTls }}
+        # Rotated by whoever issues it; jenny reconnects with the new files (ADR-031).
+        - name: nats-tls
+          secret:
+            secretName: {{ $natsTls }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if $trust }}
+        - name: trust
+          {{- $trust | trim | nindent 10 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

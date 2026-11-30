@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "jenny.fullname" . }}
+  labels:
+    {{- include "jenny.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- include "jenny.config" . | nindent 4 }}
