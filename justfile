@@ -237,6 +237,216 @@ test-image:
     done
   done
 
+# Lint, render and validate the generated Helm chart (ADR-027) for a default and an
+# all-features project. `helm lint --strict`, then `helm template` with several value
+# sets, each checked against the Kubernetes and CRD schemas by `kubeconform -strict` and
+# asserted on with `yq`: no Secret ever, the security context, one route of the kind
+# asked for, the Certificate's issuerRef, the ServiceMonitor only where its CRD exists.
+# The tools run as pinned containers; containers may have no network (the sandbox's do
+# not), so the schemas are fetched on the host, once, into target/test-chart-schemas,
+# from pinned commits. The projects go under `target/`, where a sandboxed docker can
+# bind-mount from.
+[doc('lint, render and schema-check the generated Helm chart with several value sets (docker)')]
+test-chart:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  root="$(pwd)"
+  workdir="$root/target/test-chart-$$"
+  trap 'rm -rf "$workdir"' EXIT
+  helm_image=alpine/helm:4.3.2
+  kubeconform_image=ghcr.io/yannh/kubeconform:v0.7.0
+  yq_image=mikefarah/yq:4.54.3
+  kube_version=1.36.0
+  k8s_schemas=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1
+  crd_schemas=https://raw.githubusercontent.com/datreeio/CRDs-catalog/b50f3fbc45169a14b6d2d3f767b32fd96ef4a3fa
+  schemas="$root/target/test-chart-schemas"
+
+  # Every kind the chart can render. A new one fails kubeconform until it is listed here.
+  fetch() {
+    [ -s "$schemas/$2" ] && return 0
+    mkdir -p "$(dirname "$schemas/$2")"
+    curl -fsSL "$1/$3" -o "$schemas/$2.part"
+    mv "$schemas/$2.part" "$schemas/$2"
+  }
+  k8s="v$kube_version-standalone-strict"
+  for kind in configmap-v1 service-v1 serviceaccount-v1 deployment-apps-v1 \
+              poddisruptionbudget-policy-v1 horizontalpodautoscaler-autoscaling-v2 \
+              networkpolicy-networking-v1 ingress-networking-v1; do
+    fetch "$k8s_schemas" "$k8s/$kind.json" "$k8s/$kind.json"
+  done
+  for crd in gateway.networking.k8s.io/httproute_v1 monitoring.coreos.com/servicemonitor_v1 \
+             cert-manager.io/certificate_v1; do
+    fetch "$crd_schemas" "crds/$crd.json" "$crd.json"
+  done
+
+  cargo build -p cargo-jenny
+  mkdir -p "$workdir"
+
+  fail() { echo "FAIL: $*" >&2; exit 1; }
+  helm() { docker run --rm -v "$chart:/chart:ro" "$helm_image" "$@"; }
+  # A rendering that must fail, with a message that names the value at fault.
+  refuse() {
+    local message="$1" out
+    shift
+    if out="$(helm template svc /chart "$@" 2>&1)"; then fail "$name: $* rendered"; fi
+    grep -qF -- "$message" <<< "$out" || fail "$name: $* failed, but not with '$message': $out"
+  }
+  kubeconform() {
+    docker run --rm -i -v "$schemas:/schemas:ro" --entrypoint /kubeconform "$kubeconform_image" \
+      -strict -summary -kubernetes-version "$kube_version" \
+      -schema-location '/schemas/{{{{ .NormalizedKubernetesVersion }}-standalone{{{{ .StrictSuffix }}/{{{{ .ResourceKind }}{{{{ .KindSuffix }}.json' \
+      -schema-location '/schemas/crds/{{{{ .Group }}/{{{{ .ResourceKind }}_{{{{ .ResourceAPIVersion }}.json' \
+      -
+  }
+  # yq over the rendered documents, all of them at once; prints the result.
+  query() { docker run --rm -i "$yq_image" eval-all "$1" - < "$rendered"; }
+  expect() {
+    local got
+    got="$(query "$1")"
+    [ "$got" = "$2" ] || fail "$name/$label: $1 is '$got', expected '$2'"
+  }
+  # Render with a set's flags, validate, and check what every rendering must hold.
+  render() {
+    label="$1"; shift
+    rendered="$workdir/$name-$label.yaml"
+    echo "==> $name: helm template ($label)"
+    helm template svc /chart --namespace apps --kube-version "$kube_version" "$@" > "$rendered"
+    kubeconform < "$rendered"
+    expect '[select(.kind == "Secret")] | length' 0
+    expect 'select(.kind == "Deployment") | .spec.template.spec.securityContext | [.runAsNonRoot, .seccompProfile.type] | join(",")' true,RuntimeDefault
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].securityContext | [.readOnlyRootFilesystem, .allowPrivilegeEscalation, (.capabilities.drop | join(" "))] | join(",")' true,false,ALL
+    expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "tmp") | has("emptyDir")' true
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].volumeMounts[] | select(.name == "tmp") | .mountPath' /tmp
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].resources.requests | (has("cpu") and has("memory"))' true
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].volumeMounts[] | select(.mountPath == "/app/config.yaml") | .subPath' config.yaml
+    expect '[.spec.template.spec.containers[0].volumeMounts[]? | select(.name != "config") | select(has("subPath"))] | length' 0
+    expect "select(.kind == \"ConfigMap\") | .data[\"config.yaml\"] | from_yaml | .service_name" "$name"
+  }
+
+  for features in default persistence messaging persistence,graph,messaging,objects,security,swagger-ui,telemetry; do
+    case "$features" in
+      default|persistence|messaging) name="chart-$features" ;;
+      *) name=chart-all ;;
+    esac
+    args=()
+    [ "$features" != default ] && args=(--features "$features")
+    "$root/target/debug/cargo-jenny" jenny new "$name" "${args[@]}" \
+        --path "$workdir/$name" --jenny-path "$root" >/dev/null
+    chart="$workdir/$name/deploy/helm/$name"
+
+    echo "==> $name: helm lint --strict"
+    helm lint --strict /chart
+
+    # One feature with TLS: NATS's certificate alone, or Postgres's CA bundle alone,
+    # which cert-manager does not issue and must be named.
+    if [ "$features" = messaging ]; then
+      render certManager --set tls.mode=certManager --set tls.certManager.issuerRef.name=ca
+      expect '[select(.kind == "Certificate")] | length' 1
+      expect '[select(.kind == "Deployment") | .spec.template.spec.volumes[] | .name] | join(",")' config,tmp,nats-tls
+      continue
+    fi
+    if [ "$features" = persistence ]; then
+      refuse "tls.postgres: name the CA bundle" --set tls.mode=certManager \
+        --set tls.certManager.issuerRef.name=ca --set tls.postgres.enabled=true
+      render trust --set tls.mode=certManager --set tls.certManager.issuerRef.name=ca \
+        --set tls.postgres.enabled=true --set tls.trust.existingSecret=pg-ca --set tls.trust.key=bundle.pem
+      expect '[select(.kind == "Certificate")] | length' 0
+      expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "trust") | .secret | .secretName + " " + .items[0].key + " " + .items[0].path' \
+        "pg-ca bundle.pem ca.crt"
+      expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "PGSSLMODE") | .value' verify-full
+      continue
+    fi
+
+    render defaults
+    expect '[.kind] | sort | join(" ")' \
+      "ConfigMap Deployment HTTPRoute NetworkPolicy PodDisruptionBudget Service ServiceAccount"
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].readinessProbe.httpGet | .port + " " + .path' \
+      "management /j/health/ready"
+    expect 'select(.kind == "Service") | [.spec.ports[].port] | join(",")' 8000,8081
+    expect 'select(.kind == "HTTPRoute") | .spec.rules[0].backendRefs[0].port' 8000
+    expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.management.address' '[::]:8081'
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "$name:0.1.0"
+
+    render ingress --set route.kind=ingress --set 'route.hostnames={api.example.com}'
+    expect '[select(.kind == "Ingress" or .kind == "HTTPRoute") | .kind] | join(" ")' Ingress
+    expect 'select(.kind == "Ingress") | .spec.rules[0].http.paths[0].backend.service.port.name' http
+
+    render no-management --set management.enabled=false --set route.kind=none \
+      --set autoscaling.enabled=true
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].livenessProbe.httpGet.port' http
+    expect 'select(.kind == "Service") | [.spec.ports[].port] | join(",")' 8000
+    expect '[select(.kind == "Ingress" or .kind == "HTTPRoute")] | length' 0
+    expect '[select(.kind == "HorizontalPodAutoscaler")] | length' 1
+    expect 'select(.kind == "Deployment") | .spec | has("replicas")' false
+
+    render monitor --set serviceMonitor.enabled=true --api-versions monitoring.coreos.com/v1
+    expect 'select(.kind == "ServiceMonitor") | .spec.endpoints[0] | .port + " " + .path' \
+      "management /j/metrics"
+    render monitor-without-crd --set serviceMonitor.enabled=true
+    expect '[select(.kind == "ServiceMonitor")] | length' 0
+
+    [ "$features" = default ] && continue
+
+    # The backends from existing Secrets, and certificates from cert-manager.
+    backends=(--set persistence.postgres.existingSecret=pg --set messaging.nats.url=tls://nats:4222
+              --set objects.url=s3://bucket --set objects.existingSecret=s3
+              --set telemetry.otlp.endpoint=http://alloy:4317)
+    for issuer in ca-issuer:ClusterIssuer:cert-manager.io step-issuer:StepClusterIssuer:certmanager.step.sm; do
+      IFS=: read -r issuer_name issuer_kind issuer_group <<< "$issuer"
+      flags=("${backends[@]}" --set tls.mode=certManager --set tls.postgres.enabled=true
+             --set "tls.certManager.issuerRef.name=$issuer_name"
+             --set "tls.certManager.issuerRef.kind=$issuer_kind"
+             --set "tls.certManager.issuerRef.group=$issuer_group")
+      echo "==> $name: helm lint --strict ($issuer_kind)"
+      helm lint --strict /chart "${flags[@]}"
+      render "$issuer_kind" "${flags[@]}"
+      expect 'select(.kind == "Certificate") | .spec.issuerRef | .name + " " + .kind + " " + .group' \
+        "$issuer_name $issuer_kind $issuer_group"
+      expect 'select(.kind == "Certificate") | .spec | [.secretName, .commonName, .privateKey.algorithm, .privateKey.rotationPolicy] | join(" ")' \
+        "svc-$name-nats-tls $name ECDSA Always"
+      expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "nats-tls") | .secret.secretName' \
+        "svc-$name-nats-tls"
+      expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "trust") | .secret.secretName' \
+        "svc-$name-nats-tls"
+      expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].volumeMounts[] | select(.name == "nats-tls") | [.mountPath, .readOnly] | join(" ")' \
+        "/etc/tls/nats true"
+      expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .messaging.nats | [.url, .tls.ca, .tls.cert, .tls.key] | join(" ")' \
+        "tls://nats:4222 /etc/tls/nats/ca.crt /etc/tls/nats/tls.crt /etc/tls/nats/tls.key"
+      expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | [.objects.url, .telemetry.otlp.endpoint] | join(" ")' \
+        "s3://bucket http://alloy:4317"
+      expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "JENNY__PERSISTENCE__POSTGRES__URL") | .valueFrom.secretKeyRef | .name + " " + .key' \
+        "pg url"
+      expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "PGSSLROOTCERT") | .value' \
+        /etc/tls/trust/ca.crt
+      expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].envFrom[0].secretRef.name' s3
+    done
+
+    # Certificates from Secrets of your own, the CA bundle from a ConfigMap.
+    render existingSecret --set tls.mode=existingSecret --set tls.nats.existingSecret=nats-client \
+      --set tls.postgres.enabled=true --set tls.trust.existingConfigMap=bundle
+    expect '[select(.kind == "Certificate")] | length' 0
+    expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "nats-tls") | .secret.secretName' nats-client
+    expect 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "trust") | .configMap.name' bundle
+
+    # values `config:` wins over the chart's own settings and config.yaml.
+    render config --set config.telemetry.logs.stdout.format=json --set config.server.framework_path=/ops
+    expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .telemetry.logs.stdout | .format + " " + .level' \
+      "json info"
+    expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].readinessProbe.httpGet.path' /ops/health/ready
+
+    # NATS's certificate alone does not make the service check Postgres's.
+    render nats-only "${backends[@]}" --set tls.mode=certManager --set tls.certManager.issuerRef.name=ca
+    expect '[select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name | test("^PGSSL"))] | length' 0
+    expect '[select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "trust")] | length' 0
+
+    # Mistakes fail the rendering with a message naming the value.
+    refuse "tls.certManager.issuerRef.name" --set tls.mode=certManager
+    refuse "tls.nats.existingSecret" --set tls.mode=existingSecret
+    refuse "route.kind must be" --set route.kind=gateway
+    refuse "tls.mode must be" --set tls.mode=sometimes
+  done
+  echo "test-chart: every rendering lints, validates and holds"
+
 # Run a generated project's dev environment the way a developer does (ADR-034): an
 # all-features project with `--jenny-path`, `cargo jenny dev --no-follow`, then
 # `/j/health/ready` must report Postgres, NATS and the object store, and an edit to

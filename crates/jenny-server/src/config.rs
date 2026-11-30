@@ -1003,6 +1003,7 @@ applications:
         // SAFETY: the variable name is unique to this test.
         unsafe { std::env::set_var(format!("{prefix}__SERVICE_NAME"), "from-env") };
 
+        #[allow(clippy::needless_update)]
         let args = ServerArgs {
             address: Some("127.0.0.1:9000".into()),
             debug: true,

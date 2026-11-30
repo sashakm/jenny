@@ -232,3 +232,21 @@ jobs:
       # packaged should fail the PR that broke it, not the release.
       - name: Package and verify every crate
         run: just package
+
+  chart:
+    name: The scaffolded Helm chart lints and validates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: helm lint, helm template, kubeconform
+        run: just test-chart
