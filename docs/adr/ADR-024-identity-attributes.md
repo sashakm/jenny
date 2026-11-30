@@ -1,6 +1,6 @@
 # ADR-024: Identity Attributes and Where They Come From
 
-**Status:** Accepted — not implemented: the attribute schema is built by #39, stored profiles by #40, `userinfo` and introspection by #41, certificates and API keys by #42
+**Status:** Accepted — partly implemented: the attribute schema over claims, the `claimed` namespace and the generated `User` type (#39); stored profiles are built by #40, `userinfo` and introspection by #41, certificates and API keys by #42
 **Date:** 2026-11-20 (accepted 2026-11-30)
 
 ## Context
@@ -32,7 +32,7 @@ credentials do not carry, and the implementor decides what that is.
 ### An attribute schema the implementor configures
 
 The schema lives under `security.identity.attributes` (jenny-server's `security`
-feature). It is opt-in: without it nothing changes, and every claim lands flat in the
+feature), as `jenny_security::identity::IdentitySchema`. It is opt-in: without it nothing changes, and every claim lands flat in the
 principal, as today. With it, only the declared attributes reach the `Principal` and
 Cedar, plus `id`.
 
@@ -65,7 +65,7 @@ security:
         on_api_key: reread
       display_name:
         type: string
-        from: [{ claim: name }, { profile: display_name }]
+        from: [{ profile: display_name }]   # never a claim: what the user set
         user_editable: true
       roles:
         type: set<string>
@@ -212,6 +212,21 @@ attributes as sources, and leave delegation to ADR-025.
 
 ## Not built yet
 
+- Every source but `claim`: `userinfo` (#41), `profile` (#40) and `certificate` (#42)
+  parse and are refused at startup as not supported yet; introspection has no source
+  syntax yet (#41). So a `user_editable` attribute has no value yet, and takes no `claim`
+  sources, which would read as trusted.
+- `on_api_key` and `required` (#40–#42). Until then a signed key minted over HTTP
+  carries the caller's *resolved* attributes and is resolved again when used, so an
+  attribute survives in it only through a `{ claim: <its own name> }` source, and an
+  `if` names a claim the key does not carry.
+- Resolution happens in `IdentityAuthenticator`, which the service wraps around each
+  authenticator (`JennyServer::identity_authenticator`). `CedarAuthorizer` reads
+  declared attributes by name and type only, so a principal from an unwrapped
+  authenticator reaches policies with its raw claims.
+- `Principal::roles()` still falls back to a `groups` attribute when there is no
+  `roles`. Under a schema that only matters when a service declares an attribute named
+  `groups`; declare `{ claim: groups }` as a source of `roles` instead.
 - SCIM provisioning (an adapter on `Profiles`).
 - OIDC discovery of the `userinfo` and introspection URLs: they are configured.
 - Delegated profile writes within a scope (ADR-025).

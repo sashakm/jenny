@@ -172,6 +172,9 @@ pub fn build(server: JennyServer) -> Result<JennyServer> {
     // Every route mounted above takes a token: none is 401, and so is one the provider
     // did not sign, or issued for another service. A layer wraps only what is already
     // mounted, so it comes last. The framework's own endpoints (/j/...) stay open.
+    // With `security.identity.attributes` in config.yaml, principals carry only the
+    // attributes declared there; without, `authenticator` is used as it is.
+    let authenticator = server.identity_authenticator(authenticator);
     let rest = rest.layer(Authentication::required(authenticator));
 {{/if}}
 {{#if openapi}}

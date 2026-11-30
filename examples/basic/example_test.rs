@@ -848,3 +848,94 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
     serving.await.unwrap().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// With `security.identity.attributes`, a key carries only the declared attributes:
+/// an `email` it says is not verified never becomes one, so the `readers` policy on
+/// `principal.email` denies, while a verified one and the `roles` still work (ADR-024).
+#[cfg(feature = "security")]
+#[tokio::test]
+async fn only_declared_and_verified_attributes_reach_the_policies() {
+    use jenny::server::keys::{Command, KeysCommand, MintArgs};
+
+    let dir = std::env::temp_dir().join(format!("basic-example-identity-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "service_name: basic-example\n\
+             security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             \x20 identity:\n    attributes:\n\
+             \x20     roles:\n        type: {{ set: string }}\n        from: [{{ claim: roles }}, {{ claim: groups }}]\n\
+             \x20     email:\n        type: string\n        from: [{{ claim: email, if: email_verified }}]\n\
+             \x20     display_name:\n        type: string\n        user_editable: true\n",
+            env!("CARGO_MANIFEST_DIR"),
+        ),
+    )
+    .unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(config.display().to_string()),
+        env_prefix: Some("BASIC_EXAMPLE_IDENTITY".to_string()),
+        ..Default::default()
+    };
+    let mint = |owner: &str, attributes: Vec<(String, Value)>| {
+        let mint = Command::Keys(KeysCommand::Mint(MintArgs {
+            owner: owner.into(),
+            scopes: vec![],
+            actions: vec![],
+            expires: std::time::Duration::from_secs(3600),
+            attributes,
+        }));
+        jenny::server::keys::run(&mint, &args, &jenny::service!()).unwrap()
+    };
+    let unverified = mint(
+        "reader-1",
+        vec![
+            ("email".into(), json!("ada@example.com")),
+            ("email_verified".into(), json!(false)),
+        ],
+    );
+    let verified = mint(
+        "reader-2",
+        vec![
+            ("email".into(), json!("grace@example.com")),
+            ("email_verified".into(), json!(true)),
+        ],
+    );
+    // `groups` is a declared source of `roles`, so roles still come through it.
+    let writer = mint("writer-1", vec![("groups".into(), json!(["Writer"]))]);
+
+    let source = ConfigSource::load(&args).unwrap();
+    let server_config = source.server_config(&args).unwrap();
+    let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    assert!(server.identity_schema().is_some());
+    let parts = crate::build(server).unwrap().bind().await.unwrap();
+    let base = format!("http://{}", parts.local_addr().unwrap());
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+    let client = Client::new();
+    let status = |request: reqwest::RequestBuilder, key: &str| {
+        let request = request.header("authorization", format!("ApiKey {key}"));
+        async move { request.send().await.unwrap().status() }
+    };
+    let list = || client.get(format!("{base}/api/notes"));
+    let create = || {
+        client
+            .post(format!("{base}/api/notes"))
+            .json(&json!({ "title": "Identity" }))
+    };
+
+    // Not verified: no `email`, so `readers` does not hold, and nothing else grants it.
+    assert_eq!(status(list(), &unverified).await, StatusCode::FORBIDDEN);
+    // Verified: it reads, and only reads.
+    assert_eq!(status(list(), &verified).await, StatusCode::OK);
+    assert_eq!(status(create(), &verified).await, StatusCode::FORBIDDEN);
+    // Roles work as before, from the declared source.
+    assert_eq!(status(list(), &writer).await, StatusCode::OK);
+    assert_eq!(status(create(), &writer).await, StatusCode::CREATED);
+
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

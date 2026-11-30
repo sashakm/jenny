@@ -642,8 +642,8 @@ reads every key to list; see above.)
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh |
+| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced, the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024) |
+| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`) |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding, and `cargo jenny dev` |
 
@@ -753,7 +753,8 @@ let mut auth = AuthenticationConfig::default();
 if let Some(keys) = server.signed_keys() {
     auth = auth.with_signed_keys_enabled(keys);       // `Authorization: ApiKey <jws>`
 }
-let auth: Arc<dyn Authenticator> = Arc::new(auth);
+// Resolved through `security.identity.attributes` when set; `auth` itself otherwise.
+let auth = server.identity_authenticator(Arc::new(auth));
 server.with_authenticator(auth.clone());              // for `/j/keys`: mint and revoke
 server.with_authorizer(Arc::new(cedar))?;
 ```
@@ -886,6 +887,33 @@ validates every policy at startup, so a misspelled type fails the deployment.
 [`docs/data/cedar`](docs/data/cedar) has a schema for the HTTP gate and an example
 policy set; ADR-011 has the reasoning.
 
+### Identity attributes
+
+By default every claim of a credential lands in the principal, and in Cedar. With
+`security.identity.attributes` (ADR-024), only the declared ones do, each typed and taken
+from the first source that applies; what the user says about themselves is kept apart,
+as `principal.claimed.<name>`:
+
+```yaml
+security:
+  identity:
+    attributes:
+      roles:
+        type: { set: string }
+        from: [{ claim: realm_access.roles }, { claim: groups }]
+      email:
+        type: string
+        from: [{ claim: email, if: email_verified }]   # absent unless verified
+      display_name:
+        type: string
+        user_editable: true                            # only principal.claimed.display_name
+```
+
+Resolve principals through it with `server.identity_authenticator(authenticator)`, and
+give `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
+`with_schema`: Cedar's `User` type is then generated from the same declaration, so the
+service's schema leaves it out.
+
 ## Roadmap
 
 What comes next is written up as ADRs. Most have the status *Proposed*: the need is
@@ -897,7 +925,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | **Day 2** | | |
 | [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON | ADR-005, ADR-011 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
-| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; to be built by [#39](https://github.com/sashakm/jenny/issues/39), [#40](https://github.com/sashakm/jenny/issues/40), [#41](https://github.com/sashakm/jenny/issues/41) and [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
+| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), the rest to be built by [#40](https://github.com/sashakm/jenny/issues/40), [#41](https://github.com/sashakm/jenny/issues/41) and [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |
 | [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), and TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |

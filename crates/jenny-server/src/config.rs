@@ -94,6 +94,17 @@
 //!       refresh_interval: 30s
 //!       max_staleness: 5m
 //!       on_stale: closed          # or open
+//!   identity:                     # opt-in (ADR-024); see jenny_security's identity
+//!     attributes:                 # only these reach the principal and Cedar, plus `id`
+//!       roles:
+//!         type: { set: string }
+//!         from: [{ claim: realm_access.roles }, { claim: groups }]
+//!       email:
+//!         type: string
+//!         from: [{ claim: email, if: email_verified }]
+//!       display_name:
+//!         type: string
+//!         user_editable: true     # only ever principal.claimed.display_name
 //! applications:
 //!   my-notes:            # your shape, your business
 //!     greeting: "hello"
@@ -702,6 +713,25 @@ pub struct SecurityConfig {
     /// nor verifies them. Each key is read and checked at startup; a key that is
     /// missing or that the key policy refuses stops the service, naming its `kid`.
     pub signed_keys: Option<jenny_security::authentication::signed_key::SignedKeysConfig>,
+    /// What a principal carries and where it comes from (ADR-024). Unset, principals
+    /// are exactly as the authenticator makes them.
+    pub identity: IdentityConfig,
+}
+
+/// The `security.identity` section, with the `security` feature.
+///
+/// Its `attributes` are an [`IdentitySchema`](jenny_security::IdentitySchema), checked
+/// when the configuration loads: a declaration that does not load stops the service,
+/// naming the attribute. Service code reaches it through
+/// [`JennyServer::identity_schema`](crate::JennyServer::identity_schema), and resolves
+/// principals with it through
+/// [`JennyServer::identity_authenticator`](crate::JennyServer::identity_authenticator).
+#[cfg(feature = "security")]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IdentityConfig {
+    /// The declared attributes. See [`jenny_security::identity`].
+    pub attributes: Option<jenny_security::IdentitySchema>,
 }
 
 /// The part of the configuration tree the framework itself interprets.

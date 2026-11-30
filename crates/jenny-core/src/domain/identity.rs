@@ -306,19 +306,86 @@ pub enum PrincipalKind {
 ///
 /// The [`credential`](Self::credential) it authenticated with is not serialised either:
 /// an authenticator sets it, and a principal restored from anywhere else has none.
+///
+/// ### Attributes and claimed values
+///
+/// [`attributes`](Self::attributes) are what a trusted source said: a credential's
+/// claims, an identity provider, an admin. [`claimed`](Self::claimed) values are what
+/// the user said about themselves (ADR-024), kept in a map of their own so that nothing
+/// reading an attribute can mistake one for the other: [`attribute`](Self::attribute)
+/// and [`attributes`](Self::attributes) never return a claimed value. Cedar sees them as
+/// `principal.<name>` and `principal.claimed.<name>`.
+///
+/// Serialised, claimed values are a nested `claimed` object, present only when there are
+/// any; the attributes sit beside `id`, as before:
+///
+/// ```
+/// use jenny_core::domain::Principal;
+/// use serde_json::json;
+///
+/// let principal = Principal::builder("u-1")
+///     .with_attribute("email", "ada@example.com")
+///     .with_claimed("display_name", "Ada")
+///     .build();
+/// assert_eq!(principal.attribute::<String>("display_name"), None);
+/// assert_eq!(principal.claimed()["display_name"], json!("Ada"));
+///
+/// let json = serde_json::to_value(&principal).unwrap();
+/// assert_eq!(json, json!({
+///     "id": "u-1",
+///     "email": "ada@example.com",
+///     "claimed": { "display_name": "Ada" },
+/// }));
+/// assert_eq!(serde_json::from_value::<Principal>(json).unwrap(), principal);
+/// ```
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(from = "PrincipalRecord")]
 pub struct Principal {
-    #[serde(alias = "sub")]
-    #[serde(alias = "user_id")]
-    #[serde(alias = "userId")]
     id: String,
     #[serde(skip)]
     kind: PrincipalKind,
     #[serde(skip)]
     credential: Option<CredentialDescriptor>,
+    #[serde(flatten)]
+    attributes: HashMap<String, Value>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    claimed: HashMap<String, Value>,
+}
+
+/// What a [`Principal`] deserialises from: an id under one of its names, and everything
+/// else flat. A `claimed` object becomes the claimed values; a `claimed` that is not an
+/// object stays an attribute, as it was before claimed values existed.
+#[derive(Deserialize)]
+struct PrincipalRecord {
+    #[serde(alias = "sub", alias = "user_id", alias = "userId")]
+    id: String,
     #[serde(default, flatten)]
     attributes: HashMap<String, Value>,
 }
+
+impl From<PrincipalRecord> for Principal {
+    fn from(record: PrincipalRecord) -> Self {
+        let mut attributes = record.attributes;
+        let claimed = match attributes.remove(CLAIMED) {
+            Some(Value::Object(claimed)) => claimed.into_iter().collect(),
+            Some(other) => {
+                attributes.insert(CLAIMED.to_string(), other);
+                HashMap::new()
+            }
+            None => HashMap::new(),
+        };
+        Principal {
+            id: record.id,
+            kind: PrincipalKind::User,
+            credential: None,
+            attributes,
+            claimed,
+        }
+    }
+}
+
+/// The name claimed values are serialised and shown to policies under.
+const CLAIMED: &str = "claimed";
 
 impl Principal {
     /// The service acting on its own, as `component`: `"tasks"` for scheduled tasks,
@@ -342,6 +409,7 @@ impl Principal {
             kind: PrincipalKind::System,
             credential: None,
             attributes: HashMap::new(),
+            claimed: HashMap::new(),
         }
     }
 
@@ -412,8 +480,17 @@ impl Principal {
         self.attributes.contains_key(key)
     }
 
+    /// The attributes trusted sources supplied. Never includes a
+    /// [claimed](Self::claimed) value.
     pub fn attributes(&self) -> &HashMap<String, Value> {
         &self.attributes
+    }
+
+    /// What the user said about themselves (ADR-024): values of attributes declared
+    /// `user_editable`, as the user set them. Kept apart from the
+    /// [attributes](Self::attributes), so that no policy or rule trusts one by accident.
+    pub fn claimed(&self) -> &HashMap<String, Value> {
+        &self.claimed
     }
 
     /// The identity's role names.
@@ -457,6 +534,7 @@ impl Display for Principal {
 pub struct PrincipalBuilder {
     id: String,
     attributes: HashMap<String, Value>,
+    claimed: HashMap<String, Value>,
 }
 
 impl PrincipalBuilder {
@@ -464,7 +542,18 @@ impl PrincipalBuilder {
         Self {
             id: id.into(),
             attributes: HashMap::default(),
+            claimed: HashMap::default(),
         }
+    }
+
+    /// Insert or replace a [claimed](Principal::claimed) value: what the user said
+    /// about themselves. It never becomes an attribute. Values that cannot be
+    /// serialised are skipped.
+    pub fn with_claimed(mut self, key: impl Into<String>, value: impl Serialize) -> Self {
+        if let Ok(json) = serde_json::to_value(value) {
+            self.claimed.insert(key.into(), json);
+        }
+        self
     }
 
     /// Insert or replace a single attribute. Values that cannot be serialised are
@@ -497,6 +586,7 @@ impl PrincipalBuilder {
             kind: PrincipalKind::User,
             credential: None,
             attributes: self.attributes,
+            claimed: self.claimed,
         }
     }
 }
@@ -611,6 +701,68 @@ mod tests {
         .unwrap();
         assert_eq!(restored.credential(), None);
         assert!(Principal::system("svc", "tasks").credential().is_none());
+    }
+
+    #[test]
+    fn claimed_values_are_kept_apart_and_nested_when_serialised() {
+        let principal = Principal::builder("u-1")
+            .with_attribute("email", "ada@example.com")
+            .with_claimed("display_name", "Ada")
+            .with_claimed("email", "someone@else.example")
+            .build();
+        assert_eq!(
+            principal.attribute::<String>("email").as_deref(),
+            Some("ada@example.com")
+        );
+        assert!(!principal.has_attribute("display_name"));
+        assert!(!principal.attributes().contains_key("claimed"));
+        assert_eq!(principal.claimed().len(), 2);
+
+        let json = serde_json::to_value(&principal).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "id": "u-1",
+                "email": "ada@example.com",
+                "claimed": { "display_name": "Ada", "email": "someone@else.example" },
+            })
+        );
+        let restored: Principal = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, principal);
+
+        // Without claimed values there is no `claimed` key at all.
+        let plain = Principal::builder("u-2").with_attribute("a", 1).build();
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::json!({ "id": "u-2", "a": 1 })
+        );
+    }
+
+    #[test]
+    fn records_and_claims_from_before_claimed_values_deserialise_as_before() {
+        // A hashed-key record or a token's claims: every alias of the id, flat attributes.
+        for id_key in ["id", "sub", "user_id", "userId"] {
+            let principal: Principal = serde_json::from_value(serde_json::json!({
+                id_key: "u-1",
+                "roles": ["Admin"],
+                "realm_access": { "roles": ["x"] },
+            }))
+            .unwrap();
+            assert_eq!(principal.id(), "u-1");
+            assert_eq!(principal.roles(), vec!["Admin".to_string()]);
+            assert_eq!(
+                principal.raw_attribute("realm_access"),
+                Some(&serde_json::json!({ "roles": ["x"] }))
+            );
+            assert!(principal.claimed().is_empty());
+            assert_eq!(principal.kind(), PrincipalKind::User);
+        }
+
+        // A `claimed` claim that is not an object stays the attribute it always was.
+        let odd: Principal =
+            serde_json::from_value(serde_json::json!({ "sub": "u-1", "claimed": true })).unwrap();
+        assert_eq!(odd.raw_attribute("claimed"), Some(&serde_json::json!(true)));
+        assert!(odd.claimed().is_empty());
     }
 
     #[test]

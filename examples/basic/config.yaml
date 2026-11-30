@@ -52,6 +52,17 @@ messaging:
 #         path: docs/data/test-keys/ed25519.pem
 #     revocation:               # revoke single keys by `jti`; postgres or nats across replicas
 #       store: memory
+#   identity:                   # ADR-024: only these attributes reach a principal and Cedar
+#     attributes:
+#       roles:
+#         type: { set: string }
+#         from: [{ claim: roles }, { claim: groups }]
+#       email:                  # only when verified; the `readers` policy reads it
+#         type: string
+#         from: [{ claim: email, if: email_verified }]
+#       display_name:           # what the user says: only ever principal.claimed.display_name
+#         type: string
+#         user_editable: true
 applications:
   my-notes:
     greeting: "hello from config.yaml"

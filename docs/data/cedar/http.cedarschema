@@ -8,7 +8,9 @@
 // A role may be a member of another role. The hierarchy comes from static entities.
 entity Role in [Role];
 
-// The caller. `id` is the principal's id; the rest are its claims.
+// The caller. `id` is the principal's id; the rest are its claims. With identity
+// attributes (`security.identity.attributes`, ADR-024), jenny generates this type from
+// them instead (`IdentitySchema::cedar_schema`): remove it here, or the schema is refused.
 entity User in [Role] {
   id: String,
   email?: String,
