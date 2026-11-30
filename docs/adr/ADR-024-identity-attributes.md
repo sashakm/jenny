@@ -1,6 +1,6 @@
 # ADR-024: Identity Attributes and Where They Come From
 
-**Status:** Accepted — partly implemented: the attribute schema over claims, the `claimed` namespace and the generated `User` type (#39); stored profiles are built by #40, `userinfo` and introspection by #41, certificates and API keys by #42
+**Status:** Accepted — partly implemented: the attribute schema over claims, the `claimed` namespace and the generated `User` type (#39); stored profiles, their cache and the profile use cases and endpoint (#40); `userinfo` and introspection are built by #41, certificates and API keys by #42
 **Date:** 2026-11-20 (accepted 2026-11-30)
 
 ## Context
@@ -65,8 +65,7 @@ security:
         on_api_key: reread
       display_name:
         type: string
-        from: [{ profile: display_name }]   # never a claim: what the user set
-        user_editable: true
+        user_editable: true                 # no sources: only what the user set
       roles:
         type: set<string>
         from: [{ claim: realm_access.roles }]
@@ -210,16 +209,42 @@ attributes as sources, and leave delegation to ADR-025.
 - An identity provider that is down denies policies needing its attributes, and fails
   authentication only for sources marked `required` and for opaque tokens.
 
+## As built for stored profiles (#40)
+
+- `Profile` (`jenny_core::domain`), `Profiles` and `StoreProfiles` (`jenny_core::port`).
+  `Profiles::save` takes the version the profile was read at, `None` for a new one,
+  and a lost race is `Stale`.
+- A `{ profile: <name> }` source names its own attribute (`department: { from: [{
+  profile: department }] }`), so the key an admin writes is the key it reads; another
+  name is refused when the schema loads. A `user_editable` attribute takes no sources:
+  its value is `Profile.claimed[<name>]`.
+- `jenny_security::profiles`: `CachedProfiles` (per principal id, `cache_ttl` 60 s and
+  `failure_ttl` 5 s under `security.identity.profiles`; a write through it drops the
+  entry) and the `UserProfiles` use cases `read_own`, `update_own` and `update`.
+  `update_own` writes only `user_editable` names; `update` takes the declared attributes
+  that are not `user_editable` into `attributes` and those that are into `claimed`.
+- `JennyServer::with_profiles`, before `identity_authenticator`; a schema that reads
+  profiles without it stops the service at startup. The `profile` endpoint group serves
+  `GET`/`PATCH <framework_path>/me/profile` when an authenticator and an authorizer are
+  given too: the caller's `user_editable` values only, with `ETag`/`If-Match`, `422` for
+  a name or value the schema refuses. Admins call `JennyServer::user_profiles` from
+  routes of their own.
+
 ## Not built yet
 
-- Every source but `claim`: `userinfo` (#41), `profile` (#40) and `certificate` (#42)
-  parse and are refused at startup as not supported yet; introspection has no source
-  syntax yet (#41). So a `user_editable` attribute has no value yet, and takes no `claim`
-  sources, which would read as trusted.
-- `on_api_key` and `required` (#40–#42). Until then a signed key minted over HTTP
+- The `userinfo` (#41) and `certificate` (#42) sources parse and are refused at startup
+  as not supported yet; introspection has no source syntax yet (#41).
+- `on_api_key` and `required` (#41–#42). Until then a signed key minted over HTTP
   carries the caller's *resolved* attributes and is resolved again when used, so an
   attribute survives in it only through a `{ claim: <its own name> }` source, and an
-  `if` names a claim the key does not carry.
+  `if` names a claim the key does not carry. Its owner's stored profile is read again
+  each time the key is used, as `reread` would, for every attribute.
+- Invalidating the profile cache across replicas: a write is seen at once by the
+  replica that made it, and by the others within `cache_ttl`.
+- Profiles are loaded once per principal and request while their entry is missing or
+  expired; concurrent misses for the same principal are not coalesced into one load.
+- `update`'s refusals are `Invalid`, which the generic `Problem` mapping answers with
+  400; only the `/me/profile` endpoint answers them with 422.
 - Resolution happens in `IdentityAuthenticator`, which the service wraps around each
   authenticator (`JennyServer::identity_authenticator`). `CedarAuthorizer` reads
   declared attributes by name and type only, so a principal from an unwrapped
@@ -227,7 +252,7 @@ attributes as sources, and leave delegation to ADR-025.
 - `Principal::roles()` still falls back to a `groups` attribute when there is no
   `roles`. Under a schema that only matters when a service declares an attribute named
   `groups`; declare `{ claim: groups }` as a source of `roles` instead.
-- SCIM provisioning (an adapter on `Profiles`).
+- SCIM provisioning (an adapter on `Profiles`), and listing or searching profiles.
 - OIDC discovery of the `userinfo` and introspection URLs: they are configured.
 - Delegated profile writes within a scope (ADR-025).
 - Events raised by profile changes.

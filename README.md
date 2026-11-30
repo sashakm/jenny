@@ -450,13 +450,14 @@ They come in groups, each configured under `server.endpoints.<group>`:
 | `public_status` | `GET /j/health/public` | `up`, `degraded` or `down` and nothing else; off by default |
 | `jwks` | `GET /j/jwks.json` | the public signing keys of signed API keys (`security`, with `security.signed_keys`) |
 | `keys` | `POST /j/keys`, `DELETE /j/keys/{jti}` | mint a signed API key (the same, with an authenticator and an authorizer); revoke one, with `security.signed_keys.revocation` |
+| `profile` | `GET`, `PATCH /j/me/profile` | the caller's own `user_editable` attributes (`security`, with `with_profiles`, an authenticator and an authorizer) |
 
 Every group has `enabled`, `listener` (`api` or `management`), `path` (replacing the
 default) and `log_requests`; probes, status, public status, metrics and jwks are not
 access-logged unless that is turned on. With `server.management.address` set (`[::]:8081`,
 say), the groups move to a listener of their own at the same paths, and the API's port
-answers `/j/…` with 404 whatever sits in front of it, except `jwks` and `keys`, which
-other services and callers need and so stay on the API's port unless given a `listener`. It stops last on shutdown, so
+answers `/j/…` with 404 whatever sits in front of it, except `jwks`, `keys` and
+`profile`, which other services and callers need and so stay on the API's port unless given a `listener`. It stops last on shutdown, so
 `/j/health/ready` reports `stopping` for the whole drain rather than refusing the
 connection (ADR-020):
 
@@ -637,13 +638,13 @@ reads every key to list; see above.)
 | Crate | Ring | Role |
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
+| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers (an `Authorization` header, else a client certificate a trusted proxy forwarded or the connection verified) |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced, the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024) |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`) |
+| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced, the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases) |
+| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`) |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding, and `cargo jenny dev` |
 
@@ -904,15 +905,37 @@ security:
       email:
         type: string
         from: [{ claim: email, if: email_verified }]   # absent unless verified
+      department:
+        type: string
+        from: [{ claim: dept }, { profile: department }]   # else what an admin stored
       display_name:
         type: string
         user_editable: true                            # only principal.claimed.display_name
+    profiles:
+      cache_ttl: 60s
+      failure_ttl: 5s
 ```
 
 Resolve principals through it with `server.identity_authenticator(authenticator)`, and
 give `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
 `with_schema`: Cedar's `User` type is then generated from the same declaration, so the
 service's schema leaves it out.
+
+What credentials do not carry lives in a stored `Profile` per principal: `attributes`
+that admins and sync jobs write (read by `{ profile: <name> }` sources, trusted) and
+`claimed` values the user writes. jenny keeps them in any store, with no user tables and
+no sign-up, and caches them per principal:
+
+```rust,ignore
+server.with_profiles(StoreProfiles::new(postgres.documents::<Profile>()))?; // first
+let auth = server.identity_authenticator(Arc::new(auth));
+```
+
+Users read and set their own `user_editable` attributes at `GET`/`PATCH
+<framework_path>/me/profile` (with `ETag`/`If-Match`; refused for system principals and
+signed keys), gated by Cedar's `"read-own-profile"`/`"write-own-profile"` on
+`Profile::"<id>"`; admins write either map through `server.user_profiles()` from routes
+of their own, gated by `"write-profile"`.
 
 ## Roadmap
 
@@ -925,7 +948,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | **Day 2** | | |
 | [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON | ADR-005, ADR-011 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
-| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), the rest to be built by [#40](https://github.com/sashakm/jenny/issues/40), [#41](https://github.com/sashakm/jenny/issues/41) and [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
+| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), the rest to be built by [#41](https://github.com/sashakm/jenny/issues/41) and [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |
 | [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), and TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |

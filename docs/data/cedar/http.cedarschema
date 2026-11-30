@@ -47,3 +47,10 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 // entity Service;
 // action "mint-key" appliesTo { principal: [User], resource: [Service] };
 // action "revoke-key" appliesTo { principal: [User], resource: [Service] };
+
+// With stored profiles (ADR-024): `GET`/`PATCH /j/me/profile` ask about
+// `read-own-profile`/`write-own-profile` on `Profile::"<caller id>"`, and an admin's
+// `UserProfiles::update` about `write-profile` on `Profile::"<target id>"`.
+// entity Profile;
+// action "read-own-profile", "write-own-profile", "write-profile"
+//   appliesTo { principal: [User], resource: [Profile] };
