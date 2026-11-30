@@ -6,7 +6,7 @@
 //!
 //! | Cedar | Built from |
 //! |---|---|
-//! | `principal` | `User::"<Principal::id>"`, or `System::"<service>/<component>"` for a [system principal](Principal::system), a member of `Role::"<name>"` for each of [`Principal::roles`]. Its attributes are the principal's claims plus `id`. |
+//! | `principal` | `User::"<Principal::id>"`, or `System::"<service>/<component>"` for a [system principal](Principal::system), a member of `Role::"<name>"` for each of [`Principal::roles`]. Its attributes are the principal's claims plus `id`, and its [claimed values](Principal::claimed) as the record `claimed`; with an [identity schema](self#identity-attributes), only the declared ones. |
 //! | `action` | `Action::"<AccessRequest::action>"`: the HTTP method for the REST gate, a verb such as `"archive"` for a use case |
 //! | `resource` | `<Resource::kind>::"<Resource::id>"`, a member of each of its parents, with its attributes |
 //! | `context` | [`AccessRequest::context`] |
@@ -51,6 +51,29 @@
 //! checked against the schema too, and the principal only carries the claims the schema
 //! declares for `User`. Undeclared claims are dropped rather than failing every request.
 //! `docs/data/cedar/` in the jenny repository has a schema for the HTTP gate to start from.
+//!
+//! ### Identity attributes
+//!
+//! With an [identity attribute schema](crate::identity) (ADR-024),
+//! [`with_identity_schema`](CedarAuthorizer::with_identity_schema) decides what a user
+//! principal shows Cedar, with or without a service schema: `id`, each declared attribute
+//! Cedar may see (`cedar: true`, the default) as `principal.<name>`, and each
+//! `user_editable` one only as `principal.claimed.<name>`. An `{ entity: Team }`
+//! attribute is a reference to `Team::"<id>"`. Every other attribute and claimed value
+//! stays out of policies. A system principal is not affected.
+//!
+//! ```cedar
+//! permit (principal, action == Action::"GET", resource)
+//!   when { principal has email && principal.email like "*@example.com" };
+//! permit (principal, action == Action::"PATCH", resource)
+//!   when { principal has claimed && principal.claimed has display_name };
+//! ```
+//!
+//! With [`with_schema`](CedarAuthorizer::with_schema) after it, the `User` entity type is
+//! generated from the identity schema ([`IdentitySchema::cedar_schema`]) and merged into
+//! the service's, which declares everything else (`Role`, the entity types attributes
+//! refer to) and must not declare `User` itself. So a policy that reads
+//! `principal.display_name` of a `user_editable` attribute fails validation at startup.
 //!
 //! ### Static entities
 //!
@@ -116,6 +139,8 @@ use tracing::{debug, error, warn};
 
 use jenny_core::domain::{AuthorizationError, Principal, PrincipalKind};
 use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
+
+use crate::identity::{AttributeType, CedarValue, IdentitySchema};
 
 /// The entity type of the calling [`Principal`] when it is a user.
 pub const PRINCIPAL_TYPE: &str = "User";
@@ -201,6 +226,8 @@ pub struct CedarAuthorizer {
     engine: cedar::Authorizer,
     /// [`CREDENTIAL_POLICIES`].
     credential_policies: cedar::PolicySet,
+    /// The identity attribute schema, which declares what a user principal carries.
+    identity: Option<IdentitySchema>,
 }
 
 #[derive(Debug)]
@@ -274,7 +301,27 @@ impl CedarAuthorizer {
             engine: cedar::Authorizer::new(),
             credential_policies: parse_policies(CREDENTIAL_POLICIES, "jenny")
                 .expect("jenny's credential policies parse"),
+            identity: None,
         }
+    }
+
+    /// Show Cedar the user principal as `schema` declares it (ADR-024): `id`, each
+    /// attribute Cedar may see as `principal.<name>`, and the `user_editable` ones only
+    /// as `principal.claimed.<name>`. Nothing else of a user principal reaches a policy,
+    /// with or without a service schema. See [Identity attributes](self#identity-attributes).
+    ///
+    /// Call it before [`with_schema`](Self::with_schema), which merges the `User` type
+    /// the schema generates ([`IdentitySchema::cedar_schema`]) into the service's.
+    pub fn with_identity_schema(mut self, schema: &IdentitySchema) -> Result<Self, PolicyError> {
+        if self.schema.is_some() {
+            return Err(PolicyError::Schema(
+                "with_identity_schema must be called before with_schema, which merges the \
+                 `User` type it generates"
+                    .to_string(),
+            ));
+        }
+        self.identity = Some(schema.clone());
+        Ok(self)
     }
 
     /// Put jenny's entity types (`User`, `Role`, `Action`, and resource kinds without a
@@ -289,6 +336,9 @@ impl CedarAuthorizer {
 
     /// Validate the policies against a schema, in Cedar's schema syntax or its JSON
     /// form, and check every request against it from now on.
+    ///
+    /// After [`with_identity_schema`](Self::with_identity_schema), the `User` type it
+    /// generates is merged in, and a schema that declares `User` itself is refused.
     pub fn with_schema(mut self, schema: &str) -> Result<Self, PolicyError> {
         let fragment = if schema.trim_start().starts_with('{') {
             cedar::SchemaFragment::from_json_str(schema)
@@ -307,9 +357,39 @@ impl CedarAuthorizer {
             .and_then(|json| serde_json::from_str::<Value>(&json).ok())
             .unwrap_or_default();
         let namespace = self.namespace.as_deref().unwrap_or_default();
-        let principal_attributes = declared_attributes(&described, namespace, PRINCIPAL_TYPE);
         let system_attributes = declared_attributes(&described, namespace, SYSTEM_TYPE);
-        let schema = cedar::Schema::from_schema_fragments([fragment])
+        let mut fragments = vec![fragment];
+        let principal_attributes = match &self.identity {
+            None => declared_attributes(&described, namespace, PRINCIPAL_TYPE),
+            Some(identity) => {
+                if described[namespace]["entityTypes"]
+                    .get(PRINCIPAL_TYPE)
+                    .is_some()
+                {
+                    return Err(PolicyError::Schema(format!(
+                        "the service's schema declares `{}`, which jenny generates from the \
+                         identity attributes (`security.identity.attributes`); remove it from \
+                         the service's schema",
+                        self.type_name(PRINCIPAL_TYPE)
+                            .map(|name| name.to_string())
+                            .unwrap_or_else(|_| PRINCIPAL_TYPE.to_string())
+                    )));
+                }
+                let generated = identity.cedar_schema(self.namespace.as_deref());
+                let (generated, _) = cedar::SchemaFragment::from_cedarschema_str(&generated)
+                    .map_err(|e| {
+                        PolicyError::Schema(format!("the generated `User` type: {e}\n{generated}"))
+                    })?;
+                let described = generated
+                    .to_json_string()
+                    .ok()
+                    .and_then(|json| serde_json::from_str::<Value>(&json).ok())
+                    .unwrap_or_default();
+                fragments.push(generated);
+                declared_attributes(&described, namespace, PRINCIPAL_TYPE)
+            }
+        };
+        let schema = cedar::Schema::from_schema_fragments(fragments)
             .map_err(|e| PolicyError::Schema(e.to_string()))?;
 
         let result = cedar::Validator::new(schema.clone())
@@ -419,21 +499,33 @@ impl CedarAuthorizer {
             .map(|role| self.uid(ROLE_TYPE, role))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let mut attributes: Map<String, Value> = principal
-            .attributes()
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        attributes.insert("id".to_string(), Value::String(principal.id().to_string()));
-        if let Some(schema) = &self.schema {
-            let declared = match principal.kind() {
-                PrincipalKind::User => &schema.principal_attributes,
-                PrincipalKind::System => &schema.system_attributes,
-            };
-            attributes.retain(|key, _| declared.contains(key));
-        }
+        let principal_entity = match (&self.identity, principal.kind()) {
+            (Some(identity), PrincipalKind::User) => {
+                self.identified_entity(identity, &principal_uid, principal, &roles)?
+            }
+            _ => {
+                let mut attributes: Map<String, Value> = principal
+                    .attributes()
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                if !principal.claimed().is_empty() {
+                    let claimed = principal.claimed().clone().into_iter().collect();
+                    attributes.insert(CLAIMED.to_string(), Value::Object(claimed));
+                }
+                attributes.insert("id".to_string(), Value::String(principal.id().to_string()));
+                if let Some(schema) = &self.schema {
+                    let declared = match principal.kind() {
+                        PrincipalKind::User => &schema.principal_attributes,
+                        PrincipalKind::System => &schema.system_attributes,
+                    };
+                    attributes.retain(|key, _| declared.contains(key));
+                }
+                self.entity(&principal_uid, attributes, &roles)?
+            }
+        };
 
-        let mut contributed = vec![self.entity(&principal_uid, attributes, &roles)?];
+        let mut contributed = vec![principal_entity];
         contributed.extend(
             roles
                 .iter()
@@ -531,6 +623,130 @@ impl CedarAuthorizer {
                     .map_err(|e| e.to_string())
             }
         }
+    }
+}
+
+/// The record claimed values are shown to policies as: `principal.claimed`.
+const CLAIMED: &str = "claimed";
+
+impl CedarAuthorizer {
+    /// A user principal as the identity schema declares it: `id`, the attributes Cedar
+    /// may see, and the claimed values of the `user_editable` ones in `claimed`, each
+    /// conformed to its type, so an entity attribute is a reference to an entity.
+    fn identified_entity(
+        &self,
+        identity: &IdentitySchema,
+        uid: &cedar::EntityUid,
+        principal: &Principal,
+        roles: &[cedar::EntityUid],
+    ) -> Result<cedar::Entity, String> {
+        let (attributes, claimed) = identity.cedar_view(principal);
+        let id = Value::String(principal.id().to_string());
+        if self.schema.is_some() {
+            // Cedar's JSON entity format, parsed against the schema.
+            let typed = |values: Vec<CedarValue<'_>>| {
+                values
+                    .into_iter()
+                    .map(|(name, kind, value)| {
+                        Ok((name.to_string(), self.typed_json(kind, value)?))
+                    })
+                    .collect::<Result<Map<String, Value>, String>>()
+            };
+            let mut record = typed(attributes)?;
+            let claimed = typed(claimed)?;
+            if !claimed.is_empty() {
+                record.insert(CLAIMED.to_string(), Value::Object(claimed));
+            }
+            record.insert("id".to_string(), id);
+            return self.entity(uid, record, roles);
+        }
+        let typed = |values: Vec<CedarValue<'_>>| {
+            values
+                .into_iter()
+                .map(|(name, kind, value)| {
+                    Ok((name.to_string(), self.typed_expression(kind, &value)?))
+                })
+                .collect::<Result<Vec<(String, cedar::RestrictedExpression)>, String>>()
+        };
+        let mut record: HashMap<String, cedar::RestrictedExpression> =
+            typed(attributes)?.into_iter().collect();
+        let claimed = typed(claimed)?;
+        if !claimed.is_empty() {
+            record.insert(
+                CLAIMED.to_string(),
+                cedar::RestrictedExpression::new_record(claimed).map_err(|e| e.to_string())?,
+            );
+        }
+        record.insert(
+            "id".to_string(),
+            cedar::RestrictedExpression::new_string(principal.id().to_string()),
+        );
+        cedar::Entity::new(uid.clone(), record, roles.iter().cloned().collect())
+            .map_err(|e| e.to_string())
+    }
+
+    /// A conformed value in Cedar's JSON entity format: an entity id escaped as a
+    /// reference to an entity of the declared type, in the namespace.
+    fn typed_json(&self, kind: &AttributeType, value: Value) -> Result<Value, String> {
+        Ok(match (kind, value) {
+            (AttributeType::Entity(name), Value::String(id)) => json!({
+                "__entity": { "type": self.type_name(name)?.to_string(), "id": id }
+            }),
+            (AttributeType::Set(element), Value::Array(values)) => Value::Array(
+                values
+                    .into_iter()
+                    .map(|value| self.typed_json(element, value))
+                    .collect::<Result<_, _>>()?,
+            ),
+            (AttributeType::Record(fields), Value::Object(values)) => Value::Object(
+                values
+                    .into_iter()
+                    .filter_map(|(name, value)| {
+                        let kind = fields.get(&name)?;
+                        Some(self.typed_json(kind, value).map(|value| (name, value)))
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            (_, value) => value,
+        })
+    }
+
+    /// The same, as a Cedar expression, for an authorizer without a schema.
+    fn typed_expression(
+        &self,
+        kind: &AttributeType,
+        value: &Value,
+    ) -> Result<cedar::RestrictedExpression, String> {
+        let mismatch = || format!("`{value}` does not match {kind:?}");
+        Ok(match (kind, value) {
+            (AttributeType::Entity(name), Value::String(id)) => {
+                cedar::RestrictedExpression::new_entity_uid(self.uid(name, id)?)
+            }
+            (AttributeType::Set(element), Value::Array(values)) => {
+                cedar::RestrictedExpression::new_set(
+                    values
+                        .iter()
+                        .map(|value| self.typed_expression(element, value))
+                        .collect::<Result<Vec<_>, _>>()?,
+                )
+            }
+            (AttributeType::Record(fields), Value::Object(values)) => {
+                cedar::RestrictedExpression::new_record(
+                    values
+                        .iter()
+                        .filter_map(|(name, value)| {
+                            let kind = fields.get(name)?;
+                            Some(
+                                self.typed_expression(kind, value)
+                                    .map(|value| (name.clone(), value)),
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                )
+                .map_err(|e| e.to_string())?
+            }
+            (_, value) => expression(value).ok_or_else(mismatch)?,
+        })
     }
 }
 
@@ -1432,6 +1648,278 @@ mod tests {
             .with_attribute("tenant", "other")
             .build();
         assert!(!allows(&authorizer, &bob, request).await);
+    }
+
+    /// The service's schema once jenny generates `User`: everything else in [`SCHEMA`].
+    const SCHEMA_WITHOUT_USER: &str = r#"
+        entity Role in [Role];
+        entity Team;
+        entity Adapter;
+        entity Resource in [Adapter];
+        entity Route in [Resource];
+        entity Note { owner: String };
+        type Http = { path: String };
+        action "GET", "DELETE" appliesTo { principal: [User], resource: [Route], context: Http };
+        action archive appliesTo { principal: [User], resource: [Note] };
+    "#;
+
+    fn identity() -> IdentitySchema {
+        serde_json::from_value(json!({
+            "roles": { "type": { "set": "string" }, "from": [{ "claim": "roles" }] },
+            "email": { "type": "string", "from": [{ "claim": "email", "if": "email_verified" }] },
+            "team": { "type": { "entity": "Team" }, "from": [{ "claim": "team" }] },
+            "teams": { "type": { "set": { "entity": "Team" } }, "from": [{ "claim": "teams" }] },
+            "office": {
+                "type": { "record": { "lead": { "entity": "Team" }, "floor": "long" } },
+                "from": [{ "claim": "office" }],
+            },
+            "salary": { "type": "long", "from": [{ "claim": "salary" }], "cedar": false },
+            "display_name": { "type": "string", "user_editable": true },
+        }))
+        .unwrap()
+    }
+
+    /// A principal as `IdentityAuthenticator` would return it, plus a claimed value.
+    fn identified() -> Principal {
+        let raw = Principal::builder("alice")
+            .with_attribute("roles", ["Dispatch"])
+            .with_attribute("email", "alice@example.com")
+            .with_attribute("email_verified", true)
+            .with_attribute("team", "ops")
+            .with_attribute("teams", ["ops", "dev"])
+            .with_attribute(
+                "office",
+                json!({ "lead": "ops", "floor": 3, "room": "secret" }),
+            )
+            .with_attribute("salary", 100)
+            .with_attribute("tenant", "acme")
+            .build();
+        let resolved = identity().resolve(raw);
+        let mut builder = Principal::builder(resolved.id())
+            .with_claimed("display_name", "Alice")
+            // Not user_editable, so never shown to Cedar as claimed.
+            .with_claimed("email", "forged@example.com");
+        for (name, value) in resolved.attributes() {
+            builder = builder.with_attribute(name.clone(), value.clone());
+        }
+        // Not declared at all: never shown to Cedar either.
+        builder.with_attribute("tenant", "acme").build()
+    }
+
+    const IDENTITY_POLICIES: &str = r#"
+        @id("email") permit (principal, action == Action::"GET", resource)
+          when { principal has email && principal.email == "alice@example.com" };
+        @id("team") permit (principal, action == Action::"DELETE", resource)
+          when { principal has team && principal.team == Team::"ops"
+                 && principal has teams && principal.teams.contains(Team::"dev")
+                 && principal has office && principal.office has lead
+                 && principal.office.lead == Team::"ops"
+                 && principal.office has floor && principal.office.floor == 3 };
+        @id("claimed") permit (principal, action == Action::"archive", resource)
+          when { principal has claimed && principal.claimed has display_name
+                 && principal.claimed.display_name == "Alice" };
+    "#;
+
+    async fn identity_decisions(authorizer: &CedarAuthorizer, who: &Principal) -> [bool; 3] {
+        let get = AccessRequest::new("GET", route("/api/orders/{id}"))
+            .with_context("path", "/api/orders/1");
+        let delete = AccessRequest::new("DELETE", route("/api/orders/{id}"))
+            .with_context("path", "/api/orders/1");
+        let archive = AccessRequest::new(
+            "archive",
+            Resource::new("Note", 1).with_attribute("owner", "x"),
+        );
+        [
+            allows(authorizer, who, get).await,
+            allows(authorizer, who, delete).await,
+            allows(authorizer, who, archive).await,
+        ]
+    }
+
+    #[tokio::test]
+    async fn identity_attributes_reach_cedar_with_their_types_with_and_without_a_schema() {
+        let without = CedarAuthorizer::new(IDENTITY_POLICIES)
+            .unwrap()
+            .with_identity_schema(&identity())
+            .unwrap();
+        let with = CedarAuthorizer::new(IDENTITY_POLICIES)
+            .unwrap()
+            .with_identity_schema(&identity())
+            .unwrap()
+            .with_schema(SCHEMA_WITHOUT_USER)
+            .unwrap();
+        let namespaced_policies = IDENTITY_POLICIES
+            .replace("Team::", "Shop::Team::")
+            .replace("Action::", "Shop::Action::");
+        let namespaced = CedarAuthorizer::new(&namespaced_policies)
+            .unwrap()
+            .in_namespace("Shop")
+            .with_identity_schema(&identity())
+            .unwrap()
+            .with_schema(&format!("namespace Shop {{ {SCHEMA_WITHOUT_USER} }}"))
+            .unwrap();
+        let alice = identified();
+        for authorizer in [&without, &with, &namespaced] {
+            assert_eq!(
+                identity_decisions(authorizer, &alice).await,
+                [true, true, true]
+            );
+            // Nothing declared, nothing granted.
+            let nobody = Principal::builder("bob").build();
+            assert_eq!(
+                identity_decisions(authorizer, &nobody).await,
+                [false, false, false]
+            );
+        }
+        // An email that was not verified never became an attribute.
+        let unverified = identity().resolve(
+            Principal::builder("carol")
+                .with_attribute("email", "alice@example.com")
+                .with_attribute("email_verified", false)
+                .build(),
+        );
+        assert!(!identity_decisions(&with, &unverified).await[0]);
+    }
+
+    #[tokio::test]
+    async fn without_a_service_schema_only_declared_attributes_id_and_claimed_reach_cedar() {
+        let authorizer = CedarAuthorizer::new(
+            r#"
+            @id("tenant") permit (principal, action == Action::"GET", resource)
+              when { principal has tenant };
+            @id("salary") permit (principal, action == Action::"DELETE", resource)
+              when { principal has salary };
+            @id("forged") permit (principal, action == Action::"archive", resource)
+              when { principal has claimed && principal.claimed has email };
+            @id("id") permit (principal, action == Action::"PUT", resource)
+              when { principal.id == "alice" && principal in Role::"Dispatch"
+                     && principal has roles && principal.roles.contains("Dispatch") };
+            "#,
+        )
+        .unwrap()
+        .with_identity_schema(&identity())
+        .unwrap();
+        let alice = identified();
+        assert_eq!(
+            identity_decisions(&authorizer, &alice).await,
+            [false, false, false]
+        );
+        let put = AccessRequest::new("PUT", route("/api/orders/{id}"));
+        assert!(allows(&authorizer, &alice, put).await);
+
+        // System principals are not resolved: they keep what they carry.
+        let system = Principal::system("svc", "tasks");
+        let get = AccessRequest::new("GET", route("/api/orders/{id}"));
+        let tenant_system = CedarAuthorizer::new(
+            r#"permit (principal is System, action, resource) when { principal.id == "svc/tasks" };"#,
+        )
+        .unwrap()
+        .with_identity_schema(&identity())
+        .unwrap();
+        assert!(allows(&tenant_system, &system, get).await);
+    }
+
+    #[test]
+    fn a_policy_reads_a_user_editable_attribute_only_as_claimed() {
+        let validate = |policy: &str| {
+            CedarAuthorizer::new(policy)
+                .unwrap()
+                .with_identity_schema(&identity())
+                .unwrap()
+                .with_schema(SCHEMA_WITHOUT_USER)
+        };
+        validate(
+            r#"permit (principal, action == Action::"GET", resource)
+               when { principal has claimed && principal.claimed has display_name
+                      && principal.claimed.display_name == "Alice" };"#,
+        )
+        .unwrap();
+        let error = validate(
+            r#"permit (principal, action == Action::"GET", resource)
+               when { principal.display_name == "Alice" };"#,
+        )
+        .unwrap_err();
+        assert!(matches!(error, PolicyError::Validation(_)), "{error}");
+        // And one that Cedar may not see is not there at all.
+        let error = validate(
+            r#"permit (principal, action == Action::"GET", resource)
+               when { principal.salary > 0 };"#,
+        )
+        .unwrap_err();
+        assert!(matches!(error, PolicyError::Validation(_)), "{error}");
+    }
+
+    #[test]
+    fn a_service_schema_that_declares_user_is_refused() {
+        let error = CedarAuthorizer::new("permit (principal, action, resource);")
+            .unwrap()
+            .with_identity_schema(&identity())
+            .unwrap()
+            .with_schema(&format!("{SCHEMA_WITHOUT_USER} entity User in [Role];"))
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(matches!(error, PolicyError::Schema(_)), "{message}");
+        assert!(message.contains("declares `User`"), "{message}");
+        assert!(
+            message.contains("security.identity.attributes"),
+            "{message}"
+        );
+
+        let error = CedarAuthorizer::new("permit (principal, action, resource);")
+            .unwrap()
+            .in_namespace("Shop")
+            .with_identity_schema(&identity())
+            .unwrap()
+            .with_schema(&format!(
+                "namespace Shop {{ {SCHEMA_WITHOUT_USER} entity User in [Role]; }}"
+            ))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("declares `Shop::User`"),
+            "{error}"
+        );
+
+        // And the identity schema comes first.
+        let error = CedarAuthorizer::new("permit (principal, action, resource);")
+            .unwrap()
+            .with_schema(SCHEMA)
+            .unwrap()
+            .with_identity_schema(&identity())
+            .unwrap_err();
+        assert!(error.to_string().contains("before with_schema"), "{error}");
+    }
+
+    #[test]
+    fn the_generated_user_type_validates_the_example_policies() {
+        let schema = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/data/cedar/http.cedarschema"
+        ))
+        .unwrap();
+        // The schema the docs ship, with its hand-written `User` taken out.
+        let start = schema.find("entity User in [Role] {").unwrap();
+        let end = start + schema[start..].find("};").unwrap() + 2;
+        let without_user = format!("{}{}", &schema[..start], &schema[end..]);
+        let identity: IdentitySchema = serde_json::from_value(json!({
+            "roles": { "type": { "set": "string" }, "from": [{ "claim": "roles" }] },
+            "email": { "type": "string", "from": [{ "claim": "email", "if": "email_verified" }] },
+            "display_name": { "type": "string", "user_editable": true },
+        }))
+        .unwrap();
+        // The generated type has the hand-written one's shape.
+        assert!(schema[start..end].contains("id: String"));
+        assert!(schema[start..end].contains("email?: String"));
+        assert!(identity.cedar_schema(None).contains(r#""email"?: String"#));
+
+        CedarAuthorizer::from_path(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/data/cedar/shop.cedar"
+        ))
+        .unwrap()
+        .with_identity_schema(&identity)
+        .unwrap()
+        .with_schema(&without_user)
+        .unwrap();
     }
 
     #[tokio::test]

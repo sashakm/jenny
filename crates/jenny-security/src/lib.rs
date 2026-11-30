@@ -9,6 +9,11 @@
 //! | [`Authenticator`] | [`AuthenticationConfig`] — OIDC/JWT verification against a JWKS, hashed API-key lookup, [signed API keys](authentication::signed_key) verified in memory, and [client certificates](authentication::certificate) the TLS handshake verified |
 //! | [`Authorizer`] | [`CedarAuthorizer`] — [Cedar](https://www.cedarpolicy.com) policies, optionally validated against a schema |
 //!
+//! An [identity attribute schema](identity) (ADR-024, opt-in) says which attributes a
+//! principal carries and where each comes from: [`IdentityAuthenticator`] wraps any
+//! authenticator with one, and [`CedarAuthorizer::with_identity_schema`] generates Cedar's
+//! `User` type from it.
+//!
 //! Tokens verify only with the keys and algorithms of one [`KeyPolicy`](authentication::policy::KeyPolicy) (ADR-023):
 //! Ed25519, P-256 and P-384, and RSA with a modulus of at least 2048 bits. Symmetric
 //! `oct` keys, other curves, DSA and `none` are refused; a refused key is dropped from
@@ -28,11 +33,14 @@
 
 pub mod authentication;
 pub mod authorization;
+pub mod identity;
 
 #[doc(inline)]
 pub use authentication::*;
 #[doc(inline)]
 pub use authorization::*;
+#[doc(inline)]
+pub use identity::{IdentityAuthenticator, IdentitySchema, IdentitySchemaError};
 
 // Re-exported so that wiring code needs one `use jenny_security::…` rather than two.
 pub use jenny_core::domain::{
