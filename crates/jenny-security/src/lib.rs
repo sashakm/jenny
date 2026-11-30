@@ -12,7 +12,9 @@
 //! An [identity attribute schema](identity) (ADR-024, opt-in) says which attributes a
 //! principal carries and where each comes from: [`IdentityAuthenticator`] wraps any
 //! authenticator with one, and [`CedarAuthorizer::with_identity_schema`] generates Cedar's
-//! `User` type from it.
+//! `User` type from it. Attributes a credential does not carry come from a principal's
+//! stored [profile](profiles), cached per principal, which users and admins write
+//! through the [`UserProfiles`] use cases.
 //!
 //! Tokens verify only with the keys and algorithms of one [`KeyPolicy`](authentication::policy::KeyPolicy) (ADR-023):
 //! Ed25519, P-256 and P-384, and RSA with a modulus of at least 2048 bits. Symmetric
@@ -34,6 +36,7 @@
 pub mod authentication;
 pub mod authorization;
 pub mod identity;
+pub mod profiles;
 
 #[doc(inline)]
 pub use authentication::*;
@@ -41,6 +44,8 @@ pub use authentication::*;
 pub use authorization::*;
 #[doc(inline)]
 pub use identity::{IdentityAuthenticator, IdentitySchema, IdentitySchemaError};
+#[doc(inline)]
+pub use profiles::{CachedProfiles, ProfilesConfig, UserProfiles};
 
 // Re-exported so that wiring code needs one `use jenny_security::…` rather than two.
 pub use jenny_core::domain::{

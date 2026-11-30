@@ -20,6 +20,9 @@
 //!         type: { entity: Team }
 //!         from: [{ claim: team_id }]
 //!         cedar: true             # the default; false keeps it from policies
+//!       department:
+//!         type: string
+//!         from: [{ claim: dept }, { profile: department }]   # the token's, else the stored one
 //!       display_name:
 //!         type: string
 //!         user_editable: true     # only ever principal.claimed.display_name
@@ -41,10 +44,20 @@
 //!    `issued_at`, `token_id` and `authorizing_party`; `null` counts as absent;
 //! 2. its `if`, when it has one, names a value that is JSON `true` (a missing value,
 //!    `false` or the string `"true"` all fail it);
-//! 3. the value matches the declared type: `string`, `bool`; `long`, a JSON integer;
-//!    `{ entity: <Type> }`, a string, the entity's id; `{ set: <type> }`, an array whose
-//!    elements all match; `{ record: { <field>: <type> } }`, an object whose declared
-//!    fields match where present. A record's undeclared fields are dropped.
+//! 3. the value matches the declared type.
+//!
+//! A `profile` source applies when the principal's stored
+//! [`Profile`] has a value under the attribute's name in
+//! its `attributes`, what admins and sync jobs wrote, and it matches the declared type.
+//! It names the attribute itself (`department: { from: [{ profile: department }] }`),
+//! so the key an admin writes is the key the source reads. Profiles are loaded through
+//! the [`profiles`](crate::profiles) cache, and only when the schema
+//! [needs them](IdentitySchema::needs_profiles).
+//!
+//! Types match as follows: `string`, `bool`; `long`, a JSON integer; `{ entity: <Type> }`,
+//! a string, the entity's id; `{ set: <type> }`, an array whose elements all match;
+//! `{ record: { <field>: <type> } }`, an object whose declared fields match where
+//! present. A record's undeclared fields are dropped.
 //!
 //! A value of the wrong type is logged at `warn`, naming the attribute and the source
 //! but never the value, and the next source is tried. An attribute no source supplies is
@@ -56,9 +69,9 @@
 //! A `user_editable` attribute is what the user says about themselves. It has no
 //! trusted value: it never appears as `principal.<name>`, only as
 //! `principal.claimed.<name>` (and [`Principal::claimed`] in code), so that no policy
-//! trusts what a user typed by accident. Its value comes from the user's stored profile,
-//! which jenny does not read yet; until then it is absent. So it takes no `claim`
-//! sources.
+//! trusts what a user typed by accident. Its value is the one the user set in their
+//! stored profile's `claimed` map, type-checked like any other, and absent until they
+//! set one. So it takes no sources: nothing else may fill it.
 //!
 //! ### Cedar
 //!
@@ -70,8 +83,8 @@
 //!
 //! ### Not supported yet
 //!
-//! The `userinfo`, `profile` and `certificate` sources of ADR-024 are recognised, and
-//! refused when the schema loads.
+//! The `userinfo` and `certificate` sources of ADR-024 are recognised, and refused when
+//! the schema loads.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Display, Write};
@@ -84,8 +97,10 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use tracing::warn;
 
-use jenny_core::domain::{AuthenticationError, Credentials, Principal};
+use jenny_core::domain::{AuthenticationError, Credentials, Principal, Profile};
 use jenny_core::port::outbound::Authenticator;
+
+use crate::profiles::CachedProfiles;
 
 /// The attribute names a schema may not declare: the principal's id, and the record its
 /// claimed values are shown to Cedar as.
@@ -137,6 +152,8 @@ impl IdentitySchemaError {
 #[serde(try_from = "BTreeMap<String, RawAttribute>")]
 pub struct IdentitySchema {
     attributes: BTreeMap<String, Attribute>,
+    /// Worked out once, when the schema loads: it is asked on every authentication.
+    needs_profiles: bool,
 }
 
 /// One declared attribute.
@@ -219,7 +236,7 @@ impl AttributeType {
     }
 
     /// How Cedar's schema syntax writes it.
-    fn render(&self, out: &mut String) {
+    pub(crate) fn render(&self, out: &mut String) {
         match self {
             Self::String => out.push_str("String"),
             Self::Long => out.push_str("Long"),
@@ -301,6 +318,15 @@ impl AttributeType {
     }
 }
 
+impl Display for AttributeType {
+    /// As Cedar's schema syntax writes it: `String`, `Set<Long>`, `{ "lat"?: Long }`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = String::new();
+        self.render(&mut out);
+        f.write_str(&out)
+    }
+}
+
 /// Where an attribute may come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -311,11 +337,19 @@ pub enum Source {
         path: ClaimPath,
         condition: Option<ClaimPath>,
     },
+    /// `{ profile: <name> }`: the value under the attribute's own name in the
+    /// principal's stored profile's `attributes`.
+    Profile { name: String },
 }
 
 impl Source {
-    /// The value this source supplies from `claims`, if it applies at all; type aside.
-    fn lookup<'a>(&self, claims: &'a HashMap<String, Value>) -> Option<&'a Value> {
+    /// The value this source supplies from `claims` or `profile`, if it applies at all;
+    /// type aside.
+    fn lookup<'a>(
+        &self,
+        claims: &'a HashMap<String, Value>,
+        profile: Option<&'a Profile>,
+    ) -> Option<&'a Value> {
         match self {
             Source::Claim { path, condition } => {
                 if let Some(condition) = condition
@@ -325,15 +359,17 @@ impl Source {
                 }
                 path.lookup(claims)
             }
+            Source::Profile { name } => profile?.attribute(name),
         }
     }
 }
 
 impl Display for Source {
-    /// The kind and its path, never a value: `claim:email`.
+    /// The kind and its path, never a value: `claim:email`, `profile:department`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Source::Claim { path, .. } => write!(f, "claim:{path}"),
+            Source::Profile { name } => write!(f, "profile:{name}"),
         }
     }
 }
@@ -390,11 +426,33 @@ impl IdentitySchema {
             .map(|(name, attribute)| (name.as_str(), attribute))
     }
 
+    /// Whether resolving needs the principal's stored profile: when an attribute has a
+    /// `profile` source, or is `user_editable`.
+    pub fn needs_profiles(&self) -> bool {
+        self.needs_profiles
+    }
+
+    /// The names of the `user_editable` attributes: what a user may set.
+    pub fn user_editable(&self) -> impl Iterator<Item = (&str, &Attribute)> {
+        self.attributes().filter(|(_, a)| a.user_editable)
+    }
+
     /// `principal` with the declared attributes only, each from the first of its
     /// sources that applies (see [Precedence](self#precedence)). Its id, kind and
     /// credential are kept. A system principal is returned as it is: the service's own
     /// identity is not resolved through the schema (ADR-024).
+    ///
+    /// Without a profile, `profile` sources never apply and no claimed value is set:
+    /// [`resolve_with`](Self::resolve_with) takes one.
     pub fn resolve(&self, principal: Principal) -> Principal {
+        self.resolve_with(principal, None)
+    }
+
+    /// [`resolve`](Self::resolve), with the principal's stored `profile`, if it has one:
+    /// `profile` sources read its `attributes`, and each `user_editable` attribute its
+    /// `claimed` value, which the result carries as a claimed value
+    /// ([`Principal::claimed`]) and never as an attribute.
+    pub fn resolve_with(&self, principal: Principal, profile: Option<&Profile>) -> Principal {
         if principal.is_system() {
             return principal;
         }
@@ -402,11 +460,21 @@ impl IdentitySchema {
         let mut resolved = Principal::builder(principal.id());
         for (name, attribute) in &self.attributes {
             if attribute.user_editable {
-                // No trusted value; the claimed one comes from a stored profile.
+                // No trusted value: only what the user set, as a claimed one.
+                if let Some(value) = profile.and_then(|profile| profile.claimed_value(name)) {
+                    match attribute.kind.conform(value) {
+                        Some(value) => resolved = resolved.with_claimed(name.clone(), value),
+                        None => warn!(
+                            attribute = %name,
+                            source = "profile:claimed",
+                            "identity: the claimed value does not match the attribute's type; it is left out"
+                        ),
+                    }
+                }
                 continue;
             }
             for source in &attribute.from {
-                let Some(value) = source.lookup(claims) else {
+                let Some(value) = source.lookup(claims, profile) else {
                     continue;
                 };
                 match attribute.kind.conform(value) {
@@ -565,6 +633,16 @@ impl RawSource {
             [kind] if self.condition.is_some() => Err(refuse(format!(
                 "`if` applies to a claim source, not to `{kind}`"
             ))),
+            ["profile"] => {
+                let name = self.profile.expect("checked");
+                if name != attribute {
+                    return Err(refuse(format!(
+                        "`{{ profile: {name} }}`: a profile source reads the attribute's own \
+                         name, `{{ profile: {attribute} }}`, which is what admins write"
+                    )));
+                }
+                Ok(Source::Profile { name })
+            }
             [kind] => Err(refuse(format!(
                 "`{kind}` sources are not supported yet (ADR-024)"
             ))),
@@ -606,8 +684,8 @@ impl TryFrom<BTreeMap<String, RawAttribute>> for IdentitySchema {
                 .collect::<Result<Vec<_>, _>>()?;
             if declared.user_editable && !from.is_empty() {
                 return Err(refuse(
-                    "a user_editable attribute has no trusted value, so it takes no claim \
-                     sources: the user sets it (principal.claimed)"
+                    "a user_editable attribute has no trusted value, so it takes no sources: \
+                     its value is what the user set (principal.claimed)"
                         .into(),
                 ));
             }
@@ -626,7 +704,17 @@ impl TryFrom<BTreeMap<String, RawAttribute>> for IdentitySchema {
                 },
             );
         }
-        Ok(Self { attributes })
+        let needs_profiles = attributes.values().any(|attribute| {
+            attribute.user_editable
+                || attribute
+                    .from
+                    .iter()
+                    .any(|source| matches!(source, Source::Profile { .. }))
+        });
+        Ok(Self {
+            attributes,
+            needs_profiles,
+        })
     }
 }
 
@@ -680,6 +768,7 @@ fn is_identifier(name: &str) -> bool {
 pub struct IdentityAuthenticator {
     inner: Arc<dyn Authenticator>,
     schema: Arc<IdentitySchema>,
+    profiles: Option<Arc<CachedProfiles>>,
 }
 
 impl IdentityAuthenticator {
@@ -693,7 +782,20 @@ impl IdentityAuthenticator {
         Self {
             inner,
             schema: schema.into(),
+            profiles: None,
         }
+    }
+
+    /// Read each principal's stored profile through `profiles`, for `profile` sources
+    /// and `user_editable` attributes. Without it those are always absent. It is read
+    /// only when the schema [needs profiles](IdentitySchema::needs_profiles), and never
+    /// for a system principal.
+    ///
+    /// A principal whose profile cannot be loaded still authenticates, without the
+    /// profile's values (see [`CachedProfiles::cached`]).
+    pub fn with_profiles(mut self, profiles: Arc<CachedProfiles>) -> Self {
+        self.profiles = Some(profiles);
+        self
     }
 
     /// The schema principals are resolved through.
@@ -706,6 +808,7 @@ impl fmt::Debug for IdentityAuthenticator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IdentityAuthenticator")
             .field("schema", &self.schema)
+            .field("profiles", &self.profiles.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -717,7 +820,13 @@ impl Authenticator for IdentityAuthenticator {
         credentials: &Credentials,
     ) -> Result<Principal, AuthenticationError> {
         let principal = self.inner.authenticate(credentials).await?;
-        Ok(self.schema.resolve(principal))
+        let profile = match &self.profiles {
+            Some(profiles) if !principal.is_system() && self.schema.needs_profiles() => {
+                profiles.cached(principal.id()).await
+            }
+            _ => None,
+        };
+        Ok(self.schema.resolve_with(principal, profile.as_deref()))
     }
 }
 
@@ -891,10 +1000,12 @@ mod tests {
         );
 
         // A declared field of the wrong type fails the record, and the next source is tried.
-        let resolved = schema.resolve(principal(json!({
-            "address": { "country": "DE", "floors": ["one"] },
-            "fallback": { "country": "FR" },
-        })));
+        let resolved = listened(|| {
+            schema.resolve(principal(json!({
+                "address": { "country": "DE", "floors": ["one"] },
+                "fallback": { "country": "FR" },
+            })))
+        });
         assert_eq!(
             resolved.raw_attribute("address"),
             Some(&json!({ "country": "FR" }))
@@ -956,6 +1067,9 @@ mod tests {
             "level": { "type": "long", "from": [{ "claim": "level" }, { "claim": "lvl" }] },
         }));
         let resolved = tracing::subscriber::with_default(subscriber, || {
+            // A sibling test may have hit the callsite with no subscriber listening,
+            // leaving its interest cached as disabled.
+            tracing::callsite::rebuild_interest_cache();
             schema.resolve(principal(json!({ "level": "very-secret-value", "lvl": 3 })))
         });
         assert_eq!(resolved.attribute::<i64>("level"), Some(3));
@@ -1035,9 +1149,14 @@ mod tests {
                 "not supported yet",
             ),
             (
-                json!({ "dept": { "type": "string", "from": [{ "profile": "dept" }] } }),
+                json!({ "dept": { "type": "string", "from": [{ "profile": "department" }] } }),
                 "`dept`",
-                "not supported yet",
+                "the attribute's own name",
+            ),
+            (
+                json!({ "dept": { "type": "string", "from": [{ "profile": "dept", "if": "x" }] } }),
+                "`dept`",
+                "`if` applies to a claim source",
             ),
             (
                 json!({ "dept": { "type": "string", "from": [{ "certificate": "san_email" }] } }),
@@ -1057,7 +1176,12 @@ mod tests {
             (
                 json!({ "dept": { "type": "string", "user_editable": true, "from": [{ "claim": "d" }] } }),
                 "`dept`",
-                "no claim sources",
+                "takes no sources",
+            ),
+            (
+                json!({ "dept": { "type": "string", "user_editable": true, "from": [{ "profile": "dept" }] } }),
+                "`dept`",
+                "takes no sources",
             ),
             (
                 json!({ "my-dept": { "type": "string", "from": [{ "claim": "d" }] } }),
@@ -1161,6 +1285,115 @@ mod tests {
             ])
             .unwrap_or_else(|e| panic!("{generated}\n{e:?}"));
         }
+    }
+
+    /// `f` under a subscriber that listens and discards, so a `warn!` it hits never
+    /// has its interest cached as disabled for `a_mismatch_is_logged_without_the_value`.
+    fn listened<T>(f: impl FnOnce() -> T) -> T {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f)
+    }
+
+    fn stored(attributes: Value, claimed: Value) -> Profile {
+        let mut profile = Profile::new("u-1");
+        for (name, value) in attributes.as_object().unwrap() {
+            profile.set_attribute(name.clone(), value.clone());
+        }
+        for (name, value) in claimed.as_object().unwrap() {
+            profile.set_claimed(name.clone(), value.clone());
+        }
+        profile
+    }
+
+    #[test]
+    fn claims_and_profiles_take_their_turn_in_the_order_written() {
+        let schema = schema(json!({
+            "department": { "type": "string", "from": [{ "claim": "dept" }, { "profile": "department" }] },
+            "level": { "type": "long", "from": [{ "profile": "level" }, { "claim": "level" }] },
+        }));
+        assert!(schema.needs_profiles());
+        let profile = stored(json!({ "department": "stored", "level": 7 }), json!({}));
+        // The claim comes first for `department`, the profile for `level`.
+        let resolved = schema.resolve_with(
+            principal(json!({ "dept": "token", "level": 1 })),
+            Some(&profile),
+        );
+        assert_eq!(
+            resolved.attribute::<String>("department").as_deref(),
+            Some("token")
+        );
+        assert_eq!(resolved.attribute::<i64>("level"), Some(7));
+        // Without the claim, the profile; without the profile, the claim.
+        let resolved = schema.resolve_with(principal(json!({ "level": 1 })), Some(&profile));
+        assert_eq!(
+            resolved.attribute::<String>("department").as_deref(),
+            Some("stored")
+        );
+        let resolved = schema.resolve_with(principal(json!({ "level": 1 })), None);
+        assert!(!resolved.has_attribute("department"));
+        assert_eq!(resolved.attribute::<i64>("level"), Some(1));
+        // A stored value of the wrong type gives way to the next source, as a claim does.
+        let wrong = stored(json!({ "level": "seven" }), json!({}));
+        let resolved =
+            listened(|| schema.resolve_with(principal(json!({ "level": 1 })), Some(&wrong)));
+        assert_eq!(resolved.attribute::<i64>("level"), Some(1));
+        // The profile's claimed map is never a trusted source.
+        let claimed = stored(json!({}), json!({ "department": "mine" }));
+        let resolved = schema.resolve_with(principal(json!({})), Some(&claimed));
+        assert!(!resolved.has_attribute("department"));
+        assert!(resolved.claimed().is_empty());
+
+        let claims_only = self::schema(json!({
+            "email": { "type": "string", "from": [{ "claim": "email" }] },
+        }));
+        assert!(!claims_only.needs_profiles());
+    }
+
+    #[test]
+    fn claimed_values_are_never_promoted_to_attributes() {
+        let schema = schema(json!({
+            "display_name": { "type": "string", "user_editable": true },
+            "tags": { "type": { "set": "string" }, "user_editable": true },
+            "email": { "type": "string", "from": [{ "claim": "email" }] },
+        }));
+        assert!(schema.needs_profiles());
+        let profile = stored(
+            // An admin-written value under a user_editable name is not read either.
+            json!({ "display_name": "Admin says" }),
+            json!({ "display_name": "Ada", "tags": ["a", 1], "email": "claimed@x" }),
+        );
+        let resolved = listened(|| {
+            schema.resolve_with(
+                principal(json!({ "display_name": "Token says", "email": "a@x" })),
+                Some(&profile),
+            )
+        });
+        assert_eq!(resolved.claimed().get("display_name"), Some(&json!("Ada")));
+        assert!(!resolved.has_attribute("display_name"));
+        // A claimed value of the wrong type is left out.
+        assert!(!resolved.claimed().contains_key("tags"));
+        // Only user_editable attributes have claimed values.
+        assert!(!resolved.claimed().contains_key("email"));
+        assert_eq!(
+            resolved.attribute::<String>("email").as_deref(),
+            Some("a@x")
+        );
+        assert_eq!(
+            resolved.attributes().keys().collect::<Vec<_>>(),
+            vec!["email"]
+        );
+        assert_eq!(
+            schema
+                .user_editable()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            ["display_name", "tags"]
+        );
+        // The service itself is never resolved, profile or not.
+        let system = Principal::system("svc", "tasks");
+        assert_eq!(schema.resolve_with(system.clone(), Some(&profile)), system);
     }
 
     #[tokio::test]
