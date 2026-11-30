@@ -9,18 +9,84 @@
 //! The two failure types are kept apart because they mean genuinely different things
 //! and map to different statuses:
 //!
-//! - [`AuthenticationError`] — "I could not work out who you are" (401).
+//! - [`AuthenticationError`] — "I could not work out who you are" (401), or "I cannot
+//!   find out right now" (503), when a source authentication depends on is down.
 //! - [`AuthorizationError`] — "I know who you are, and you may not do this" (403).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, fmt::Display};
+use std::{collections::HashMap, fmt::Display, time::Duration};
 use thiserror::Error;
 
 /// The caller could not be identified.
-#[derive(Debug, Error)]
-#[error("{}", _0)]
-pub struct AuthenticationError(pub String);
+///
+/// Two cases, because they call for different answers: the credentials were refused
+/// ([`Unauthenticated`](Self::Unauthenticated), HTTP 401), or something authentication
+/// depends on, such as an identity provider's token introspection, could not be asked
+/// ([`Unavailable`](Self::Unavailable), HTTP 503 with `Retry-After`). Only the first
+/// says anything about the credentials.
+///
+/// ```
+/// use std::time::Duration;
+/// use jenny_core::domain::AuthenticationError;
+///
+/// let refused = AuthenticationError::unauthenticated("unknown api key");
+/// assert!(!refused.is_unavailable());
+/// assert_eq!(refused.to_string(), "unknown api key");
+///
+/// let down = AuthenticationError::unavailable("introspection timed out", Duration::from_secs(5));
+/// assert_eq!(down.retry_after(), Some(Duration::from_secs(5)));
+/// ```
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthenticationError {
+    /// The credentials were refused: missing, malformed, expired, unknown.
+    #[error("{0}")]
+    Unauthenticated(String),
+    /// Whether the credentials are good could not be found out, because a source
+    /// authentication depends on failed. Worth retrying after `retry_after`.
+    #[error("{reason}")]
+    Unavailable {
+        reason: String,
+        retry_after: Duration,
+    },
+}
+
+impl AuthenticationError {
+    /// The credentials were refused.
+    pub fn unauthenticated(reason: impl Into<String>) -> Self {
+        Self::Unauthenticated(reason.into())
+    }
+
+    /// A source authentication depends on failed; ask again after `retry_after`.
+    pub fn unavailable(reason: impl Into<String>, retry_after: Duration) -> Self {
+        Self::Unavailable {
+            reason: reason.into(),
+            retry_after,
+        }
+    }
+
+    /// Why, for the logs, and for a 401's detail (a 503 logs it instead of sending it).
+    /// Never the credentials.
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Unauthenticated(reason) | Self::Unavailable { reason, .. } => reason,
+        }
+    }
+
+    /// Whether this is [`Unavailable`](Self::Unavailable).
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Unavailable { .. })
+    }
+
+    /// How long to wait before asking again, when [`Unavailable`](Self::Unavailable).
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Unavailable { retry_after, .. } => Some(*retry_after),
+            Self::Unauthenticated(_) => None,
+        }
+    }
+}
 
 /// The caller is identified but not permitted.
 #[derive(Debug, Error)]

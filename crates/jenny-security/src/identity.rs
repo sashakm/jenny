@@ -1405,7 +1405,7 @@ mod tests {
                 &self,
                 _: &Credentials,
             ) -> Result<Principal, AuthenticationError> {
-                self.0.clone().map_err(AuthenticationError)
+                self.0.clone().map_err(AuthenticationError::unauthenticated)
             }
         }
         let schema = schema(json!({
@@ -1423,7 +1423,11 @@ mod tests {
 
         let refused = IdentityAuthenticator::new(Arc::new(Fixed(Err("no".into()))), schema);
         assert_eq!(
-            refused.authenticate(&credentials).await.unwrap_err().0,
+            refused
+                .authenticate(&credentials)
+                .await
+                .unwrap_err()
+                .reason(),
             "no"
         );
     }

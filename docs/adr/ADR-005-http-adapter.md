@@ -184,7 +184,9 @@ request extensions where the `Ctx` extractor finds it. `Authentication::optional
 anonymous callers **but still rejects an `Authorization` header that is present and
 invalid**, whether the token is bad or the header is malformed —
 silently downgrading a bad token to anonymous access is how authentication bypasses
-happen.
+happen. A refusal is 401; an authenticator that could not find out
+(`AuthenticationError::Unavailable`, such as token introspection being down) is answered
+503 with `Retry-After` (`jenny_rest::security::refusal`), behind `optional` too.
 
 `Authorization::new(Arc<dyn Authorizer>)` gates on the HTTP method as the action and
 the matched route *template* as the resource, inside the resource and adapter URNs it

@@ -213,7 +213,10 @@ impl AuthenticationConfig {
         Option<FailureReason>,
     ) {
         let refuse = |reason: FailureReason, message: String| {
-            (Err(AuthenticationError(message)), Some(reason))
+            (
+                Err(AuthenticationError::unauthenticated(message)),
+                Some(reason),
+            )
         };
         match credentials {
             Credentials::ApiKey(secret) => {

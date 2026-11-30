@@ -222,6 +222,17 @@ impl Problem {
         .with_detail(detail)
     }
 
+    /// Something the request depends on is down, such as the identity provider that
+    /// authenticates it: worth retrying later.
+    pub fn unavailable(detail: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "urn:jenny:problem:unavailable",
+            "Service Unavailable",
+        )
+        .with_detail(detail)
+    }
+
     pub fn internal(detail: impl Into<String>) -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
