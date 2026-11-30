@@ -886,6 +886,33 @@ validates every policy at startup, so a misspelled type fails the deployment.
 [`docs/data/cedar`](docs/data/cedar) has a schema for the HTTP gate and an example
 policy set; ADR-011 has the reasoning.
 
+### Identity attributes
+
+By default every claim of a credential lands in the principal, and in Cedar. With
+`security.identity.attributes` (ADR-024), only the declared ones do, each typed and taken
+from the first source that applies; what the user says about themselves is kept apart,
+as `principal.claimed.<name>`:
+
+```yaml
+security:
+  identity:
+    attributes:
+      roles:
+        type: { set: string }
+        from: [{ claim: realm_access.roles }, { claim: groups }]
+      email:
+        type: string
+        from: [{ claim: email, if: email_verified }]   # absent unless verified
+      display_name:
+        type: string
+        user_editable: true                            # only principal.claimed.display_name
+```
+
+Resolve principals through it with `server.identity_authenticator(authenticator)`, and
+give `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
+`with_schema`: Cedar's `User` type is then generated from the same declaration, so the
+service's schema leaves it out.
+
 ## Roadmap
 
 What comes next is written up as ADRs. Most have the status *Proposed*: the need is
@@ -897,7 +924,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | **Day 2** | | |
 | [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON | ADR-005, ADR-011 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
-| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; to be built by [#39](https://github.com/sashakm/jenny/issues/39), [#40](https://github.com/sashakm/jenny/issues/40), [#41](https://github.com/sashakm/jenny/issues/41) and [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
+| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), the rest to be built by [#40](https://github.com/sashakm/jenny/issues/40), [#41](https://github.com/sashakm/jenny/issues/41) and [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |
 | [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), and TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |

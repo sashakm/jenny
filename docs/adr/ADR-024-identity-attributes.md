@@ -1,6 +1,6 @@
 # ADR-024: Identity Attributes and Where They Come From
 
-**Status:** Accepted — not implemented: the attribute schema is built by #39, stored profiles by #40, `userinfo` and introspection by #41, certificates and API keys by #42
+**Status:** Accepted — partly implemented: the attribute schema over claims, the `claimed` namespace and the generated `User` type (#39); stored profiles are built by #40, `userinfo` and introspection by #41, certificates and API keys by #42
 **Date:** 2026-11-20 (accepted 2026-11-30)
 
 ## Context
@@ -32,7 +32,7 @@ credentials do not carry, and the implementor decides what that is.
 ### An attribute schema the implementor configures
 
 The schema lives under `security.identity.attributes` (jenny-server's `security`
-feature). It is opt-in: without it nothing changes, and every claim lands flat in the
+feature), as `jenny_security::identity::IdentitySchema`. It is opt-in: without it nothing changes, and every claim lands flat in the
 principal, as today. With it, only the declared attributes reach the `Principal` and
 Cedar, plus `id`.
 
@@ -212,6 +212,14 @@ attributes as sources, and leave delegation to ADR-025.
 
 ## Not built yet
 
+- Every source but `claim`: `userinfo`, introspection (#41), `profile` (#40) and
+  `certificate` (#42) parse and are refused at startup as not supported yet. So a
+  `user_editable` attribute has no value yet, and takes no `claim` sources, which would
+  read as trusted.
+- `on_api_key` and `required` (#40–#42).
+- `Principal::roles()` still falls back to a `groups` attribute when there is no
+  `roles`. Under a schema that only matters when a service declares an attribute named
+  `groups`; declare `{ claim: groups }` as a source of `roles` instead.
 - SCIM provisioning (an adapter on `Profiles`).
 - OIDC discovery of the `userinfo` and introspection URLs: they are configured.
 - Delegated profile writes within a scope (ADR-025).
