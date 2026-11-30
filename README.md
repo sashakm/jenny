@@ -704,6 +704,11 @@ its key's family and curve whether or not the key declares one. A key published 
 encryption (`use: enc`, as Keycloak publishes one) is skipped without a warning. `min_rsa_bits` can be
 raised, never below 2048, which NIST SP 800-57 accepts through 2030.
 
+A token's `iss` must be one of `OidcConfig::issuer`, compared as a string. An issuer that
+is a bare origin, as Zitadel's and Janssen's are, matches with or without the trailing
+slash its parsed URL gains; one with a path (Keycloak's realm, Dex's `/dex`) matches
+exactly.
+
 ### Signed API keys
 
 A hashed key needs its store on every request. A signed key is a JWS the service minted

@@ -544,3 +544,53 @@ async fn a_raised_floor_refuses_a_2048_bit_key() {
     let verifier = config.auth_context_config().unwrap();
     verifier.verify_token(&token(claims())).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_bare_origin_issuer_matches_with_or_without_its_trailing_slash() {
+    // Zitadel and Janssen name themselves by origin alone, without the slash a parsed
+    // `Url` adds; a configured issuer with a path stays exact.
+    let provider = rsa_provider().await;
+    let verifier_for = |issuer: &str| {
+        let config: OidcConfig = serde_json::from_value(json!({
+            "issuer": [issuer],
+            "jwks_url": provider.url,
+            "valid_audience": [AUDIENCE],
+        }))
+        .unwrap();
+        config.auth_context_config().unwrap()
+    };
+    let with_iss = |iss: &str| {
+        let mut claims = claims();
+        claims["iss"] = json!(iss);
+        token(claims)
+    };
+
+    for configured in ["http://localhost:8080", "http://localhost:8080/"] {
+        let verifier = verifier_for(configured);
+        for presented in ["http://localhost:8080", "http://localhost:8080/"] {
+            verifier
+                .verify_token(&with_iss(presented))
+                .await
+                .unwrap_or_else(|e| panic!("{presented} against {configured}: {e}"));
+        }
+        assert!(
+            verifier
+                .verify_token(&with_iss("http://localhost:8081"))
+                .await
+                .is_err()
+        );
+    }
+
+    let realm = verifier_for("http://localhost:8180/realms/notes");
+    realm
+        .verify_token(&with_iss("http://localhost:8180/realms/notes"))
+        .await
+        .unwrap();
+    assert!(
+        realm
+            .verify_token(&with_iss("http://localhost:8180/realms/notes/"))
+            .await
+            .is_err(),
+        "an issuer with a path is compared exactly"
+    );
+}
