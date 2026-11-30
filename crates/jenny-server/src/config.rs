@@ -102,9 +102,15 @@
 //!       email:
 //!         type: string
 //!         from: [{ claim: email, if: email_verified }]
+//!       department:
+//!         type: string
+//!         from: [{ claim: dept }, { profile: department }]   # stored: JennyServer::with_profiles
 //!       display_name:
 //!         type: string
 //!         user_editable: true     # only ever principal.claimed.display_name
+//!     profiles:                   # the per-principal cache of stored profiles
+//!       cache_ttl: 60s
+//!       failure_ttl: 5s
 //! applications:
 //!   my-notes:            # your shape, your business
 //!     greeting: "hello"
@@ -397,7 +403,7 @@ pub struct EndpointConfig {
     /// startup error.
     pub listener: Option<Listener>,
     /// Replaces the default path. The full path of the one route for `status`,
-    /// `metrics`, `openapi` and `public_status`; a prefix for `probes` (`<path>/live`,
+    /// `metrics`, `openapi`, `public_status`, `jwks`, `keys` and `profile`; a prefix for `probes` (`<path>/live`,
     /// `<path>/ready`) and `swagger` (the UI under `<path>`).
     pub path: Option<String>,
     /// Whether its requests produce a request span and an access-log line. They carry a
@@ -440,9 +446,10 @@ pub struct MetricsEndpointConfig {
 /// | `public_status` | `<framework_path>/health/public` | no, until enabled | no |
 /// | `jwks` | `<framework_path>/jwks.json` | with `security`, when `security.signed_keys` is set; on the API listener | no |
 /// | `keys` | `<framework_path>/keys` (`POST`; `DELETE …/{jti}` with `security.signed_keys.revocation`) | the same, and with an authenticator and an authorizer; on the API listener | yes |
+/// | `profile` | `<framework_path>/me/profile` (`GET`, `PATCH`) | with `security`, when `with_profiles` was called, with an authenticator and an authorizer; on the API listener | yes |
 ///
-/// `jwks` and `keys` stay on the API listener when `server.management` is set, unless
-/// given a `listener`: other services fetch the one and callers use the other.
+/// `jwks`, `keys` and `profile` stay on the API listener when `server.management` is
+/// set, unless given a `listener`: other services and end users call them.
 ///
 /// Every group can be switched off and moved to either listener. `swagger` loads the
 /// document from the `openapi` group, so it follows it: not served while `openapi` is
@@ -464,6 +471,9 @@ pub struct EndpointsConfig {
     /// Minting signed keys.
     #[cfg(feature = "security")]
     pub keys: EndpointConfig,
+    /// The caller's own stored profile (ADR-024).
+    #[cfg(feature = "security")]
+    pub profile: EndpointConfig,
 }
 
 impl Default for EndpointsConfig {
@@ -486,6 +496,8 @@ struct RawEndpoints {
     jwks: RawEndpoint,
     #[cfg(feature = "security")]
     keys: RawEndpoint,
+    #[cfg(feature = "security")]
+    profile: RawEndpoint,
 }
 
 #[derive(Default, Deserialize)]
@@ -547,6 +559,8 @@ impl From<RawEndpoints> for EndpointsConfig {
             jwks: raw.jwks.or(EndpointConfig::new(true, false)),
             #[cfg(feature = "security")]
             keys: raw.keys.or(EndpointConfig::new(true, true)),
+            #[cfg(feature = "security")]
+            profile: raw.profile.or(EndpointConfig::new(true, true)),
         }
     }
 }
@@ -726,12 +740,17 @@ pub struct SecurityConfig {
 /// [`JennyServer::identity_schema`](crate::JennyServer::identity_schema), and resolves
 /// principals with it through
 /// [`JennyServer::identity_authenticator`](crate::JennyServer::identity_authenticator).
+///
+/// `profiles` says how long stored profiles
+/// ([`JennyServer::with_profiles`](crate::JennyServer::with_profiles)) are cached.
 #[cfg(feature = "security")]
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct IdentityConfig {
     /// The declared attributes. See [`jenny_security::identity`].
     pub attributes: Option<jenny_security::IdentitySchema>,
+    /// The cache of stored profiles. See [`jenny_security::profiles`].
+    pub profiles: jenny_security::ProfilesConfig,
 }
 
 /// The part of the configuration tree the framework itself interprets.

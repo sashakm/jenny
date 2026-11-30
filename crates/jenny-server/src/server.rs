@@ -87,6 +87,14 @@ pub struct JennyServer {
     /// From `security.identity.attributes`, validated when the configuration loaded.
     #[cfg(feature = "security")]
     identity_schema: Option<Arc<jenny_security::IdentitySchema>>,
+    /// Stored profiles, from `with_profiles`, behind the `security.identity.profiles`
+    /// cache.
+    #[cfg(feature = "security")]
+    profiles: Option<Arc<jenny_security::CachedProfiles>>,
+    /// Whether `identity_authenticator` has wrapped an authenticator, which took the
+    /// profiles as they were.
+    #[cfg(feature = "security")]
+    identity_resolved: std::sync::atomic::AtomicBool,
     /// Where `security.signed_keys.revocation` keeps its list, once `bind` built it.
     #[cfg(feature = "security")]
     revocation_store: Option<RevocationStoreHandle>,
@@ -506,6 +514,10 @@ impl JennyServer {
             #[cfg(feature = "security")]
             identity_schema,
             #[cfg(feature = "security")]
+            profiles: None,
+            #[cfg(feature = "security")]
+            identity_resolved: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "security")]
             revocation_store: None,
         })
     }
@@ -592,22 +604,105 @@ impl JennyServer {
     /// such a key only if it lists `{ claim: <its own name> }` among its sources (as the
     /// scaffold's `roles` does); a condition such as `if: email_verified` names a claim the
     /// key no longer has. Per-attribute `on_api_key` is to come (ADR-024, #42).
+    ///
+    /// With [`with_profiles`](Self::with_profiles), which must come first, `profile`
+    /// sources and `user_editable` attributes read each principal's stored profile,
+    /// through the `security.identity.profiles` cache. That includes a signed key's
+    /// owner, whose profile is read again whenever the key is used.
     #[cfg(feature = "security")]
     pub fn identity_authenticator(
         &self,
         authenticator: Arc<dyn jenny_core::port::outbound::Authenticator>,
     ) -> Arc<dyn jenny_core::port::outbound::Authenticator> {
         match &self.identity_schema {
-            Some(schema) => Arc::new(jenny_security::IdentityAuthenticator::new(
-                authenticator,
-                schema.clone(),
-            )),
+            Some(schema) => {
+                self.identity_resolved
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                let resolving =
+                    jenny_security::IdentityAuthenticator::new(authenticator, schema.clone());
+                Arc::new(match &self.profiles {
+                    Some(profiles) => resolving.with_profiles(profiles.clone()),
+                    None => resolving,
+                })
+            }
             None => authenticator,
         }
     }
 
-    /// What the framework's own authenticated endpoint, `POST <framework_path>/keys`,
-    /// authenticates its callers with. Usually the same authenticator the REST
+    /// Where principals' stored profiles live (ADR-024): a
+    /// [`StoreProfiles`](jenny_core::port::StoreProfiles) over the store the service
+    /// already has, or an adapter of its own over a directory.
+    ///
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use jenny_core::domain::Profile;
+    /// # use jenny_core::memory::Memory;
+    /// # use jenny_core::port::StoreProfiles;
+    /// # use jenny_server::JennyServer;
+    /// # fn wire(mut server: JennyServer, inner: Arc<dyn jenny_security::Authenticator>) -> anyhow::Result<()> {
+    /// // `postgres.documents::<Profile>()` or `nats.kv::<Profile>()` alike.
+    /// server.with_profiles(StoreProfiles::new(Memory::<Profile>::new()))?;
+    /// let authenticator = server.identity_authenticator(inner); // after with_profiles
+    /// server.with_authenticator(authenticator.clone());
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// They are what `{ profile: <name> }` sources and `user_editable` attributes in
+    /// `security.identity.attributes` read, through a per-principal cache
+    /// (`security.identity.profiles`: `cache_ttl`, default 60 s; `failure_ttl`, 5 s). A
+    /// schema that reads them without this call stops the service at startup.
+    ///
+    /// With an [authenticator](Self::with_authenticator) and an
+    /// [authorizer](Self::with_authorizer) too, users read and set their own
+    /// `user_editable` attributes at `GET` and `PATCH <framework_path>/me/profile` (see
+    /// [`profile`](crate::profile)). Admins write either map through
+    /// [`user_profiles`](Self::user_profiles), from routes of their own.
+    ///
+    /// Fails when [`identity_authenticator`](Self::identity_authenticator) already
+    /// wrapped an authenticator: it would not read them.
+    #[cfg(feature = "security")]
+    pub fn with_profiles(
+        &mut self,
+        profiles: impl jenny_core::port::Profiles,
+    ) -> anyhow::Result<&mut Self> {
+        if self
+            .identity_resolved
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            anyhow::bail!(
+                "with_profiles() must come before identity_authenticator(): an authenticator \
+                 was already wrapped without them"
+            );
+        }
+        self.profiles = Some(Arc::new(jenny_security::CachedProfiles::new(
+            Arc::new(profiles),
+            self.config.security.identity.profiles,
+        )));
+        Ok(self)
+    }
+
+    /// The stored profiles given to [`with_profiles`](Self::with_profiles), behind their
+    /// cache, or `None`. A write through it is seen by this process at once.
+    #[cfg(feature = "security")]
+    pub fn profiles(&self) -> Option<Arc<jenny_security::CachedProfiles>> {
+        self.profiles.clone()
+    }
+
+    /// The profile use cases over [`profiles`](Self::profiles), checking values against
+    /// `security.identity.attributes`: for an admin route of the service's own
+    /// ([`UserProfiles::update`](jenny_security::UserProfiles::update), gated by Cedar's
+    /// `"write-profile"`). `None` without `with_profiles`.
+    #[cfg(feature = "security")]
+    pub fn user_profiles(&self) -> Option<jenny_security::UserProfiles> {
+        let profiles = self.profiles.clone()?;
+        Some(jenny_security::UserProfiles::new(
+            profiles,
+            self.identity_schema.clone().unwrap_or_default(),
+        ))
+    }
+
+    /// What the framework's own authenticated endpoints, `POST <framework_path>/keys`
+    /// and `<framework_path>/me/profile`, authenticate their callers with. Usually the same authenticator the REST
     /// adapters use, wrapped by [`identity_authenticator`](Self::identity_authenticator).
     /// Without it, and an [authorizer](Self::with_authorizer), keys are not minted over
     /// HTTP.
@@ -1209,6 +1304,35 @@ impl JennyServer {
 
     /// Assemble the router and bind the socket, without serving yet.
     pub async fn bind(mut self) -> anyhow::Result<ServerParts> {
+        // A schema that reads stored profiles needs somewhere to read them from.
+        #[cfg(feature = "security")]
+        if self.profiles.is_none()
+            && let Some(schema) = &self.identity_schema
+            && schema.needs_profiles()
+        {
+            anyhow::bail!(
+                "`security.identity.attributes` reads stored profiles (a `profile` source, or \
+                 a `user_editable` attribute), but none were given: call \
+                 `JennyServer::with_profiles` before `identity_authenticator`"
+            );
+        }
+        // Given, but no authenticator reads them: their attributes never reach anyone.
+        #[cfg(feature = "security")]
+        if self.profiles.is_some()
+            && self
+                .identity_schema
+                .as_ref()
+                .is_some_and(|s| s.needs_profiles())
+            && !self
+                .identity_resolved
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            warn!(
+                "stored profiles are configured, but no authenticator resolves principals \
+                 through `identity_authenticator`: their attributes and claimed values are \
+                 absent from every principal"
+            );
+        }
         // The certificates first: files that do not load, or trusted proxies that do not
         // parse, stop the service before it connects to anything.
         let forwarded_client_cert = self.config.server.forwarded_client_cert.build()?;
@@ -1279,7 +1403,11 @@ impl JennyServer {
             #[cfg(feature = "security")]
             authenticator,
             #[cfg(feature = "security")]
-                identity_schema: _,
+            identity_schema,
+            #[cfg(feature = "security")]
+            profiles,
+            #[cfg(feature = "security")]
+                identity_resolved: _,
             #[cfg(feature = "security")]
             revocation_store,
         } = self;
@@ -1292,6 +1420,26 @@ impl JennyServer {
             revocation_store,
         ) {
             (Some(list), Some(store)) => Some((list, store)),
+            _ => None,
+        };
+        // What serves and gates the profile endpoint.
+        #[cfg(feature = "security")]
+        let own_profile = match (profiles, &authenticator, &authorizer) {
+            (Some(profiles), Some(authenticator), Some(authorizer)) => Some((
+                jenny_security::UserProfiles::new(profiles, identity_schema.unwrap_or_default()),
+                authenticator.clone(),
+                authorizer.clone(),
+            )),
+            (Some(_), _, _) => {
+                if config.server.endpoints.profile.enabled {
+                    warn!(
+                        "stored profiles are configured but `<framework_path>/me/profile` \
+                         (`server.endpoints.profile`) is not served: that needs \
+                         `with_authenticator` and `with_authorizer`"
+                    );
+                }
+                None
+            }
             _ => None,
         };
         // What gates the mint endpoint, before the authorizer goes to the consumers.
@@ -1369,6 +1517,10 @@ impl JennyServer {
                 keys: minting.is_some(),
                 #[cfg(not(feature = "security"))]
                 keys: false,
+                #[cfg(feature = "security")]
+                profile: own_profile.is_some(),
+                #[cfg(not(feature = "security"))]
+                profile: false,
             },
             &rest_adapters
                 .iter()
@@ -1663,6 +1815,15 @@ impl JennyServer {
                 ));
             }
             place(Group::Keys, router);
+        }
+        #[cfg(feature = "security")]
+        if let (Some((profiles, authenticator, authorizer)), Some(route)) =
+            (own_profile, path(Group::Profile))
+        {
+            place(
+                Group::Profile,
+                crate::profile::router(profiles, authenticator, authorizer, &route),
+            );
         }
         drop(place);
 

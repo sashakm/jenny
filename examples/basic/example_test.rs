@@ -939,3 +939,193 @@ async fn only_declared_and_verified_attributes_reach_the_policies() {
     serving.await.unwrap().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// With `security.identity` and stored profiles, a user sets their own `display_name`,
+/// which Cedar sees only as `principal.claimed.display_name` (the `named-readers`
+/// policy: read, never write), and cannot set the trusted `department`. An admin writes
+/// that through the service's own route, gated by Cedar's `write-profile`, and this
+/// process sees it at once; a sync job writing past the cache is seen once `cache_ttl`
+/// has passed. A stale `If-Match` is 412 (ADR-024).
+///
+/// Under the default environment prefix, so `just test-postgres` and `just test-nats`
+/// keep these profiles in Postgres and NATS, as the notes.
+#[cfg(feature = "security")]
+#[tokio::test]
+async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
+    use jenny::server::keys::{Command, KeysCommand, MintArgs};
+    use sha2::Digest;
+
+    let dir = std::env::temp_dir().join(format!("basic-example-profiles-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Ids of this run's own: a database kept between runs still starts empty for them.
+    let run = Uuid::new_v4().simple().to_string();
+    let alice = format!("alice-{run}");
+    let hashed = |secret: &str| -> String {
+        sha2::Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let store = dir.join("api-keys.json");
+    std::fs::write(
+        &store,
+        json!({
+            hashed("alice-secret"): { "id": alice },
+            hashed("writer-secret"): { "id": format!("writer-{run}"), "roles": ["Writer"] },
+            // Only Admin: what lets it through the admin route is `profile-route`, not `writers`.
+            hashed("admin-secret"): { "id": format!("admin-{run}"), "roles": ["Admin"] },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "service_name: basic-example\n\
+             security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             \x20 identity:\n    attributes:\n\
+             \x20     roles:\n        type: {{ set: string }}\n        from: [{{ claim: roles }}]\n\
+             \x20     department:\n        type: string\n        from: [{{ profile: department }}]\n\
+             \x20     display_name:\n        type: string\n        user_editable: true\n\
+             \x20   profiles:\n      cache_ttl: 2s\n\
+             applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
+            env!("CARGO_MANIFEST_DIR"),
+            store.display()
+        ),
+    )
+    .unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(config.display().to_string()),
+        ..Default::default()
+    };
+    let signed = jenny::server::keys::run(
+        &Command::Keys(KeysCommand::Mint(MintArgs {
+            owner: alice.clone(),
+            scopes: vec![],
+            actions: vec![],
+            expires: std::time::Duration::from_secs(3600),
+            attributes: vec![],
+        })),
+        &args,
+        &jenny::service!(),
+    )
+    .unwrap();
+
+    let source = ConfigSource::load(&args).unwrap();
+    let server_config = source.server_config(&args).unwrap();
+    let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    let server = crate::build(server).unwrap();
+    // What a sync job holds: the store itself, past this process's cache.
+    let sync_job = server.profiles().expect("wired by build").inner().clone();
+    let parts = server.bind().await.unwrap();
+    let base = format!("http://{}", parts.local_addr().unwrap());
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+    let client = Client::new();
+    let as_ = |request: reqwest::RequestBuilder, key: &str| {
+        request.header("authorization", format!("ApiKey {key}"))
+    };
+    let status =
+        |request: reqwest::RequestBuilder| async move { request.send().await.unwrap().status() };
+    let list = |key: &str| as_(client.get(format!("{base}/api/notes")), key);
+    let create = |key: &str| {
+        as_(client.post(format!("{base}/api/notes")), key).json(&json!({ "title": "Profiles" }))
+    };
+    let own = |key: &str, if_match: Option<&str>, body: Value| {
+        let mut request = as_(client.patch(format!("{base}/j/me/profile")), key).json(&body);
+        if let Some(tag) = if_match {
+            request = request.header("if-match", tag);
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            let etag = response
+                .headers()
+                .get("etag")
+                .map(|tag| tag.to_str().unwrap().to_string());
+            (
+                response.status(),
+                etag,
+                response.json::<Value>().await.unwrap(),
+            )
+        }
+    };
+    let admin_write = |key: &str, body: Value| {
+        as_(client.put(format!("{base}/api/profiles/{alice}")), key).json(&body)
+    };
+
+    // Nobody granted alice anything yet.
+    assert_eq!(status(list("alice-secret")).await, StatusCode::FORBIDDEN);
+
+    // She gives a display name: Cedar sees it as principal.claimed.display_name, which
+    // lets her read and nothing more.
+    let (code, etag, body) = own("alice-secret", None, json!({ "display_name": "Alice" })).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "display_name": "Alice" }));
+    assert_eq!(etag.as_deref(), Some("\"1\""));
+    assert_eq!(status(list("alice-secret")).await, StatusCode::OK);
+    assert_eq!(status(create("alice-secret")).await, StatusCode::FORBIDDEN);
+
+    // The trusted `department` is not hers to set.
+    let (code, _, body) = own("alice-secret", None, json!({ "department": "editorial" })).await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["errors"][0]["field"], "department", "{body}");
+
+    // Conditional writes: the version she read, and then a stale one.
+    let (code, etag, _) = own(
+        "alice-secret",
+        Some("\"1\""),
+        json!({ "display_name": "Al" }),
+    )
+    .await;
+    assert_eq!((code, etag.as_deref()), (StatusCode::OK, Some("\"2\"")));
+    let (code, _, _) = own(
+        "alice-secret",
+        Some("\"1\""),
+        json!({ "display_name": "A." }),
+    )
+    .await;
+    assert_eq!(code, StatusCode::PRECONDITION_FAILED);
+
+    // A signed key is a snapshot of its owner, not its owner: no profile through it.
+    let response = client
+        .get(format!("{base}/j/me/profile"))
+        .header("authorization", format!("ApiKey {signed}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // A writer passes the HTTP gate of the admin route, but Cedar's `write-profile`
+    // wants an admin.
+    let editorial = json!({ "attributes": { "department": "editorial" } });
+    assert_eq!(
+        status(admin_write("writer-secret", editorial.clone())).await,
+        StatusCode::FORBIDDEN
+    );
+    let response = admin_write("admin-secret", editorial).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["etag"], "\"3\"");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["attributes"], json!({ "department": "editorial" }));
+    assert_eq!(body["claimed"], json!({ "display_name": "Al" }));
+    // Written through this process: the `editors` policy holds at once.
+    assert_eq!(status(create("alice-secret")).await, StatusCode::CREATED);
+
+    // A sync job moves her out of editorial, past the cache: still an editor until
+    // `cache_ttl` (2 s) has passed, and not after.
+    let current = sync_job.load(&alice).await.unwrap().unwrap();
+    let version = current.version();
+    let mut profile = current.into_inner();
+    profile.set_attribute("department", Value::Null);
+    sync_job.save(profile, Some(version)).await.unwrap();
+    assert_eq!(status(create("alice-secret")).await, StatusCode::CREATED);
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    assert_eq!(status(create("alice-secret")).await, StatusCode::FORBIDDEN);
+    assert_eq!(status(list("alice-secret")).await, StatusCode::OK);
+
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

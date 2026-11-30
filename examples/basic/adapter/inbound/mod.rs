@@ -7,5 +7,7 @@
 
 #[cfg(feature = "messaging")]
 pub mod events;
+#[cfg(feature = "security")]
+pub mod profiles;
 pub mod rest;
 pub mod tasks;

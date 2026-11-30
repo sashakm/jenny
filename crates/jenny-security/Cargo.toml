@@ -17,6 +17,8 @@ arc-swap = { workspace = true }
 async-trait = { workspace = true }
 cedar-policy = { workspace = true }
 jenny-core = { workspace = true }
+# `#[use_cases]` on the profile use cases.
+jenny-macros = { workspace = true }
 jsonwebtoken = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

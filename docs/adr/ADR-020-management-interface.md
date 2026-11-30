@@ -36,8 +36,8 @@ is on one listener, which suits `cargo run` and tests. Set, `JennyServer::bind` 
 routers and binds two sockets, and the framework's endpoints move to the management
 listener unless configured otherwise. The API router then holds the REST adapters only,
 and answers `/j/…` with the usual 404 problem document, whatever sits in front of it,
-except for the signed-key groups `jwks` and `keys` (ADR-023), which other services and
-callers need.
+except for the signed-key groups `jwks` and `keys` (ADR-023) and the caller's own
+profile, `profile` (ADR-024), which other services, callers and end users need.
 `ServerParts::management_addr()` reports the resolved address, as `local_addr()` does for
 the API; startup logs both.
 
@@ -65,11 +65,12 @@ ends up broken in exactly one environment, and every tool takes a path.
 | `public_status` | `<fp>/health/public`: `up`, `degraded` or `down` | **false** | false |
 | `jwks` | `<fp>/jwks.json`: the public signing keys (ADR-023) | true (with `security`, when `security.signed_keys` is set) | false |
 | `keys` | `POST <fp>/keys`: mint a signed API key; with a revocation store, `DELETE <fp>/keys/{jti}` revokes one (ADR-023) | true (the same, with an authenticator and an authorizer) | true |
+| `profile` | `GET`, `PATCH <fp>/me/profile`: the caller's own `user_editable` attributes (ADR-024) | true (with `security`, `with_profiles`, an authenticator and an authorizer) | true |
 
 `<fp>` is `server.framework_path`. Without `management` every group defaults to the API
 listener; with it, to the management listener. `swagger` is one exception: unset, it goes
-wherever `openapi` is. `jwks` and `keys` are the others: unset, they stay on the API
-listener.
+wherever `openapi` is. `jwks`, `keys` and `profile` are the others: unset, they stay on
+the API listener.
 
 ```yaml
 server:
@@ -84,7 +85,7 @@ server:
 ```
 
 `path` replaces the default path outright, `framework_path` included. For `status`,
-`metrics`, `openapi`, `public_status`, `jwks` and `keys` it is the full path of the one route; for
+`metrics`, `openapi`, `public_status`, `jwks`, `keys` and `profile` it is the full path of the one route; for
 `probes` and `swagger` it is a prefix (`<path>/live` and `<path>/ready`; the UI under
 `<path>`). A group can thus be served on the API listener at a path of its own, so an
 API's documentation, or a status page for its users, can be public while probes and

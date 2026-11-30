@@ -2129,6 +2129,7 @@ dependencies = [
  "async-trait",
  "cedar-policy",
  "jenny-core",
+ "jenny-macros",
  "jsonwebtoken",
  "rcgen",
  "reqwest",

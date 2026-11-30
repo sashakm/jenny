@@ -14,6 +14,7 @@
 //! | [`event`] | [`DomainEvent`] — the marker for event types defined in `domain/event/` |
 //! | [`identity`] | [`Principal`], [`CredentialDescriptor`] (what it authenticated with), [`Credentials`] (with [`ClientCertificate`], a verified chain as DER) and the two authentication/authorization failures |
 //! | [`label`] | [`Urn`] and [`Label`] — identity and categorisation of resources |
+//! | [`profile`] | [`Profile`] — a principal's stored attributes, trusted and claimed (ADR-024) |
 //! | [`query`] | [`Criteria`] — transport-neutral paging, sorting and filtering |
 //! | [`validation`] | [`Validate`] — business/invariant validation, reusable by every adapter |
 //!
@@ -27,6 +28,7 @@ pub mod error;
 pub mod event;
 pub mod identity;
 pub mod label;
+pub mod profile;
 pub mod query;
 pub mod validation;
 
@@ -45,6 +47,8 @@ pub use identity::{
 };
 #[doc(inline)]
 pub use label::{Label, Urn};
+#[doc(inline)]
+pub use profile::Profile;
 #[doc(inline)]
 pub use query::{
     Check, Criteria, DEFAULT_PAGE_SIZE, Filter, MAX_PAGE_SIZE, Ordering, Page, Sort, ValueKind,

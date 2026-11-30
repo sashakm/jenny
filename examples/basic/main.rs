@@ -61,7 +61,7 @@
 //! `JENNY__SERVER__MANAGEMENT__ADDRESS=[::]:8081` they move to a port of their own, at
 //! the same paths, and port 8000 answers `/j/…` with 404
 //! (`the_management_listener_takes_the_framework_endpoints` in the test); with
-//! `security`, `/j/jwks.json` and `/j/keys` stay on 8000.
+//! `security`, `/j/jwks.json`, `/j/keys` and `/j/me/profile` stay on 8000.
 //!
 //! With the `security` feature and `security.signed_keys` set, the notes API wants a
 //! key. The service mints them itself, offline with its own binary or over HTTP, and
@@ -83,6 +83,19 @@
 //! ```
 //!
 //! (uncomment `security` in `config.yaml` first; its key is a throwaway test key).
+//!
+//! With `security.identity` too, profiles live beside the notes, in the same store. A
+//! caller sets what the schema lets users set — seen by Cedar only as
+//! `principal.claimed.<name>` — and an admin writes the trusted rest through a route of
+//! this service's own (the `X` below is any credential other than a signed key, such as
+//! a hashed one from `api_keys`):
+//!
+//! ```sh
+//! curl -X PATCH localhost:8000/j/me/profile -H "authorization: ApiKey $X" \
+//!   -H 'content-type: application/json' -d '{"display_name": "Ada"}'   # 200, ETag "1"
+//! curl -X PUT localhost:8000/api/profiles/alice -H "authorization: ApiKey $ADMIN" \
+//!   -H 'content-type: application/json' -d '{"attributes": {"department": "editorial"}}'
+//! ```
 //!
 //! Then poke at it:
 //!
@@ -220,6 +233,12 @@ fn note_links(server: &mut JennyServer) -> anyhow::Result<Arc<dyn NoteLinks>> {
 /// in `config.yaml`; without it, any `email` claim counts), an `Admin` may mint keys
 /// (`POST /j/keys`) and revoke anyone's (`DELETE /j/keys/{jti}`; an owner may always
 /// revoke their own).
+///
+/// With `security.identity`: anyone who has given a display name may read, which is
+/// all a value the user typed is good for; the `editorial` department, which only an
+/// admin can write, may do everything; everyone reads and sets their own profile, and
+/// an `Admin` writes anyone's: past the HTTP gate of the admin route (`profile-route`),
+/// and past the use case's own `write-profile` (`profiles`).
 #[cfg(feature = "security")]
 const POLICIES: &str = r#"
 @id("writers")
@@ -228,6 +247,25 @@ permit (principal in Role::"Writer", action, resource in Adapter::"urn:my-notes"
 @id("readers")
 permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
 when { principal has email && principal.email like "*@example.com" };
+
+// For the demonstration: what a user typed reaches a policy only as
+// `principal.claimed.<name>`. Grant on it only what anyone may claim for themselves.
+@id("named-readers")
+permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
+when { principal has claimed && principal.claimed has display_name };
+
+@id("editors")
+permit (principal, action, resource in Adapter::"urn:my-notes")
+when { principal has department && principal.department == "editorial" };
+
+@id("own-profile")
+permit (principal, action in [Action::"read-own-profile", Action::"write-own-profile"], resource);
+
+@id("profiles")
+permit (principal in Role::"Admin", action == Action::"write-profile", resource);
+
+@id("profile-route")
+permit (principal in Role::"Admin", action == Action::"PUT", resource in Resource::"urn:my-notes:profiles");
 
 @id("minting")
 permit (principal in Role::"Admin", action == Action::"mint-key", resource);
@@ -245,9 +283,34 @@ const ENTITIES: &str = r#"[
     "parents": [{ "type": "Adapter", "id": "urn:my-notes" }, { "type": "Scope", "id": "notes" }] }
 ]"#;
 
-/// What the notes API is gated with, when keys are required.
+/// What the notes API is gated with, when keys are required, and the profile use cases
+/// for the admin route.
 #[cfg(feature = "security")]
-type Gate = (Arc<dyn jenny::Authenticator>, Arc<dyn jenny::Authorizer>);
+struct Gate {
+    authenticator: Arc<dyn jenny::Authenticator>,
+    authorizer: Arc<dyn jenny::Authorizer>,
+    profiles: Option<jenny::security::UserProfiles>,
+}
+
+/// Where profiles live: in the store the notes use, so in Postgres, NATS or memory by
+/// the same configuration. `identity_authenticator` reads them, so this comes first.
+#[cfg(feature = "security")]
+fn profiles(server: &mut JennyServer) -> anyhow::Result<()> {
+    use jenny::domain::Profile;
+    use jenny::port::StoreProfiles;
+    #[cfg(feature = "persistence")]
+    if let Some(postgres) = server.postgres()? {
+        server.with_profiles(StoreProfiles::new(postgres.documents::<Profile>()))?;
+        return Ok(());
+    }
+    #[cfg(feature = "messaging")]
+    if let Some(nats) = server.nats() {
+        server.with_profiles(StoreProfiles::new(nats.kv::<Profile>()))?;
+        return Ok(());
+    }
+    server.with_profiles(StoreProfiles::new(Memory::<Profile>::new()))?;
+    Ok(())
+}
 
 /// With `security.signed_keys` configured, every request needs a key: a signed one, or
 /// a hashed one from `applications.my-notes.api_keys`. Cedar decides what it may do.
@@ -255,7 +318,9 @@ type Gate = (Arc<dyn jenny::Authenticator>, Arc<dyn jenny::Authorizer>);
 ///
 /// With `security.identity.attributes` (see `config.yaml`), a principal carries only
 /// the attributes declared there: an `email` only when the key or token also says
-/// `email_verified: true`, so `readers` cannot be met with an unverified one.
+/// `email_verified: true`, so `readers` cannot be met with an unverified one. A stored
+/// profile supplies the rest: a `department` an admin wrote, and the `display_name` the
+/// user set, which policies see only as `principal.claimed.display_name`.
 ///
 /// The authenticator also gates `POST /j/keys`, and the authorizer reaches tasks and
 /// event handlers too, so this runs before any of them is registered.
@@ -272,6 +337,8 @@ fn security(server: &mut JennyServer, config: &NotesConfig) -> anyhow::Result<Op
     if let Some(api_keys) = &config.api_keys {
         authentication = authentication.with_api_key_enabled(api_keys.auth_context_config()?);
     }
+    // Before the authenticator is wrapped, which reads them.
+    profiles(server)?;
     // Without `security.identity`, this is `authentication` itself.
     let authenticator = server.identity_authenticator(Arc::new(authentication));
     let mut cedar = CedarAuthorizer::new(POLICIES)?;
@@ -281,7 +348,11 @@ fn security(server: &mut JennyServer, config: &NotesConfig) -> anyhow::Result<Op
     let authorizer: Arc<dyn jenny::Authorizer> = Arc::new(cedar.with_entities(ENTITIES)?);
     server.with_authenticator(authenticator.clone());
     server.with_authorizer(authorizer.clone())?;
-    Ok(Some((authenticator, authorizer)))
+    Ok(Some(Gate {
+        authenticator,
+        authorizer,
+        profiles: server.user_profiles(),
+    }))
 }
 
 /// Wire the service together.
@@ -360,11 +431,16 @@ fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
     // authentication and sees the principal.
     #[cfg(feature = "security")]
     let rest = match security {
-        Some((authenticator, authorizer)) => rest
-            .layer(jenny::rest::security::Authorization::new(authorizer))
-            .layer(jenny::rest::security::Authentication::required(
-                authenticator,
-            )),
+        Some(gate) => {
+            let rest = match gate.profiles {
+                Some(profiles) => rest.mount(adapter::inbound::profiles::routes(profiles))?,
+                None => rest,
+            };
+            rest.layer(jenny::rest::security::Authorization::new(gate.authorizer))
+                .layer(jenny::rest::security::Authentication::required(
+                    gate.authenticator,
+                ))
+        }
         None => rest,
     };
 
