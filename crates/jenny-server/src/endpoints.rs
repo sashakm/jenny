@@ -20,6 +20,8 @@ pub(crate) enum Group {
     Jwks,
     #[cfg(feature = "security")]
     Keys,
+    #[cfg(feature = "security")]
+    Profile,
 }
 
 impl Group {
@@ -34,6 +36,8 @@ impl Group {
         Group::Jwks,
         #[cfg(feature = "security")]
         Group::Keys,
+        #[cfg(feature = "security")]
+        Group::Profile,
     ];
 
     /// Served on the API listener unless told otherwise, even with a management
@@ -41,7 +45,7 @@ impl Group {
     fn is_public(self) -> bool {
         match self {
             #[cfg(feature = "security")]
-            Group::Jwks | Group::Keys => true,
+            Group::Jwks | Group::Keys | Group::Profile => true,
             _ => false,
         }
     }
@@ -58,6 +62,8 @@ impl Group {
             Group::Jwks => "jwks",
             #[cfg(feature = "security")]
             Group::Keys => "keys",
+            #[cfg(feature = "security")]
+            Group::Profile => "profile",
         }
     }
 
@@ -74,6 +80,8 @@ impl Group {
             Group::Jwks => "/jwks.json",
             #[cfg(feature = "security")]
             Group::Keys => "/keys",
+            #[cfg(feature = "security")]
+            Group::Profile => "/me/profile",
         }
     }
 
@@ -95,6 +103,8 @@ impl Group {
             Group::Jwks => &endpoints.jwks,
             #[cfg(feature = "security")]
             Group::Keys => &endpoints.keys,
+            #[cfg(feature = "security")]
+            Group::Profile => &endpoints.profile,
         }
     }
 }
@@ -125,6 +135,9 @@ pub(crate) struct Available {
     /// The same, with an authenticator and an authorizer to gate minting.
     #[cfg_attr(not(feature = "security"), allow(dead_code))]
     pub keys: bool,
+    /// `security`, with stored profiles, an authenticator and an authorizer.
+    #[cfg_attr(not(feature = "security"), allow(dead_code))]
+    pub profile: bool,
 }
 
 /// A REST adapter's claim on the API listener's paths.
@@ -283,6 +296,8 @@ pub(crate) fn resolve(
         Group::Jwks => available.jwks,
         #[cfg(feature = "security")]
         Group::Keys => available.keys,
+        #[cfg(feature = "security")]
+        Group::Profile => available.profile,
         _ => true,
     });
 
@@ -403,6 +418,7 @@ mod tests {
         swagger: true,
         jwks: true,
         keys: true,
+        profile: true,
     };
 
     fn managed() -> HttpConfig {
@@ -502,6 +518,7 @@ mod tests {
                 swagger: true,
                 jwks: false,
                 keys: false,
+                profile: false,
             },
             &[],
         )
@@ -699,6 +716,10 @@ mod tests {
         );
         assert_eq!(layout.get(Group::Keys), Some(&placed(Api, "/j/keys", true)));
         assert_eq!(
+            layout.get(Group::Profile),
+            Some(&placed(Api, "/j/me/profile", true))
+        );
+        assert_eq!(
             layout.get(Group::Probes).unwrap().listener,
             Listener::Management
         );
@@ -716,11 +737,13 @@ mod tests {
         let without = Available {
             jwks: true,
             keys: false,
+            profile: false,
             ..EVERYTHING
         };
         let layout = resolve(&HttpConfig::default(), without, &[]).unwrap();
         assert!(layout.get(Group::Jwks).is_some());
         assert!(layout.get(Group::Keys).is_none());
+        assert!(layout.get(Group::Profile).is_none());
 
         // And they clash like any other group.
         let err = resolve(&HttpConfig::default(), EVERYTHING, &[notes_at("/j")])

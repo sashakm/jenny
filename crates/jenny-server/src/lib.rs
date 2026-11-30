@@ -21,9 +21,9 @@
 //!   extensions, and the files reloaded when they change ([`tls`]).
 //! - **A management listener** — with `server.management.address`, the framework's
 //!   endpoints move to a port of their own at the same paths, and the API's port
-//!   answers them with 404, all but the signed-key groups `jwks` and `keys`. Each group
-//!   (probes, status, metrics, OpenAPI, Swagger, public status, and with `security` the
-//!   JWKS and minting) is switched on or off, placed and given a path under
+//!   answers them with 404, all but the groups end users and other services call: `jwks`,
+//!   `keys` and `profile`. Each group (probes, status, metrics, OpenAPI, Swagger, public
+//!   status, and with `security` the JWKS, minting and the caller's profile) is switched on or off, placed and given a path under
 //!   `server.endpoints` ([`EndpointsConfig`]); probes and scrapes are not access-logged by
 //!   default (ADR-020).
 //! - **Signed API keys** — with `security`, signing keys from `security.signed_keys`,
@@ -34,7 +34,10 @@
 //! - **Identity attributes** — with `security`, the attribute schema from
 //!   `security.identity.attributes`, checked at startup (`JennyServer::identity_schema`),
 //!   and `JennyServer::identity_authenticator`, which resolves principals through it
-//!   (ADR-024).
+//!   (ADR-024); stored profiles from `JennyServer::with_profiles`, cached per principal
+//!   (`security.identity.profiles`), read and set by their users at
+//!   `<framework_path>/me/profile` (`profile`) and by admins through
+//!   `JennyServer::user_profiles`.
 //! - **Scheduling** — [`ScheduledTask`](jenny_core::task::ScheduledTask)s driven in the
 //!   background, each run as `System[<service_name>/tasks]` with the
 //!   [authorizer](JennyServer::with_authorizer) (ADR-033); with `tasks.lease`, each slot
@@ -87,6 +90,8 @@ pub mod keys;
 mod metrics;
 #[cfg(feature = "openapi")]
 mod openapi;
+#[cfg(feature = "security")]
+pub mod profile;
 mod server;
 pub mod telemetry;
 pub mod tls;
