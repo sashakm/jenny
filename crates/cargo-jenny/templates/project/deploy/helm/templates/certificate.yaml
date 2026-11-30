@@ -1,0 +1,39 @@
+{{- /*
+Certificates cert-manager issues, one per use, against any issuer: an Issuer, a
+ClusterIssuer, or an external one such as step-issuer's StepClusterIssuer. The Secret
+each writes has tls.crt, tls.key and ca.crt, the layout the dev PKI writes too.
+*/}}
+{{- if eq (dig "tls" "mode" "none" .Values.AsMap) "certManager" }}
+{{- $cm := .Values.tls.certManager }}
+{{- $config := include "jenny.config" . | fromYaml }}
+{{- if include "jenny.natsTlsSecret" . }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "jenny.fullname" . }}-nats
+  labels:
+    {{- include "jenny.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "jenny.natsTlsSecret" . }}
+  # The NATS client certificate (ADR-031): NATS maps it to its user by this name.
+  commonName: {{ $config.service_name | default .Chart.Name | quote }}
+  dnsNames:
+    - {{ $config.service_name | default .Chart.Name | quote }}
+  {{- with .Values.tls.nats.uris }}
+  uris:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  usages: [client auth, digital signature]
+  duration: {{ $cm.duration }}
+  renewBefore: {{ $cm.renewBefore }}
+  privateKey:
+    algorithm: {{ $cm.privateKey.algorithm }}
+    size: {{ $cm.privateKey.size }}
+    encoding: PKCS8
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ required "tls.certManager.issuerRef.name: the issuer to request certificates from" $cm.issuerRef.name }}
+    kind: {{ $cm.issuerRef.kind }}
+    group: {{ $cm.issuerRef.group }}
+{{- end }}
+{{- end }}

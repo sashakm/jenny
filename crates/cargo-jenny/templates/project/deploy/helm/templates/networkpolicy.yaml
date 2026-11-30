@@ -1,0 +1,32 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "jenny.fullname" . }}
+  labels:
+    {{- include "jenny.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "jenny.selectorLabels" . | nindent 6 }}
+  # Ingress only: what the service connects to is the cluster's business.
+  policyTypes: [Ingress]
+  ingress:
+    # The API port, from whatever networkPolicy.apiFrom allows (empty: from anywhere).
+    - ports:
+        - port: http
+          protocol: TCP
+      {{- with .Values.networkPolicy.apiFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- with .Values.management.networkPolicyFrom }}
+    # The management port, only from these peers. With none, from no pod at all: the
+    # kubelet's probes come from the node, which most network plugins let through.
+    - ports:
+        - port: management
+          protocol: TCP
+      from:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+{{- end }}

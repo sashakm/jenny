@@ -78,6 +78,11 @@ What it does have is strictness. An unknown variable, an unbalanced block, or an
 `{{{` is an error, so a broken template fails in the generator rather than emitting broken
 Rust that fails later and further away.
 
+Files that are another tool's templates, such as the Helm chart's (ADR-027), are full of
+`{{ … }}` the renderer would refuse. They are copied verbatim, marked so in the file list
+that names them, rather than escaped or rendered through a raw block the renderer would
+have to grow.
+
 ### The CLI depends on none of the framework crates
 
 It emits text. Coupling the generator to the thing it generates would mean a breaking

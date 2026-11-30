@@ -1,0 +1,66 @@
+{{- /* At most one route, to the API port only: never the management port (ADR-027). */}}
+{{- $kind := .Values.route.kind }}
+{{- if not (has $kind (list "httproute" "ingress" "none")) }}
+{{- fail (printf "route.kind must be httproute, ingress or none, not %q" $kind) }}
+{{- end }}
+{{- if eq $kind "httproute" }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "jenny.fullname" . }}
+  labels:
+    {{- include "jenny.labels" . | nindent 4 }}
+  {{- with .Values.route.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- required "route.httproute.parentRefs: the Gateway(s) to attach to" .Values.route.httproute.parentRefs | toYaml | nindent 4 }}
+  {{- with .Values.route.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ .Values.route.path }}
+      backendRefs:
+        - name: {{ include "jenny.fullname" . }}
+          port: {{ .Values.ports.http }}
+{{- else if eq $kind "ingress" }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "jenny.fullname" . }}
+  labels:
+    {{- include "jenny.labels" . | nindent 4 }}
+  {{- with .Values.route.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.route.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.route.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range (.Values.route.hostnames | default (list "")) }}
+    - http:
+        paths:
+          - path: {{ $.Values.route.path }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "jenny.fullname" $ }}
+                port:
+                  name: http
+      {{- with . }}
+      host: {{ . | quote }}
+      {{- end }}
+    {{- end }}
+{{- end }}

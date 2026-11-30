@@ -1,0 +1,25 @@
+{{- /* Only where the Prometheus Operator's CRDs exist, and only when asked for. */}}
+{{- if and .Values.serviceMonitor.enabled (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1") }}
+{{- $framework := include "jenny.config" . | fromYaml | dig "server" "framework_path" "/j" }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "jenny.fullname" . }}
+  labels:
+    {{- include "jenny.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "jenny.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: {{ include "jenny.frameworkPort" . }}
+      path: {{ $framework }}/metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+      {{- with .Values.serviceMonitor.basicAuth }}
+      basicAuth:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

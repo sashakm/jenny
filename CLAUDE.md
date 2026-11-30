@@ -17,7 +17,7 @@ changes are fine, and removing a low-value feature beats adapting it.
 | `crates/jenny-security` | driven adapter | JWT/JWKS + hashed API keys + client certificates (`certificate::CertificateAuthConfig`: principal id from a SAN or the CN, X.509 fields as attributes, `x509-cert`) + signed API keys (`AuthenticationConfig`, `signed_key::SignedKeys`: minted, verified in memory, published as a JWKS; `revocation::RevocationList`: revoked `jti`s from a `Store<RevokedKey>`, refreshed on an interval, failing closed past `max_staleness`), the key-algorithm policy every JWKS, token and signing key passes (`KeyPolicy`, ADR-023), Cedar policies (`CedarAuthorizer`; system principals are `System::"…"`; a restricted credential's scopes and actions enforced by a policy set of jenny's own) |
 | `crates/jenny-server` | composition root | `JennyServer`: the service identity (`service_name`), config, telemetry (per-sink log filters and stdout formats, OTLP over gRPC or HTTP, parent-based sampling, and the OpenTelemetry recorder behind `jenny::metrics`), `events()` with the configured headers, the W3C propagator behind `jenny_core::trace` (`telemetry-otlp`), bus handlers (`handle`), JetStream consumers, tasks as `System[…/tasks]`, task leases (`tasks.lease`: memory, Postgres or NATS; `lease()`), `with_authorizer`, the framework's endpoint groups (health, public status, metrics, OpenAPI, Swagger: `server.endpoints`) on the API or a management listener (`server.management`), TLS on either (`server.tls`, `server.management.tls`: rustls, client certificates, CRLs, files reloaded; `jenny_server::tls`, always on), `ConnectInfo` on both, forwarded client certificates (`server.forwarded_client_cert`, API listener only), request ids, the Postgres pool (`persistence`), the NATS connection and its `nats_options` hook (`messaging`), the object store (`objects`), signing keys from `security.signed_keys` with the `jwks` and `keys` endpoint groups (on the API listener; `keys` mints, and with `revocation` revokes), the revocation list's store (`memory`, `jenny_revoked_keys`, `<namespace>-revoked-keys`) and its refresh task and readiness check, `with_authenticator` and the `keys mint` and `keys revoke` subcommands (`security`), hosting, graceful shutdown |
 | `crates/jenny-macros` | — | `#[derive(Dto)]`, `#[derive(QueryFormat)]`, `#[derive(Aggregate)]`, `#[derive(DomainEvent)]`, `#[use_cases]` |
-| `crates/cargo-jenny` | — | `cargo jenny new` / `add resource` / `add idp`; text templates in `templates/`; dev identity providers (`idp.rs`: `--idp keycloak\|zitadel\|dex`, and `add idp`'s text edits of compose.yaml, config.yaml and the justfile); `cargo jenny dev` (`dev.rs`: compose's `app` profile, behind a `Runner` trait) |
+| `crates/cargo-jenny` | — | `cargo jenny new` / `add resource` / `add idp`; text templates in `templates/`, and the Helm chart's (`templates/project/deploy/helm/`: `Chart.yaml` and `values.yaml` rendered, `templates/**` copied verbatim, `Mode` in `scaffold.rs`'s `CHART_FILES`); dev identity providers (`idp.rs`: `--idp keycloak\|zitadel\|dex`, and `add idp`'s text edits of compose.yaml, config.yaml and the justfile); `cargo jenny dev` (`dev.rs`: compose's `app` profile, behind a `Runner` trait) |
 
 `examples/basic` is the reference service and mirrors the layout a generated project
 gets. `docs/adr/` records every structural decision: read the ADR for a layer before
@@ -60,6 +60,7 @@ just test               # what CI runs: doc tests + all tests under llvm-cov
 just test-cli           # scaffold a default project; it must build, test and lint clean
 just test-cli-features  # the same once per optional feature and once per --idp (slow; shared target dir)
 just test-image         # build the generated Containerfile (default, all features) and probe it (docker)
+just test-chart         # helm lint/template the generated chart with several value sets, kubeconform -strict, yq asserts (docker)
 just test-dev-env       # `cargo jenny dev` on an all-features project, --no-dev-tls then the dev PKI: ready, TLS enforced, rotation, restart on an edit, --down; per --idp (keycloak dex; `zitadel` on request) tokens accepted and refused (docker, slow)
 just test-postgres      # database tests + the example against a disposable Postgres 18 (docker)
 just test-nats          # key-value, TLS, inbound and lease tests + the example against two disposable NATS (docker)
@@ -79,7 +80,9 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   features` builds each set on its own; add a new feature to its lists.
 - **Templates are only checked by generating from them.** `templates/**/*.tmpl` are plain
   text to cargo. A template change needs `just test-cli`, and `just test-cli-features`
-  when it sits inside an `{{#if feature}}` block.
+  when it sits inside an `{{#if feature}}` block. The chart's `templates/**` are Helm's
+  and copied verbatim, so the renderer never sees them: `just test-chart` is their only
+  check. In them, `dig` needs `.Values.AsMap`, not `.Values`.
 - **Template dependency majors must match the workspace.** A generated project on a
   different major of axum/utoipa/sqlx links a second copy and jenny's trait impls stop
   matching. `template_dependencies_track_the_workspace_majors` enforces it, so bump both
@@ -229,7 +232,7 @@ check publishability. Details: `RELEASING.md`.
 ## Known gaps (not yet built, recorded in ADRs)
 
 Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 024, 025, 028 to
-030), plus ADR-027 and ADR-034, which are Accepted, built by #31–#34 and to be completed by #35–#36; all are
+030), plus ADR-027 and ADR-034, which are Accepted, built by #31–#35 and to be completed by #36; all are
 indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in

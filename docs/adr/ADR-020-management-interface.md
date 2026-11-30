@@ -183,8 +183,9 @@ business. An old key is now an unknown key, ignored like any other.
 
 ### Left to other decisions
 
-- Whether the management listener is on by default in the Helm chart is ADR-027's call;
-  the generated `config.yaml` leaves it commented out, so `cargo run` keeps one port.
+- Whether the management listener is on by default in the Helm chart was ADR-027's
+  call: it is (`management.enabled: true`). The generated `config.yaml` still leaves it
+  commented out, so `cargo run` keeps one port.
 - gRPC health and reflection become groups like these with ADR-021.
 
 ### Alternatives considered

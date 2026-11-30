@@ -229,6 +229,119 @@ macro_rules! project_template {
     };
 }
 
+/// How a file in a file list becomes a planned file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Through the renderer, with the project's bindings.
+    Render,
+    /// As it is. For files whose own `{{…}}` belong to another tool, such as Helm's
+    /// templates, which the renderer would refuse as unknown variables (ADR-027).
+    Verbatim,
+}
+
+/// The Helm chart under `deploy/helm/<name>/` (ADR-027), relative to it.
+const CHART_FILES: &[(&str, &str, Mode)] = &[
+    (
+        "Chart.yaml",
+        project_template!("deploy/helm/Chart.yaml.tmpl"),
+        Mode::Render,
+    ),
+    (
+        "values.yaml",
+        project_template!("deploy/helm/values.yaml.tmpl"),
+        Mode::Render,
+    ),
+    (
+        ".helmignore",
+        project_template!("deploy/helm/helmignore"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/_helpers.tpl",
+        project_template!("deploy/helm/templates/_helpers.tpl"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/NOTES.txt",
+        project_template!("deploy/helm/templates/NOTES.txt"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/certificate.yaml",
+        project_template!("deploy/helm/templates/certificate.yaml"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/configmap.yaml",
+        project_template!("deploy/helm/templates/configmap.yaml"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/deployment.yaml",
+        project_template!("deploy/helm/templates/deployment.yaml"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/horizontalpodautoscaler.yaml",
+        project_template!("deploy/helm/templates/horizontalpodautoscaler.yaml"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/networkpolicy.yaml",
+        project_template!("deploy/helm/templates/networkpolicy.yaml"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/poddisruptionbudget.yaml",
+        project_template!("deploy/helm/templates/poddisruptionbudget.yaml"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/route.yaml",
+        project_template!("deploy/helm/templates/route.yaml"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/service.yaml",
+        project_template!("deploy/helm/templates/service.yaml"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/serviceaccount.yaml",
+        project_template!("deploy/helm/templates/serviceaccount.yaml"),
+        Mode::Verbatim,
+    ),
+    (
+        "templates/servicemonitor.yaml",
+        project_template!("deploy/helm/templates/servicemonitor.yaml"),
+        Mode::Verbatim,
+    ),
+];
+
+/// What a file in a file list contains once planned.
+fn materialize(source: &str, mode: Mode, bindings: &Bindings) -> Result<String> {
+    match mode {
+        Mode::Render => render(source, bindings),
+        Mode::Verbatim => Ok(source.to_string()),
+    }
+}
+
+/// The header of the chart's copy of config.yaml.
+const CHART_CONFIG_HEADER: &str = "\
+# The chart's copy of the project's config.yaml, made by `cargo jenny new`: its
+# ConfigMap starts from this file, then merges the values over it. It does not follow
+# later edits of config.yaml; copy them here when the cluster should see them too.
+#
+";
+
+/// Added to that header when the project has a dev identity provider.
+const CHART_CONFIG_IDP_NOTE: &str = "\\
+# The `authentication` block under `applications` names the dev identity provider, on
+# localhost and in compose: give the cluster's `issuer` and `jwks_url` in the values,
+# under `config.applications.<name>.authentication`.
+#
+";
+
 macro_rules! resource_template {
     ($name:literal) => {
         include_str!(concat!("../templates/resource/", $name))
@@ -268,7 +381,12 @@ pub fn plan_project(
                 .any(|feature| features.has(feature)),
         )
         .flag("jenny_path", jenny_checkout.is_some())
-        .flag("dev_tls", dev_tls);
+        .flag("dev_tls", dev_tls)
+        // Whether the chart has a certificate to use: NATS's or Postgres's CA bundle.
+        .flag(
+            "chart_tls",
+            features.has("messaging") || features.has("persistence"),
+        );
     if let Some(checkout) = jenny_checkout {
         bindings = bindings.set("jenny_path", checkout.display().to_string());
     }
@@ -334,6 +452,25 @@ pub fn plan_project(
             );
         }
     }
+
+    // The Helm chart, with its own copy of config.yaml: a chart reads no file outside
+    // its directory.
+    let chart = PathBuf::from("deploy/helm").join(&project.kebab);
+    for (path, source, mode) in CHART_FILES {
+        plan.add(chart.join(path), materialize(source, *mode, &bindings)?);
+    }
+    let idp_note = if idp.is_some() {
+        CHART_CONFIG_IDP_NOTE
+    } else {
+        ""
+    };
+    plan.add(
+        chart.join("files/config.yaml"),
+        format!(
+            "{CHART_CONFIG_HEADER}{idp_note}{}",
+            render(project_template!("config.yaml.tmpl"), &bindings)?
+        ),
+    );
 
     // The identity provider's seed files, mounted read-only by compose.yaml.
     if let Some(idp) = idp {
@@ -683,7 +820,7 @@ mod tests {
         for absent in ["  step-ca:", "  certs:", "sslmode", "tls://", "TLS__"] {
             assert!(!compose.contains(absent), "{absent} in\n{compose}");
         }
-        assert!(!plan.paths().iter().any(|p| p.starts_with("deploy")));
+        assert!(!plan.paths().iter().any(|p| p.starts_with("deploy/dev")));
         let justfile = plan.contents("justfile").unwrap();
         assert!(!justfile.contains("sslmode"), "{justfile}");
         assert!(
@@ -1063,6 +1200,17 @@ mod tests {
             assert!(devcontainer.contains(&format!("\"{}\",", idp.entry_service())));
             let readme = plan.contents("README.md").unwrap();
             assert!(readme.contains("just token"), "the README says how");
+            let chart_config = plan
+                .contents("deploy/helm/my-notes/files/config.yaml")
+                .unwrap();
+            assert!(
+                chart_config.starts_with(&format!("{CHART_CONFIG_HEADER}{CHART_CONFIG_IDP_NOTE}")),
+                "the chart's copy says the dev issuer must be replaced"
+            );
+            assert!(
+                readme.contains("config.applications.my-notes.authentication"),
+                "so does the README"
+            );
         }
     }
 
@@ -1110,6 +1258,152 @@ mod tests {
         .err()
         .unwrap();
         assert!(err.to_string().contains("security"), "{err}");
+    }
+
+    #[test]
+    fn verbatim_files_may_contain_helm_expressions() {
+        let helm = "image: {{ .Values.image.repository }}:{{ .Chart.AppVersion }}\n\
+                    {{- if .Values.enabled }}\nx: 1\n{{- end }}\n";
+        let bindings = Bindings::new().set("project_kebab", "my-notes");
+        assert_eq!(materialize(helm, Mode::Verbatim, &bindings).unwrap(), helm);
+        assert!(
+            materialize(helm, Mode::Render, &bindings).is_err(),
+            "the renderer refuses what it does not know, hence the verbatim mode"
+        );
+        assert_eq!(
+            materialize("name: {{project_kebab}}\n", Mode::Render, &bindings).unwrap(),
+            "name: my-notes\n"
+        );
+    }
+
+    #[test]
+    fn a_project_ships_a_helm_chart_with_its_templates_copied_verbatim() {
+        for features in [Features::default(), all_features()] {
+            let plan = plan_project(
+                "/tmp/does-not-matter",
+                &project(),
+                &resource(),
+                &features,
+                "version = \"0.1\"",
+                None,
+                true,
+                None,
+            )
+            .unwrap();
+            let chart = Path::new("deploy/helm/my-notes");
+            for (path, source, mode) in CHART_FILES {
+                let contents = plan
+                    .contents(chart.join(path))
+                    .unwrap_or_else(|| panic!("{path}"));
+                match mode {
+                    Mode::Verbatim => assert_eq!(contents, *source, "{path}"),
+                    Mode::Render => assert!(!contents.contains("{{"), "{path}:\n{contents}"),
+                }
+            }
+            for (path, _, mode) in CHART_FILES {
+                assert_eq!(
+                    *mode == Mode::Render,
+                    ["Chart.yaml", "values.yaml"].contains(path),
+                    "only Chart.yaml and values.yaml are rendered: {path}"
+                );
+            }
+            assert!(
+                plan.contents(chart.join("templates/deployment.yaml"))
+                    .unwrap()
+                    .contains("{{ .Values."),
+                "Helm's own expressions survive"
+            );
+
+            let manifest = plan.contents(chart.join("Chart.yaml")).unwrap();
+            for expected in [
+                "apiVersion: v2\n",
+                "name: my-notes\n",
+                "appVersion: \"0.1.0\"\n",
+            ] {
+                assert!(manifest.contains(expected), "{expected:?} in\n{manifest}");
+            }
+            let cargo = plan.contents("Cargo.toml").unwrap();
+            assert!(
+                cargo.contains("version = \"0.1.0\"\n"),
+                "appVersion is the project version"
+            );
+
+            let config = plan.contents(chart.join("files/config.yaml")).unwrap();
+            assert!(config.starts_with(CHART_CONFIG_HEADER));
+            assert_eq!(
+                &config[CHART_CONFIG_HEADER.len()..],
+                plan.contents("config.yaml").unwrap(),
+                "the chart starts from the project's config.yaml"
+            );
+
+            let values = plan.contents(chart.join("values.yaml")).unwrap();
+            for expected in [
+                "  repository: my-notes\n",
+                "  tag: \"\"\n",
+                "management:\n  enabled: true\n",
+                "  kind: httproute  # httproute | ingress | none\n",
+            ] {
+                assert!(values.contains(expected), "{expected:?} in\n{values}");
+            }
+            let all = features.has("messaging");
+            for section in [
+                "\npersistence:\n",
+                "\nmessaging:\n",
+                "\nobjects:\n",
+                "\ntelemetry:\n",
+                "\ntls:\n",
+                "\n  nats:\n    enabled: true\n",
+                "\n  trust:\n",
+            ] {
+                assert_eq!(values.contains(section), all, "{section:?} in\n{values}");
+            }
+            assert!(
+                values.contains("  postgres:\n    enabled: false\n") == all,
+                "checking Postgres's certificate is asked for, never implied by NATS's"
+            );
+
+            let readme = plan.contents("README.md").unwrap();
+            for expected in [
+                "## Kubernetes\n",
+                "helm install my-notes deploy/helm/my-notes ",
+                "deploy/helm/my-notes/files/config.yaml",
+            ] {
+                assert!(readme.contains(expected), "{expected:?} in the README");
+            }
+            for expected in ["kind: ClusterIssuer\n", "StepClusterIssuer", "step-issuer"] {
+                assert_eq!(readme.contains(expected), all, "{expected:?} in the README");
+            }
+        }
+    }
+
+    #[test]
+    fn the_chart_offers_tls_only_with_something_to_use_it_for() {
+        for (features, tls, nats, trust_fallback) in [
+            ("persistence", true, false, false),
+            ("messaging", true, true, false),
+            ("persistence,messaging", true, true, true),
+            ("objects,security,telemetry", false, false, false),
+        ] {
+            let plan = plan_project(
+                "/tmp/does-not-matter",
+                &project(),
+                &resource(),
+                &Features::parse(&[features.to_string()]).unwrap(),
+                "version = \"0.1\"",
+                None,
+                true,
+                None,
+            )
+            .unwrap();
+            let values = plan.contents("deploy/helm/my-notes/values.yaml").unwrap();
+            assert_eq!(values.contains("\ntls:\n"), tls, "{features}");
+            assert_eq!(values.contains("\n  nats:\n"), nats, "{features}");
+            assert_eq!(
+                values.contains("else the ca.crt of the NATS client certificate"),
+                trust_fallback,
+                "{features}"
+            );
+        }
     }
 
     fn all_features() -> Features {

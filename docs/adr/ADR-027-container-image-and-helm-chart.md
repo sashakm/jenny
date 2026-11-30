@@ -1,6 +1,6 @@
 # ADR-027: A Container Image and a Helm Chart from the Scaffold
 
-**Status:** Accepted — partly implemented: the image (#31). To come: the chart and its cert-manager integration (#35), the listeners' certificates (#36); the platform chart is deferred (*Later*)
+**Status:** Accepted — partly implemented: the image (#31), the chart and its cert-manager integration (#35). To come: the listeners' certificates (#36); the platform chart is deferred (*Later*)
 **Date:** 2026-11-20 (accepted 2026-11-29)
 
 ## Context
@@ -56,8 +56,9 @@ write, stay open and are not part of this series.
 
 - a Deployment with:
   - probes on the management port when the management listener (ADR-020) is enabled,
-    else on the API port. `management.enabled` switches the second listener; its
-    default, which ADR-020 left to this ADR, is decided by #35;
+    else on the API port. `management.enabled` switches the second listener, and it is
+    on by default (#35): in a cluster, probes and metrics belong on a port no route
+    publishes, and the NetworkPolicy lets only `management.networkPolicyFrom` reach it;
   - a security context: non-root, a read-only root filesystem, all capabilities dropped,
     `RuntimeDefault` seccomp;
   - resource requests;
@@ -69,15 +70,22 @@ write, stay open and are not part of this series.
   separates the route from the gateway an operator owns; `Ingress` stays for clusters
   that have only an ingress controller;
 - a `ServiceMonitor` for `/j/metrics`, rendered only when enabled and the Prometheus
-  Operator's CRDs exist;
+  Operator's CRDs exist. It is off by default, because the endpoint needs the
+  `telemetry-prometheus` feature, which the scaffold does not turn on;
 - a PodDisruptionBudget, an optional HorizontalPodAutoscaler, a NetworkPolicy and a
   ServiceAccount;
 - a ConfigMap from `config.yaml`, with Secrets referenced by name (`existingSecret`)
-  rather than created by the chart;
+  rather than created by the chart. A chart reads no file outside its directory, so the
+  scaffold writes a copy, `files/config.yaml`; the ConfigMap is that copy, then what the
+  values set (ports, URLs, certificate paths), then the values' `config:`, each merged
+  over the one before. The copy does not follow later edits of `config.yaml`; a symlink
+  (a warning on every Helm command, nothing on Windows checkouts) and `--set-file` at
+  install time (silently missing when forgotten) were the alternatives;
 - `Certificate` resources when cert-manager is used (below).
 
 `values.yaml` maps onto jenny's configuration sections: the database URL from a secret,
-the NATS URL, `objects.url`, the OTLP endpoint.
+the NATS URL, `objects.url` (with `AWS_*` from a secret), the OTLP endpoint. Values for a
+feature the project lacks are not written.
 
 ### cert-manager integration
 
@@ -101,11 +109,21 @@ symlink swap that a directory mount gets.
 The uses are:
 
 - **the NATS client certificate** (ADR-031), for `messaging.nats.tls` `cert`, `key`
-  and `ca`;
+  and `ca`, with the service's `service_name` as its common name and DNS name, as the
+  dev PKI issues it, so NATS maps it to the same user;
+- **the CA bundle Postgres's certificate is checked against**, from `tls.trust` (a
+  Secret or a ConfigMap, which trust-manager can write) or else the NATS certificate's
+  `ca.crt`, when `tls.postgres.enabled` asks for it (off by default: a NATS certificate
+  says nothing about how Postgres is set up). It is handed to sqlx through `PGSSLROOTCERT` and `PGSSLMODE`
+  (`verify-full`), which apply where the database URL, a Secret the chart does not
+  read, sets no `sslrootcert` or `sslmode` of its own;
 - **the server certificate** of `server.tls` and `server.management.tls`, and their
   `client_ca`, now that the server terminates TLS (ADR-023). `client_ca` comes from the
   issuer's `ca.crt` or from a named Secret or ConfigMap, with `client_auth` set per
   listener (implemented by #36).
+
+cert-manager's `Certificate`s use ECDSA P-256 keys by default, encoded as PKCS#8, with
+`rotationPolicy: Always`, so a renewal is a new key too.
 
 Rejected: a chart that creates its own CA with Helm's `genCA`. It is regenerated on every
 upgrade unless stored, nothing rotates it, and it duplicates what cert-manager does.
@@ -119,9 +137,10 @@ second S3 implementation to keep working for no gain in dev.
 
 ### Upstream versions are Renovate's job
 
-The scaffold writes a Renovate configuration (`renovate.json`, implemented by #31,
-extended to `values.yaml` by #35) covering cargo, the container images in `Containerfile`
-and `compose.yaml`, and the image tags in `values.yaml`. Its built-in managers cover all
+The scaffold writes a Renovate configuration (`renovate.json`, implemented by #31; it
+covers the chart's `values.yaml` from #35 on without a change) covering cargo, the
+container images in `Containerfile` and `compose.yaml`, and the image tags in
+`values.yaml`. Its built-in managers cover all
 of these: `config:recommended` enables the cargo, `dockerfile` (which reads a
 `Containerfile` too), `docker-compose` and `helm-values` managers, and Renovate's
 `customManagers:dockerfileVersions` preset reads the tool versions the `Containerfile`
@@ -145,6 +164,16 @@ Kubernetes and CRD schemas with `kubeconform`. The tools run as containers, so t
 thing the gate needs is docker, as for `just test-dev-env` (ADR-034). It is separate
 from `just test-cli` so that gate keeps needing nothing but cargo. An install into a
 `kind` cluster is out of scope: slow, and it tests the cluster more than the chart.
+
+As built (#35), the gate pins its images (`alpine/helm`, `ghcr.io/yannh/kubeconform`,
+`mikefarah/yq`) and validates against a current Kubernetes version with `-strict`. A
+container may have no network (the development sandbox's do not), so the gate fetches
+the schemas it needs on the host, from pinned commits of the Kubernetes schema set and
+of the CRD catalogue, into `target/`, and mounts them; a kind without a schema there
+fails rather than being skipped. Next to the schemas it asserts with `yq` what a schema
+cannot: no Secret is rendered, the security context, one route of the kind asked for,
+the probes' port, the `Certificate`'s `issuerRef`, and the ServiceMonitor only where
+its CRD exists.
 
 ## Later: a platform chart
 
@@ -186,6 +215,7 @@ in 2025, so the platform chart will not name them.
 
 ## Not built yet
 
-- The chart and its cert-manager integration (#35), and the listeners' certificates (#36).
+- The listeners' certificates (#36). The chart leaves room for them under `tls:`, as
+  another use beside `nats` and `postgres`.
 - Multi-arch images, an SBOM and a CI template for generated projects.
 - The platform chart (*Later*).
