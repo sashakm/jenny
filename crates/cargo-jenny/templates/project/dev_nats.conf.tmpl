@@ -1,0 +1,34 @@
+# NATS for the dev environment (compose.yaml's `nats`, ADR-034): JetStream, and mutual
+# TLS with certificates from step-ca. A client must present a certificate the dev CA
+# issued, and `verify_and_map` makes the name in it the NATS user; there is no
+# anonymous access. Monitoring (/healthz, the healthcheck) stays plain HTTP on 8222.
+port: 4222
+http_port: 8222
+
+jetstream {
+  store_dir: /tmp/nats/jetstream
+}
+
+tls {
+  cert_file: /certs/tls.crt
+  key_file: /certs/tls.key
+  ca_file: /certs/ca.crt
+  verify_and_map: true
+  timeout: 2
+}
+
+authorization {
+  users = [
+    # The app's client certificate (.dev/certs/app/), whose SAN is the service's name.
+    {
+      user: "{{project_kebab}}"
+      permissions: {
+        # Its events (`messaging.namespace`, by default the service's name), JetStream's
+        # API and acknowledgements, key-value buckets, and replies.
+        publish: ["{{project_kebab}}.>", "$JS.API.>", "$JS.ACK.>", "$KV.>", "_INBOX.>"]
+        # Any service's events, and replies to its own requests.
+        subscribe: [">"]
+      }
+    }
+  ]
+}

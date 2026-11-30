@@ -55,6 +55,55 @@ then. An IDE does not pass your `UID` and `GID`, so the container uses 1000 for 
 yours differ, put them in a `.env` next to `compose.yaml`:
 `printf 'UID=%s\nGID=%s\n' "$(id -u)" "$(id -g)" >> .env`.
 
+{{#if dev_tls}}
+### The dev PKI
+
+The dev environment talks TLS to its dependencies, as a cluster would. A throwaway
+certificate authority, smallstep's [step-ca](https://smallstep.com/docs/step-ca/), runs in
+`compose.yaml` (`step-ca`, on `https://localhost:9443`), initialises itself on its first
+start, and issues every certificate:
+
+| `.dev/certs/…` | For | Lifetime |
+|---|---|---|
+{{#if messaging}}
+| `nats/` | the NATS server (`nats`, `localhost`, `127.0.0.1`) | 30 days, issued anew on every `up` |
+{{/if}}
+{{#if persistence}}
+| `postgres/` | the Postgres server (`postgres`, `localhost`, `127.0.0.1`) | 30 days, issued anew on every `up` |
+{{/if}}
+| `app/` | the service's NATS client certificate, named `{{project_kebab}}` | 1 hour, renewed in place |
+
+Each directory has `tls.crt`, `tls.key` and `ca.crt`, the layout of a cert-manager
+Secret, so `config.yaml`'s paths look the same here as in a cluster. The `certs` job
+writes them on every `up`; the servers' certificates are re-issued because neither server
+reloads its files. The service's certificate is renewed by the `certs-renew` sidecar
+(with the `app` profile) two thirds into its hour, and the service picks the new one up
+without a restart, so certificate rotation runs in every development session rather than
+first in production. For a service run on the host (`just run-nats`), start the sidecar
+with `docker compose up -d certs-renew`.
+
+{{#if messaging}}
+NATS requires a client certificate from this CA (mutual TLS, `deploy/dev/nats.conf`):
+the name in it is the NATS user, and there is no anonymous access.
+{{/if}}
+{{#if persistence}}
+Postgres refuses plaintext connections from other hosts (`deploy/dev/postgres-tls.sh`)
+and the service verifies its certificate (`sslmode=verify-full`); the password stays.
+{{/if}}
+Only these use TLS: object storage and identity providers stay plain HTTP in dev.
+
+The root certificate is `.dev/certs/app/ca.crt`. To have your browser or `curl` trust
+it, install it into the host's trust store yourself (this is not done for you):
+`step certificate install .dev/certs/app/ca.crt`, and `step certificate uninstall` before
+you reset. `cargo jenny dev --down` (`just dev-down`) resets the PKI along with every
+other volume: the next `up` creates a new CA and new certificates. The CA's provisioner
+password is in `.dev/step-ca/password`, for issuing more from the host; it belongs with
+the CA's volume, so delete `.dev/` only after `--down`, never on its own. In production,
+cert-manager issues these certificates instead (optionally from a step-ca through
+step-issuer), into Secrets with the same layout. `cargo jenny new --no-dev-tls` generates
+a project whose dev environment is plaintext.
+
+{{/if}}
 **On the host**, `cargo run` and `just run` need nothing: without configuration the
 service keeps everything in memory, which is the fastest loop and the one `just test`
 uses. `just up` starts the dependencies alone, published on `localhost`, for:
@@ -64,6 +113,9 @@ just up      # development dependencies, if any
 just run     # the service
 {{#if persistence}}
 just run-postgres   # the service, storing in the Postgres from `just up`
+{{/if}}
+{{#if messaging}}
+just run-nats       # the service, connected to the NATS from `just up`
 {{/if}}
 {{#if graph}}
                     # (which has Apache AGE, for `postgres.graph(…)`)

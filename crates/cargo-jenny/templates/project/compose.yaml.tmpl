@@ -8,6 +8,12 @@
 # Without the `app` profile nothing here runs the service, and every dependency is
 # published on localhost for a service run on the host. With it, `app` reaches them by
 # their service names instead.
+{{#if dev_tls}}
+#
+# Connections to NATS and Postgres use TLS, with certificates from a dev CA (step-ca)
+# that `certs` writes into .dev/certs/ on every `up`. `cargo jenny dev --down` (`just
+# dev-down`) removes the CA with the other volumes; the next `up` makes a new one.
+{{/if}}
 services:
   # The service, built from the Containerfile's `dev` stage and run from the mounted
   # sources: watchexec restarts `cargo run` when a source changes, stopping the old
@@ -65,13 +71,28 @@ services:
       # - "8081:8081"
     environment:
       # Dependencies are other hosts here, never a proxy's business.
-      NO_PROXY: localhost,127.0.0.1,postgres,nats,objects,otel-collector
-      no_proxy: localhost,127.0.0.1,postgres,nats,objects,otel-collector
+      NO_PROXY: localhost,127.0.0.1,postgres,nats,objects,otel-collector,step-ca
+      no_proxy: localhost,127.0.0.1,postgres,nats,objects,otel-collector,step-ca
 {{#if persistence}}
+{{#if dev_tls}}
+      # Relative paths: the service runs in /src, the project, as `just run-*` do on
+      # the host.
+      JENNY__PERSISTENCE__POSTGRES__URL: postgres://{{project_snake}}:{{project_snake}}@postgres:5432/{{project_snake}}?sslmode=verify-full&sslrootcert=.dev/certs/app/ca.crt
+{{else}}
       JENNY__PERSISTENCE__POSTGRES__URL: postgres://{{project_snake}}:{{project_snake}}@postgres:5432/{{project_snake}}
 {{/if}}
+{{/if}}
 {{#if messaging}}
+{{#if dev_tls}}
+      # Mutual TLS: the client certificate names the NATS user. `certs-renew` renews it
+      # in place and the service reconnects with the new one (ADR-031).
+      JENNY__MESSAGING__NATS__URL: tls://nats:4222
+      JENNY__MESSAGING__NATS__TLS__CA: .dev/certs/app/ca.crt
+      JENNY__MESSAGING__NATS__TLS__CERT: .dev/certs/app/tls.crt
+      JENNY__MESSAGING__NATS__TLS__KEY: .dev/certs/app/tls.key
+{{else}}
       JENNY__MESSAGING__NATS__URL: nats://nats:4222
+{{/if}}
 {{/if}}
 {{#if objects}}
       JENNY__OBJECTS__URL: s3://{{project_kebab}}
@@ -86,6 +107,12 @@ services:
 {{/if}}
 {{#if dependencies}}
     depends_on:
+{{#if dev_tls}}
+      certs:
+        condition: service_completed_successfully
+      certs-renew:
+        condition: service_started
+{{/if}}
 {{#if persistence}}
       postgres:
         condition: service_healthy
@@ -115,6 +142,19 @@ services:
 {{else}}
     image: postgres:18-alpine
 {{/if}}
+{{#if dev_tls}}
+    # TLS with the certificate from `certs`, which needs copying first (the script says
+    # why), then the image's own entrypoint.
+    entrypoint: ["sh", "/deploy/postgres-tls.sh"]
+{{#if graph}}
+    command: ["postgres", "-c", "shared_preload_libraries=age"]
+{{else}}
+    command: ["postgres"]
+{{/if}}
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+{{/if}}
     environment:
       POSTGRES_USER: {{project_snake}}
       POSTGRES_PASSWORD: {{project_snake}}
@@ -129,13 +169,29 @@ services:
     volumes:
       # Postgres 18 images keep their data under a versioned directory below this.
       - postgres-data:/var/lib/postgresql
+{{#if dev_tls}}
+      - ./.dev/certs/postgres:/certs:ro
+      - ./deploy/dev/postgres-tls.sh:/deploy/postgres-tls.sh:ro
+{{/if}}
 {{/if}}
 {{#if messaging}}
 
   nats:
     image: nats:2-alpine
+{{#if dev_tls}}
+    # JetStream, mutual TLS and the monitoring port, whose /healthz the healthcheck
+    # asks: deploy/dev/nats.conf.
+    command: ["-c", "/etc/nats/dev.conf"]
+    volumes:
+      - ./deploy/dev/nats.conf:/etc/nats/dev.conf:ro
+      - ./.dev/certs/nats:/certs:ro
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+{{else}}
     # JetStream, and the monitoring port, whose /healthz the healthcheck asks.
     command: ["-js", "-m", "8222"]
+{{/if}}
     ports:
       - "4222:4222"
       - "8222:8222"
@@ -176,6 +232,121 @@ services:
         --user {{project_snake}}:{{project_snake}}-secret
         -X PUT http://objects:9000/{{project_kebab}} | grep -qE '200|409'; do sleep 1; done
 {{/if}}
+{{#if dev_tls}}
+
+  # The dev PKI (ADR-034). `pki-init` makes .dev/, with the CA's password, as yours: as
+  # root, because the engine creates a bind mount's missing directory as root.
+  pki-init:
+    image: smallstep/step-cli:0.30.2
+    user: "0:0"
+    environment:
+      DEV_UID: "${UID:-1000}"
+      DEV_GID: "${GID:-1000}"
+    volumes:
+      - ./.dev:/dev-state
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        mkdir -p /dev-state/step-ca /dev-state/certs/app &&
+        { [ -s /dev-state/step-ca/password ] || head -c 32 /dev/urandom | base64 > /dev-state/step-ca/password; } &&
+        chmod 0700 /dev-state && chmod 0755 /dev-state/step-ca && chmod 0644 /dev-state/step-ca/password &&
+        chown -R "$$DEV_UID:$$DEV_GID" /dev-state
+
+  # .dev/step-ca/ and the `step-ca-data` volume belong together: remove both
+  # (`cargo jenny dev --down`, then .dev/) or neither.
+  #
+  # A throwaway CA for dev only, initialised on its first start from the
+  # DOCKER_STEPCA_INIT_* variables, with a JWK provisioner `dev` whose password is
+  # .dev/step-ca/password. On the host: `step ca certificate … --ca-url
+  # https://localhost:9443 --root .dev/certs/app/ca.crt --provisioner dev
+  # --provisioner-password-file .dev/step-ca/password`.
+  step-ca:
+    image: smallstep/step-ca:0.30.2
+    depends_on:
+      pki-init:
+        condition: service_completed_successfully
+    environment:
+      DOCKER_STEPCA_INIT_NAME: {{project_kebab}}
+      DOCKER_STEPCA_INIT_DNS_NAMES: step-ca,localhost
+      DOCKER_STEPCA_INIT_PROVISIONER_NAME: dev
+      DOCKER_STEPCA_INIT_ADDRESS: ":9443"
+      DOCKER_STEPCA_INIT_PASSWORD_FILE: /pki/password
+      # The healthcheck asks the CA itself, never a proxy from the environment.
+      NO_PROXY: step-ca,localhost,127.0.0.1
+      no_proxy: step-ca,localhost,127.0.0.1
+    # The image's entrypoint initialises the CA, then runs this: it raises the
+    # provisioner's lifetimes for dev (servers get the maximum, 30 days; the default is
+    # a day), lets an expired certificate renew (a laptop that slept through the app's
+    # hour), and starts the CA.
+    command:
+      - bash
+      - -c
+      - >-
+        jq '(.authority.provisioners[] | select(.name == "dev") | .claims) |=
+        {"minTLSCertDuration": "5m", "maxTLSCertDuration": "720h", "defaultTLSCertDuration": "24h", "allowRenewalAfterExpiry": true}'
+        config/ca.json > /tmp/ca.json && cat /tmp/ca.json > config/ca.json &&
+        exec step-ca --password-file secrets/password config/ca.json
+    volumes:
+      - step-ca-data:/home/step
+      - ./.dev/step-ca:/pki:ro
+    ports:
+      - "127.0.0.1:9443:9443"
+    healthcheck:
+      test: ["CMD-SHELL", "step ca health 2>/dev/null | grep -q '^ok'"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Issues every certificate on every `up`: deploy/dev/certs.sh.
+  certs:
+    image: smallstep/step-cli:0.30.2
+    user: "0:0"
+    depends_on:
+      step-ca:
+        condition: service_healthy
+    environment:
+      DEV_UID: "${UID:-1000}"
+      DEV_GID: "${GID:-1000}"
+      NO_PROXY: step-ca
+      no_proxy: step-ca
+    entrypoint: ["sh", "/deploy/certs.sh"]
+    volumes:
+      - step-ca-data:/ca:ro
+      - ./.dev/step-ca:/pki:ro
+      - ./.dev/certs:/certs
+      - ./deploy/dev/certs.sh:/deploy/certs.sh:ro
+
+  # Renews the app's 1-hour client certificate in place, two thirds into its life;
+  # jenny's file watcher picks the new one up. It runs with the `app` profile. For a
+  # service run on the host (`just run-nats`), start it by name: `docker compose up -d
+  # certs-renew`; `just up` also issues a new one once this one is due.
+  certs-renew:
+    profiles: [app]
+    image: smallstep/step-cli:0.30.2
+    # The daemon reads the files once; restarted, it starts again from what is on disk.
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+    environment:
+      STEPPATH: /tmp/step
+      NO_PROXY: step-ca
+      no_proxy: step-ca
+    command:
+      - step
+      - ca
+      - renew
+      - --daemon
+      - --ca-url
+      - https://step-ca:9443
+      - --root
+      - /certs/ca.crt
+      - /certs/tls.crt
+      - /certs/tls.key
+    volumes:
+      - ./.dev/certs/app:/certs
+{{/if}}
 {{#if telemetry}}
 
   otel-collector:
@@ -196,4 +367,7 @@ volumes:
 {{/if}}
 {{#if objects}}
   objects-data:
+{{/if}}
+{{#if dev_tls}}
+  step-ca-data:
 {{/if}}

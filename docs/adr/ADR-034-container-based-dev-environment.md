@@ -1,6 +1,6 @@
 # ADR-034: A Container-Based Dev Environment
 
-**Status:** Accepted — dev mode, `cargo jenny dev`, the dev container and `just test-dev-env` are implemented (#32); the dev PKI is built by #33, the dev identity providers by #34, TLS on the service's own listeners by #36
+**Status:** Accepted — dev mode, `cargo jenny dev`, the dev container and `just test-dev-env` are implemented (#32), the dev PKI too (#33); the dev identity providers are built by #34, TLS on the service's own listeners by #36
 **Date:** 2026-11-29
 
 ## Context
@@ -104,6 +104,24 @@ replacing openssl scripts in the scaffold:
   `sslmode=verify-full`. `cargo jenny new --no-dev-tls` turns it off for a project.
   Object storage (RustFS) and the identity providers stay plain HTTP in dev.
 
+As built (#33), with `messaging` or `persistence`: a root-run `pki-init` job creates
+`.dev/` (the engine would create a missing bind-mount directory as root) with the CA's
+provisioner password, `.dev/step-ca/password`, and hands it to the developer's `UID`/`GID`.
+`step-ca` (`https://step-ca:9443`, published on `127.0.0.1:9443`, since RustFS has 9000)
+initialises from `DOCKER_STEPCA_INIT_*` with a JWK provisioner `dev`; its auto-init cannot
+set claims, so a `jq` step in its command raises the provisioner's maximum to 30 days
+before the CA starts. `certs` (`deploy/dev/certs.sh`) writes `nats/`, `postgres/` and
+`app/` under `.dev/certs/`. It leaves a still-valid app certificate alone and renews a
+due or expired one with the same key (the provisioner allows renewal after expiry), and
+only issues a new key when there is none, it does not match, or another CA issued it; so
+the key a running `certs-renew` holds is the one on disk. NATS (`deploy/dev/nats.conf`) maps the
+certificate's SAN, the service's name, to the one user, with publish rights to its own
+events, JetStream, key-value buckets and inboxes, and, deliberately for dev, subscribe
+rights to everything (any service's events). Postgres (`deploy/dev/postgres-tls.sh`)
+copies its key to a private directory first, because Postgres refuses a key it does not
+own, and accepts only `hostssl` from other hosts. The service's paths are relative
+(`.dev/certs/app/…`), so they hold in `/src` and on the host alike.
+
 The production counterpart is cert-manager (ADR-027), optionally with smallstep's
 step-issuer, so the same kind of CA can issue in a cluster.
 
@@ -153,7 +171,6 @@ runs it.
 
 ## Not built yet
 
-- The dev PKI, the dev identity providers and TLS on the service's listeners, by #33,
-  #34 and #36.
+- The dev identity providers and TLS on the service's listeners, by #34 and #36.
 - Authentik and Ory Hydra as dev identity providers.
 - A Podman gate.

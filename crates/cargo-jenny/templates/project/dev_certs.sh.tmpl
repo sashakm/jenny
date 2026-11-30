@@ -1,0 +1,71 @@
+#!/bin/sh
+# Issues the dev environment's certificates from step-ca (compose.yaml's `certs` job,
+# ADR-034). Runs on every `docker compose up`, as root so that it can read the CA's root
+# from its volume, and hands every file it writes to your UID and GID.
+#
+# Each consumer gets cert-manager's Secret layout in .dev/certs/<name>/: tls.crt (the
+# certificate and the intermediate), tls.key, and ca.crt (the root).
+#
+# - Server certificates (NATS, Postgres) are issued anew every time, for the CA's maximum
+#   lifetime: neither server reloads its files, so a restart is what picks one up.
+# - The app's NATS client certificate lives 1 hour and is renewed in place by the
+#   `certs-renew` sidecar. Here it is left alone while it is valid, renewed (same key)
+#   when it is due or expired, and only issued with a new key when it is missing, does
+#   not match its key, or belongs to another CA. So the key a running sidecar holds is
+#   always the one on disk.
+set -eu
+# Even when a step fails: nothing in your tree may stay root's.
+trap 'chown -R "$DEV_UID:$DEV_GID" /certs' EXIT
+
+ca_url=https://step-ca:9443
+root=/ca/certs/root_ca.crt
+password=/pki/password
+export STEPPATH=/tmp/step
+
+# issue <name> <subject> <lifetime> <san>...
+issue() {
+  name=$1 subject=$2 lifetime=$3
+  shift 3
+  dir=/certs/$name
+  mkdir -p "$dir"
+  sans=""
+  for san in "$@"; do sans="$sans --san $san"; done
+  # shellcheck disable=SC2086 # one --san per word
+  step ca certificate "$subject" "$dir/tls.crt.new" "$dir/tls.key.new" \
+    --ca-url "$ca_url" --root "$root" \
+    --provisioner dev --provisioner-password-file "$password" \
+    --not-after "$lifetime" $sans --force
+  cp "$root" "$dir/ca.crt"
+  chown "$DEV_UID:$DEV_GID" "$dir/tls.key.new" "$dir/tls.crt.new" "$dir/ca.crt"
+  # A watcher may see the new key with the old certificate for a moment; jenny keeps
+  # what it has when a pair does not load, and looks again on its next tick.
+  mv "$dir/tls.key.new" "$dir/tls.key"
+  mv "$dir/tls.crt.new" "$dir/tls.crt"
+  echo "issued $name: $(step certificate inspect "$dir/tls.crt" --format json | sed -n 's/.*"serial_number": *"\([^"]*\)".*/\1/p' | head -n1)"
+}
+
+{{#if messaging}}
+issue nats nats 720h nats localhost 127.0.0.1
+{{/if}}
+{{#if persistence}}
+issue postgres postgres 720h postgres localhost 127.0.0.1
+{{/if}}
+
+app=/certs/app
+matching() {
+  [ -f "$app/tls.crt" ] && [ -f "$app/tls.key" ] \
+    && [ "$(step crypto key public "$app/tls.key" 2>/dev/null)" = "$(step certificate key "$app/tls.crt" 2>/dev/null)" ]
+}
+if matching && step certificate verify "$app/tls.crt" --roots "$root" >/dev/null 2>&1 \
+  && ! step certificate needs-renewal "$app/tls.crt" >/dev/null 2>&1; then
+  cp "$root" "$app/ca.crt"
+  echo "kept app: still valid"
+elif matching && step ca renew --force --ca-url "$ca_url" --root "$root" \
+  "$app/tls.crt" "$app/tls.key" >/dev/null 2>&1; then
+  # Expired certificates renew too (`allowRenewalAfterExpiry`, compose.yaml).
+  cp "$root" "$app/ca.crt"
+  echo "renewed app: same key"
+else
+  # Subject and SAN are the service's name: NATS maps the certificate to that user.
+  issue app {{project_kebab}} 1h {{project_kebab}}
+fi

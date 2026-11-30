@@ -1,0 +1,28 @@
+#!/bin/sh
+# Postgres with TLS for the dev environment (compose.yaml's `postgres`, ADR-034).
+#
+# Postgres refuses a key that is not owned by its user with mode 0600 (or 0640 for
+# root), and the files in .dev/certs/postgres/ are yours. So the certificate and key
+# are copied to a private directory before the image's own entrypoint runs, as root.
+# Connections from other hosts must use TLS (`hostssl`) with a password; only the
+# container's own socket, which the healthcheck and the image's initialisation use,
+# goes without.
+set -eu
+
+tls=/etc/postgresql-tls
+mkdir -p "$tls"
+cp /certs/tls.crt /certs/tls.key /certs/ca.crt "$tls/"
+chown -R postgres:postgres "$tls"
+chmod 0600 "$tls/tls.key"
+cat >"$tls/pg_hba.conf" <<'EOF'
+local   all  all             trust
+hostssl all  all  0.0.0.0/0  scram-sha-256
+hostssl all  all  ::/0       scram-sha-256
+EOF
+
+exec docker-entrypoint.sh "$@" \
+  -c ssl=on \
+  -c ssl_cert_file="$tls/tls.crt" \
+  -c ssl_key_file="$tls/tls.key" \
+  -c ssl_ca_file="$tls/ca.crt" \
+  -c hba_file="$tls/pg_hba.conf"

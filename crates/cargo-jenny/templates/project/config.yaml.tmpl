@@ -120,6 +120,17 @@ messaging:
   # The service's NATS connection: key-value stores (`server.nats()`) and the gateway
   # (`nats.gateway(…)`) share it. With `url` set the runtime connects at startup;
   # compose.yaml starts a NATS.
+{{#if dev_tls}}
+  # The dev environment sets these through the environment (compose.yaml's `app`, `just
+  # run-nats`): mutual TLS with the dev CA's certificates, the client's renewed hourly.
+  # nats:
+  #   url: tls://nats:4222              # tls://localhost:4222 on the host
+  #   tls:
+  #     ca: .dev/certs/app/ca.crt
+  #     cert: .dev/certs/app/tls.crt
+  #     key: .dev/certs/app/tls.key
+  #
+{{/if}}
   # nats:
   #   url: nats://localhost:4222
   #   # A production NATS usually wants TLS and credentials. Paths are read again at
@@ -142,7 +153,13 @@ persistence:
     # Unset, the service keeps its data in memory. It carries the password, so set it
     # through the environment (JENNY__PERSISTENCE__POSTGRES__URL) rather than here;
     # `just up` starts the Postgres from compose.yaml and `just run-postgres` uses it.
+{{#if dev_tls}}
+    # The dev environment's Postgres only takes TLS from other hosts, and the service
+    # checks its certificate against the dev CA's root:
+    # url: postgres://{{project_snake}}:{{project_snake}}@localhost:5432/{{project_snake}}?sslmode=verify-full&sslrootcert=.dev/certs/app/ca.crt
+{{else}}
     # url: postgres://{{project_snake}}:{{project_snake}}@localhost:5432/{{project_snake}}
+{{/if}}
     max_connections: 10
 {{#if graph}}
     # Creates the tables before serving, and, for each `postgres.graph(…)`, the Apache

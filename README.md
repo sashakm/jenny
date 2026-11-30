@@ -385,6 +385,14 @@ engine (Docker is tested, Podman best-effort), and arguments after `--` go to `c
 up`. It only shells out: `docker compose --profile app up --build` by hand, `just dev`,
 or the IDE's dev container do the same, and host `cargo run` keeps working without it.
 
+With `messaging` or `persistence`, that dev environment talks TLS by default (ADR-034):
+a step-ca in `compose.yaml` issues the NATS and Postgres server certificates on every
+`up`, NATS requires the service's client certificate (mutual TLS), Postgres refuses
+plaintext from other hosts, and the client certificate lives an hour and is renewed in
+place by a sidecar, so jenny's certificate reloading runs in every development session.
+The files land in `.dev/certs/<name>/` in cert-manager's layout. `new --no-dev-tls`
+keeps the dev dependencies plaintext.
+
 `add resource` stubs a vertical slice across every ring — aggregate, store port, use
 cases, REST routes, tests — inserts the `mod` declarations, and prints the wiring
 snippet rather than editing `src/lib.rs`, because the composition root is the one file
