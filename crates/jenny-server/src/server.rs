@@ -584,6 +584,14 @@ impl JennyServer {
     /// Wrap the authenticator once, and give the result to the REST adapters'
     /// `Authentication` layer and to [`with_authenticator`](Self::with_authenticator)
     /// alike; wrapped twice, the second pass would see only the declared attributes.
+    /// An authenticator left unwrapped hands the authorizer raw claims under the declared
+    /// names, which it cannot tell from resolved ones.
+    ///
+    /// A key minted over `POST <framework_path>/keys` carries the caller's resolved
+    /// attributes, and is resolved again when used. So an attribute keeps its value in
+    /// such a key only if it lists `{ claim: <its own name> }` among its sources (as the
+    /// scaffold's `roles` does); a condition such as `if: email_verified` names a claim the
+    /// key no longer has. Per-attribute `on_api_key` is to come (ADR-024, #42).
     #[cfg(feature = "security")]
     pub fn identity_authenticator(
         &self,

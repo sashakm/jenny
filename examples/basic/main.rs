@@ -216,7 +216,8 @@ fn note_links(server: &mut JennyServer) -> anyhow::Result<Arc<dyn NoteLinks>> {
 }
 
 /// Who may do what, once keys are required. A `Writer` may use the notes API, anyone
-/// with a verified `example.com` email may read it, an `Admin` may mint keys
+/// with an `example.com` email may read it (a verified one, with `security.identity`
+/// in `config.yaml`; without it, any `email` claim counts), an `Admin` may mint keys
 /// (`POST /j/keys`) and revoke anyone's (`DELETE /j/keys/{jti}`; an owner may always
 /// revoke their own).
 #[cfg(feature = "security")]

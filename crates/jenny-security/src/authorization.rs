@@ -312,6 +312,13 @@ impl CedarAuthorizer {
     ///
     /// Call it before [`with_schema`](Self::with_schema), which merges the `User` type
     /// the schema generates ([`IdentitySchema::cedar_schema`]) into the service's.
+    ///
+    /// The authorizer reads a declared attribute by its name and checks its type, but
+    /// cannot know where the value came from: sources and their `if`s are applied by
+    /// [`IdentityAuthenticator`](crate::IdentityAuthenticator). So every authenticator
+    /// whose principals reach this authorizer (each REST layer's, the one given to
+    /// jenny-server's `with_authenticator`) must be wrapped in one, or a raw claim of a
+    /// declared name, such as an unverified `email`, is taken at face value.
     pub fn with_identity_schema(mut self, schema: &IdentitySchema) -> Result<Self, PolicyError> {
         if self.schema.is_some() {
             return Err(PolicyError::Schema(

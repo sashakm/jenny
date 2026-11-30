@@ -216,7 +216,14 @@ attributes as sources, and leave delegation to ADR-025.
   `certificate` (#42) parse and are refused at startup as not supported yet. So a
   `user_editable` attribute has no value yet, and takes no `claim` sources, which would
   read as trusted.
-- `on_api_key` and `required` (#40–#42).
+- `on_api_key` and `required` (#40–#42). Until then a signed key minted over HTTP
+  carries the caller's *resolved* attributes and is resolved again when used, so an
+  attribute survives in it only through a `{ claim: <its own name> }` source, and an
+  `if` names a claim the key does not carry.
+- Resolution happens in `IdentityAuthenticator`, which the service wraps around each
+  authenticator (`JennyServer::identity_authenticator`). `CedarAuthorizer` reads
+  declared attributes by name and type only, so a principal from an unwrapped
+  authenticator reaches policies with its raw claims.
 - `Principal::roles()` still falls back to a `groups` attribute when there is no
   `roles`. Under a schema that only matters when a service declares an attribute named
   `groups`; declare `{ claim: groups }` as a source of `roles` instead.
