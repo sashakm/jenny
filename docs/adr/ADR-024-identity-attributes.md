@@ -1,7 +1,7 @@
 # ADR-024: Identity Attributes and Where They Come From
 
-**Status:** Proposed
-**Date:** 2026-11-20
+**Status:** Accepted — not implemented: the attribute schema is built by #39, stored profiles by #40, `userinfo` and introspection by #41, certificates and API keys by #42
+**Date:** 2026-11-20 (accepted 2026-11-30)
 
 ## Context
 
@@ -27,55 +27,84 @@ user typed themselves. Today all of them land in the same map, so a policy that 
 jenny will not ship an account database. Services still need somewhere to keep what
 credentials do not carry, and the implementor decides what that is.
 
-## Proposal
+## Decision
 
 ### An attribute schema the implementor configures
+
+The schema lives under `security.identity.attributes` (jenny-server's `security`
+feature). It is opt-in: without it nothing changes, and every claim lands flat in the
+principal, as today. With it, only the declared attributes reach the `Principal` and
+Cedar, plus `id`.
 
 Each attribute is declared with:
 
 - its type;
-- the sources that may supply it (a claim path, a `userinfo` field, a certificate field,
-  the stored profile), in order of precedence;
+- the sources that may supply it (a claim path, a `userinfo` field, an introspection
+  field, a certificate field, the stored profile), in order of precedence;
 - conditions on a source (`email` only with `email_verified: true`);
-- whether the user may set it;
-- whether Cedar sees it.
+- whether the user may set it (`user_editable`);
+- whether Cedar sees it;
+- for API keys, whether the minted snapshot stands or the profile is re-read
+  (`on_api_key`, below).
 
 A sketch:
 
 ```yaml
-identity:
-  attributes:
-    email:
-      type: string
-      from: [{ claim: email, if: email_verified }, { userinfo: email }, { certificate: san_email }]
-    department:
-      type: string
-      from: [{ claim: dept }, { profile: department }]
-    display_name:
-      type: string
-      from: [{ claim: name }, { profile: display_name }]
-      user_editable: true
+security:
+  identity:
+    attributes:
+      email:
+        type: string
+        from: [{ claim: email, if: email_verified }, { userinfo: email }]
+      cert_emails:
+        type: set<string>
+        from: [{ certificate: san_email }]
+      department:
+        type: string
+        from: [{ claim: dept }, { profile: department }]
+        on_api_key: reread
+      display_name:
+        type: string
+        from: [{ claim: name }, { profile: display_name }]
+        user_editable: true
+      roles:
+        type: set<string>
+        from: [{ claim: realm_access.roles }]
 ```
 
-Types are Cedar's (string, long, bool, set, record, entity reference), so the schema can
-generate the `User` part of the Cedar schema instead of being written twice.
+`id` and `claimed` are reserved names. `roles` is not special: a service that uses roles
+declares it as `set<string>`, and `Principal::roles()`, and with it the principal's
+`Role` memberships in Cedar (ADR-011), come from it alone: today's fallback to a `groups` claim
+becomes a source (`from: [{ claim: groups }]`). A service that does not declare it has
+principals in no role.
+
+Types are Cedar's (string, long, bool, set, record, entity reference), so the schema
+generates the `User` part of the Cedar schema instead of being written twice (below).
 
 ### Provenance a policy can see
 
-Attributes from a credential or an identity provider appear as `principal.<name>`.
-Attributes the user set themselves appear under `principal.claimed.<name>`, so a policy
-cannot trust what a user typed by accident. A provenance tag on each attribute was
-considered. Cedar cannot read metadata about an attribute, so a separate namespace is
-the only distinction a policy can actually make.
+Attributes from a trusted source appear as `principal.<name>`. The trusted sources are a
+credential's claims, introspection, `userinfo`, a client certificate, and the part of a
+stored profile an admin or a sync job wrote. What the user set themselves appears only
+as `principal.claimed.<name>`, never as `principal.<name>`, even when no trusted source
+supplied one, so a policy cannot trust what a user typed by accident. The `Principal`
+keeps claimed values in a map of their own, apart from its attributes.
 
-### Stored attributes go through a port
+A provenance tag on each attribute was considered. Cedar cannot read metadata about an
+attribute, so a separate namespace is the only distinction a policy can actually make.
+Letting a claimed value fill `principal.<name>` when no trusted source had one was
+considered too, and rejected: a policy would then trust the user exactly when the
+identity provider is silent.
 
-`Profiles` (name open) in `jenny_core::port` loads and saves a principal's stored
-attributes, versioned like any aggregate (ADR-012). jenny ships the port, the schema,
-the merge, and an implementation over `Store`, so Memory, Postgres or NATS KV can keep
-profiles. An external directory (LDAP, SCIM, an identity provider's admin API) is an
-adapter the implementor writes. There are no user tables, no sign-up flow and no
-passwords.
+### Stored attributes go through the `Profiles` port
+
+`Profiles` in `jenny_core::port` loads and saves a `Profile`, a principal's stored
+attributes, versioned like any aggregate (ADR-012). A `Profile` has two maps:
+`attributes`, written by admins and sync jobs, and `claimed`, written by the user. jenny
+ships the port, the schema, the merge, and an implementation over any `Store<Profile>`,
+so Memory, Postgres or NATS KV can keep profiles. An external directory (LDAP, SCIM, an
+identity provider's admin API) is an adapter the implementor writes. There are no user
+tables, no sign-up flow and no passwords.
 
 ### Resolution per request
 
@@ -84,25 +113,108 @@ check against the schema → `Principal`.
 
 - `userinfo` and introspection results are cached per token until it expires.
 - Profiles are cached per principal for a configured time.
-- An attribute that cannot be fetched is absent, so a policy that needs it denies.
-  Nothing serves a stale value past its cache time.
+- A source fetched over the network (`userinfo`, introspection) has a timeout. An
+  attribute that cannot be fetched is absent, so a policy that needs it denies, unless
+  its source is marked `required`, which fails authentication instead (Decisions, 7).
+  Nothing serves a stale value past its cache time: serving the last known value while
+  the provider is down was considered and rejected, because it keeps granting what the
+  provider has since withdrawn.
 
-An API key's snapshot (ADR-023) carries provenance `api_key`. Per attribute, the
-implementor chooses whether the stored profile is re-read when the key is used, or the
-snapshot from minting stands.
+A `Bearer` credential that is not a JWS is an opaque token. With introspection
+configured it is introspected, and the introspection response acts as the token's
+claims; without, it is refused, as today.
 
-## Open questions
+A signed API key's snapshot (ADR-023) is what its owner's attributes were at minting. Per
+attribute, the implementor chooses whether the stored profile is re-read when the key is
+used, or the snapshot from minting stands. `snapshot` is the default because it keeps a
+signed key verifiable without any store, which is why ADR-023 has signed keys; `reread`
+is for attributes whose withdrawal must reach keys already minted. A hashed API key has no snapshot: its store
+entry's attributes are the credential's, like a token's claims.
 
-- Who writes profiles: the user (for `user_editable` attributes), admins, a sync job?
-  This meets ADR-025's delegation.
-- Is SCIM provisioning in scope? It is the standard way for an identity provider to
-  push users and their attributes before their first login.
-- Introspection and `userinfo` are a network call per new token. What happens when the
-  identity provider is slow or down?
+### The Cedar schema
+
+With an attribute schema, jenny generates Cedar's `User` entity type from it, in the
+authorizer's namespace when it has one (`in_namespace`, so `Shop::User`):
+`User in [Role]`, with `id: String`, an optional attribute for each one Cedar sees, and
+an optional `claimed` record of the `user_editable` ones Cedar sees. A service schema
+that also declares `User` in that namespace is refused at startup, so the two cannot
+disagree. ADR-011's
+rule still holds: with a schema, the principal carries only what `User` declares. System
+principals (ADR-033) are not resolved through the attribute schema; the service's own
+schema declares `System`, as today. Neither are principals restored from event headers
+(ADR-032): they carry an id and `act` only, and `RestoredCaller` stays their marker.
+
+## Decisions
+
+The questions this ADR left open, as answered on acceptance:
+
+1. **Opt-in.** Without `security.identity.attributes` nothing changes: every claim lands
+   flat in the principal, as today. With it, only declared attributes reach the
+   `Principal` and Cedar (plus `id`). `roles` is not special: a service that uses roles
+   declares it (`set<string>`).
+2. **Configuration** lives under `security.identity` (jenny-server's `security`
+   feature). `id` and `claimed` are reserved attribute names.
+3. **Provenance.** An attribute the user may set (`user_editable: true`) appears, as the
+   user set it, only as `principal.claimed.<name>`, never under `principal.<name>`, even
+   when no trusted source supplied one. Trusted sources (claims, introspection,
+   `userinfo`, certificate, admin-written profile) appear as `principal.<name>`.
+   `Principal` keeps claimed values in a separate map.
+4. **The port is `Profiles`**, over a `Profile` aggregate with two maps: `attributes`
+   (written by admins and sync jobs) and `claimed` (written by the user). jenny ships an
+   implementation over any `Store<Profile>` (Memory, Postgres, NATS KV).
+5. **Who writes profiles.**
+   - The user writes their own `user_editable` attributes, into `claimed`, through
+     `GET` and `PATCH <framework_path>/me/profile`, which Cedar gates with the actions
+     `"read-own-profile"` and `"write-own-profile"` on `Profile::"<id>"`. Its endpoint
+     group stays on the API listener even with a management one (ADR-020), as ADR-023's
+     `jwks` and `keys` do, because end users call it.
+   - Admins write `attributes` through a use case gated by `"write-profile"` on
+     `Profile::"<target>"`.
+   - Sync jobs use the port directly.
+   - Delegated writes within a scope wait for ADR-025.
+
+   A service schema that authorizes these declares `Profile` and the three actions, as
+   it declares `Service` for minting keys (ADR-023).
+6. **SCIM is out of scope.** It would be an adapter on the `Profiles` port, possibly
+   under its own ADR.
+7. **A slow or unavailable identity provider.** Each outbound source (`userinfo`,
+   introspection) has a timeout (default 2 s). A failure makes that source's attributes
+   absent, so a policy that needs one denies. Failures are cached for `failure_ttl`
+   (default 5 s), so a provider that is down is not asked on every request. Nothing is
+   served past its cache time. A source marked `required: true` fails authentication
+   with 503 instead. Introspection is always required, since without it an opaque token
+   cannot authenticate.
+8. **Opaque tokens.** A `Bearer` credential that is not a JWS is introspected (RFC 7662)
+   when introspection is configured, and refused as today otherwise. The introspection
+   response acts as the token's claims.
+9. **API keys.** Per attribute, `on_api_key: snapshot | reread` (default `snapshot`). A
+   minted key's snapshot keeps claimed values separate, so minting never turns a claimed
+   value into a trusted one.
+10. **Cedar schema.** The attribute schema generates the `User` entity type (`in
+    [Role]`, `id: String`, an optional attribute for each one Cedar can see, an optional
+    `claimed` record). A service schema that also declares `User` is refused.
+
+These keep ADR-023's signed-key snapshot (its `attrs`: the caller's `Principal` when
+minted over HTTP, the operator's `--attr` values from `keys mint`) and its certificate
+attributes as sources, and leave delegation to ADR-025.
 
 ## Consequences
 
 - Policies can rely on where an attribute came from.
 - Authentication may make outbound calls, which needs caching, timeouts and metrics
   (ADR-026).
-- The attribute schema becomes the one place that says what a principal can carry.
+- The attribute schema becomes the one place that says what a principal can carry, and
+  with it the `User` part of the Cedar schema is generated rather than written.
+- A service that turns the schema on must declare every claim its code or policies
+  read, `roles` included; an undeclared one disappears.
+- An identity provider that is down denies policies needing its attributes, and fails
+  authentication only for sources marked `required` and for opaque tokens.
+
+## Not built yet
+
+- SCIM provisioning (an adapter on `Profiles`).
+- OIDC discovery of the `userinfo` and introspection URLs: they are configured.
+- Delegated profile writes within a scope (ADR-025).
+- Events raised by profile changes.
+- A per-attribute provenance accessor in Rust: code sees attributes and claimed values
+  as two maps.
