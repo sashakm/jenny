@@ -215,13 +215,18 @@ fn note_links(server: &mut JennyServer) -> anyhow::Result<Arc<dyn NoteLinks>> {
     Ok(Arc::new(MemoryLinks::default()))
 }
 
-/// Who may do what, once keys are required. A `Writer` may use the notes API, an
-/// `Admin` may mint keys (`POST /j/keys`) and revoke anyone's (`DELETE /j/keys/{jti}`;
-/// an owner may always revoke their own).
+/// Who may do what, once keys are required. A `Writer` may use the notes API, anyone
+/// with a verified `example.com` email may read it, an `Admin` may mint keys
+/// (`POST /j/keys`) and revoke anyone's (`DELETE /j/keys/{jti}`; an owner may always
+/// revoke their own).
 #[cfg(feature = "security")]
 const POLICIES: &str = r#"
 @id("writers")
 permit (principal in Role::"Writer", action, resource in Adapter::"urn:my-notes");
+
+@id("readers")
+permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
+when { principal has email && principal.email like "*@example.com" };
 
 @id("minting")
 permit (principal in Role::"Admin", action == Action::"mint-key", resource);
@@ -247,6 +252,10 @@ type Gate = (Arc<dyn jenny::Authenticator>, Arc<dyn jenny::Authorizer>);
 /// a hashed one from `applications.my-notes.api_keys`. Cedar decides what it may do.
 /// Without, the API stays open, as in the rest of this example.
 ///
+/// With `security.identity.attributes` (see `config.yaml`), a principal carries only
+/// the attributes declared there: an `email` only when the key or token also says
+/// `email_verified: true`, so `readers` cannot be met with an unverified one.
+///
 /// The authenticator also gates `POST /j/keys`, and the authorizer reaches tasks and
 /// event handlers too, so this runs before any of them is registered.
 #[cfg(feature = "security")]
@@ -262,9 +271,13 @@ fn security(server: &mut JennyServer, config: &NotesConfig) -> anyhow::Result<Op
     if let Some(api_keys) = &config.api_keys {
         authentication = authentication.with_api_key_enabled(api_keys.auth_context_config()?);
     }
-    let authenticator: Arc<dyn jenny::Authenticator> = Arc::new(authentication);
-    let authorizer: Arc<dyn jenny::Authorizer> =
-        Arc::new(CedarAuthorizer::new(POLICIES)?.with_entities(ENTITIES)?);
+    // Without `security.identity`, this is `authentication` itself.
+    let authenticator = server.identity_authenticator(Arc::new(authentication));
+    let mut cedar = CedarAuthorizer::new(POLICIES)?;
+    if let Some(identity) = server.identity_schema() {
+        cedar = cedar.with_identity_schema(identity)?;
+    }
+    let authorizer: Arc<dyn jenny::Authorizer> = Arc::new(cedar.with_entities(ENTITIES)?);
     server.with_authenticator(authenticator.clone());
     server.with_authorizer(authorizer.clone())?;
     Ok(Some((authenticator, authorizer)))
