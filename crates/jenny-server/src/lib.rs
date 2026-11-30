@@ -31,6 +31,10 @@
 //!   `JennyServer::with_authenticator`, the `keys mint` subcommand, and with
 //!   `security.signed_keys.revocation` a revocation list in memory, Postgres or NATS,
 //!   refreshed on an interval, `DELETE …/keys/{jti}` and `keys revoke` (`keys`, ADR-023).
+//! - **Identity attributes** — with `security`, the attribute schema from
+//!   `security.identity.attributes`, checked at startup (`JennyServer::identity_schema`),
+//!   and `JennyServer::identity_authenticator`, which resolves principals through it
+//!   (ADR-024).
 //! - **Scheduling** — [`ScheduledTask`](jenny_core::task::ScheduledTask)s driven in the
 //!   background, each run as `System[<service_name>/tasks]` with the
 //!   [authorizer](JennyServer::with_authorizer) (ADR-033); with `tasks.lease`, each slot
@@ -90,9 +94,6 @@ pub mod tls;
 #[cfg(feature = "persistence")]
 #[doc(inline)]
 pub use config::PersistenceConfig;
-#[cfg(feature = "security")]
-#[doc(inline)]
-pub use config::SecurityConfig;
 pub use config::{
     BasicAuthConfig, ConfigSource, DEFAULT_BODY_LIMIT, DEFAULT_CONFIG_PATH, DEFAULT_ENV_PREFIX,
     DEFAULT_EVENT_BUFFER, DEFAULT_FRAMEWORK_PATH, DEFAULT_LEASE_TTL_SECONDS,
@@ -101,6 +102,9 @@ pub use config::{
     ManagementConfig, MessagingConfig, MetricsEndpointConfig, ServerArgs, ServerConfig,
     SystemConfig, TasksConfig,
 };
+#[cfg(feature = "security")]
+#[doc(inline)]
+pub use config::{IdentityConfig, SecurityConfig};
 pub use context::ServerContext;
 pub use health::{CheckReport, FRAMEWORK_VERSION, HealthCheck, HealthRegistry, Reachable};
 #[cfg(feature = "telemetry-prometheus")]

@@ -84,6 +84,9 @@ pub struct JennyServer {
     /// What the mint endpoint authenticates its callers with.
     #[cfg(feature = "security")]
     authenticator: Option<Arc<dyn jenny_core::port::outbound::Authenticator>>,
+    /// From `security.identity.attributes`, validated when the configuration loaded.
+    #[cfg(feature = "security")]
+    identity_schema: Option<Arc<jenny_security::IdentitySchema>>,
     /// Where `security.signed_keys.revocation` keeps its list, once `bind` built it.
     #[cfg(feature = "security")]
     revocation_store: Option<RevocationStoreHandle>,
@@ -469,6 +472,8 @@ impl JennyServer {
             .transpose()
             .map_err(|e| anyhow::anyhow!("invalid `security.signed_keys`: {e}"))?
             .map(Arc::new);
+        #[cfg(feature = "security")]
+        let identity_schema = config.security.identity.attributes.clone().map(Arc::new);
         Ok(Self {
             service,
             config,
@@ -498,6 +503,8 @@ impl JennyServer {
             signed_keys,
             #[cfg(feature = "security")]
             authenticator: None,
+            #[cfg(feature = "security")]
+            identity_schema,
             #[cfg(feature = "security")]
             revocation_store: None,
         })
@@ -559,10 +566,43 @@ impl JennyServer {
         self.signed_keys.clone()
     }
 
+    /// The identity attribute schema from `security.identity.attributes` (ADR-024), or
+    /// `None` without one. Give it to
+    /// [`CedarAuthorizer::with_identity_schema`](jenny_security::CedarAuthorizer::with_identity_schema)
+    /// before `with_schema`, so that Cedar's `User` type is generated from it.
+    #[cfg(feature = "security")]
+    pub fn identity_schema(&self) -> Option<&Arc<jenny_security::IdentitySchema>> {
+        self.identity_schema.as_ref()
+    }
+
+    /// `authenticator`, resolving the principals it returns through
+    /// `security.identity.attributes` when that is configured: the declared attributes
+    /// from their sources, and nothing else (an
+    /// [`IdentityAuthenticator`](jenny_security::IdentityAuthenticator)). Without the
+    /// section, `authenticator` itself, so principals are exactly as it makes them.
+    ///
+    /// Wrap the authenticator once, and give the result to the REST adapters'
+    /// `Authentication` layer and to [`with_authenticator`](Self::with_authenticator)
+    /// alike; wrapped twice, the second pass would see only the declared attributes.
+    #[cfg(feature = "security")]
+    pub fn identity_authenticator(
+        &self,
+        authenticator: Arc<dyn jenny_core::port::outbound::Authenticator>,
+    ) -> Arc<dyn jenny_core::port::outbound::Authenticator> {
+        match &self.identity_schema {
+            Some(schema) => Arc::new(jenny_security::IdentityAuthenticator::new(
+                authenticator,
+                schema.clone(),
+            )),
+            None => authenticator,
+        }
+    }
+
     /// What the framework's own authenticated endpoint, `POST <framework_path>/keys`,
     /// authenticates its callers with. Usually the same authenticator the REST
-    /// adapters use. Without it, and an [authorizer](Self::with_authorizer), keys are
-    /// not minted over HTTP.
+    /// adapters use, wrapped by [`identity_authenticator`](Self::identity_authenticator).
+    /// Without it, and an [authorizer](Self::with_authorizer), keys are not minted over
+    /// HTTP.
     #[cfg(feature = "security")]
     pub fn with_authenticator(
         &mut self,
@@ -1230,6 +1270,8 @@ impl JennyServer {
             signed_keys,
             #[cfg(feature = "security")]
             authenticator,
+            #[cfg(feature = "security")]
+                identity_schema: _,
             #[cfg(feature = "security")]
             revocation_store,
         } = self;
