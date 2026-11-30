@@ -232,7 +232,8 @@ macro_rules! resource_template {
 /// Plan a whole new project.
 ///
 /// `jenny_checkout` is the jenny checkout a `--jenny-path` project depends on, which the
-/// dev container must mount to build it.
+/// dev container must mount to build it. `dev_tls` asks for the dev PKI (ADR-034), which
+/// is only generated when there is NATS or Postgres to talk TLS to.
 pub fn plan_project(
     root: impl Into<PathBuf>,
     project: &ProjectNames,
@@ -240,8 +241,10 @@ pub fn plan_project(
     features: &Features,
     jenny_dependency: &str,
     jenny_checkout: Option<&Path>,
+    dev_tls: bool,
 ) -> Result<Plan> {
     let mut plan = Plan::new(root);
+    let dev_tls = dev_tls && (features.has("messaging") || features.has("persistence"));
     let mut bindings = with_resource(base_bindings(project, features), resource)
         .set("jenny_features", features.cargo_list())
         .set("jenny_dependency", jenny_dependency)
@@ -252,7 +255,8 @@ pub fn plan_project(
                 .iter()
                 .any(|feature| features.has(feature)),
         )
-        .flag("jenny_path", jenny_checkout.is_some());
+        .flag("jenny_path", jenny_checkout.is_some())
+        .flag("dev_tls", dev_tls);
     if let Some(checkout) = jenny_checkout {
         bindings = bindings.set("jenny_path", checkout.display().to_string());
     }
@@ -296,6 +300,26 @@ pub fn plan_project(
         ),
     ] {
         plan.add(path, render(source, &bindings)?);
+    }
+
+    // The dev PKI's committed pieces, mounted read-only by compose.yaml.
+    if dev_tls {
+        plan.add(
+            "deploy/dev/certs.sh",
+            render(project_template!("dev_certs.sh.tmpl"), &bindings)?,
+        );
+        if features.has("messaging") {
+            plan.add(
+                "deploy/dev/nats.conf",
+                render(project_template!("dev_nats.conf.tmpl"), &bindings)?,
+            );
+        }
+        if features.has("persistence") {
+            plan.add(
+                "deploy/dev/postgres-tls.sh",
+                render(project_template!("dev_postgres_tls.sh.tmpl"), &bindings)?,
+            );
+        }
     }
 
     // The module files a resource declares itself into.
@@ -446,6 +470,7 @@ mod tests {
             &Features::default(),
             "version = \"0.1\"",
             None,
+            true,
         )
         .unwrap();
 
@@ -490,6 +515,7 @@ mod tests {
                 &features,
                 "version = \"0.1\"",
                 None,
+                true,
             )
             .unwrap();
             assert!(
@@ -542,6 +568,7 @@ mod tests {
 
     #[test]
     fn compose_runs_the_app_under_a_profile_against_the_dependencies_by_name() {
+        // `--no-dev-tls`: the plaintext dependencies; the dev PKI has a test of its own.
         let plan = plan_project(
             "/tmp/does-not-matter",
             &project(),
@@ -549,6 +576,7 @@ mod tests {
             &all_features(),
             "version = \"0.1\"",
             None,
+            false,
         )
         .unwrap();
         let compose = plan.contents("compose.yaml").unwrap();
@@ -613,6 +641,167 @@ mod tests {
             services,
             "\"postgres\",\"nats\",\"objects\",\"objects-bucket\",\"otel-collector\",\"app\""
         );
+
+        for absent in ["  step-ca:", "  certs:", "sslmode", "tls://", "TLS__"] {
+            assert!(!compose.contains(absent), "{absent} in\n{compose}");
+        }
+        assert!(!plan.paths().iter().any(|p| p.starts_with("deploy")));
+        let justfile = plan.contents("justfile").unwrap();
+        assert!(!justfile.contains("sslmode"), "{justfile}");
+        assert!(
+            justfile.contains("NATS__URL=nats://localhost:4222 "),
+            "{justfile}"
+        );
+    }
+
+    /// The `services:` entry named `service`, up to the next blank line.
+    fn compose_service<'a>(compose: &'a str, service: &str) -> &'a str {
+        compose
+            .split("\n\n")
+            .find(|block| block.lines().any(|line| line == format!("  {service}:")))
+            .unwrap_or_else(|| panic!("no {service} in\n{compose}"))
+    }
+
+    #[test]
+    fn the_dev_environment_talks_tls_to_nats_and_postgres_by_default() {
+        let plan = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &all_features(),
+            "version = \"0.1\"",
+            None,
+            true,
+        )
+        .unwrap();
+        let compose = plan.contents("compose.yaml").unwrap();
+        assert!(!compose.contains("{{"), "{compose}");
+
+        let app = compose_service(compose, "app");
+        for expected in [
+            "@postgres:5432/my_notes?sslmode=verify-full&sslrootcert=.dev/certs/app/ca.crt\n",
+            "JENNY__MESSAGING__NATS__URL: tls://nats:4222\n",
+            "JENNY__MESSAGING__NATS__TLS__CA: .dev/certs/app/ca.crt\n",
+            "JENNY__MESSAGING__NATS__TLS__CERT: .dev/certs/app/tls.crt\n",
+            "JENNY__MESSAGING__NATS__TLS__KEY: .dev/certs/app/tls.key\n",
+            "      certs:\n        condition: service_completed_successfully\n",
+            "      certs-renew:\n        condition: service_started\n",
+        ] {
+            assert!(app.contains(expected), "{expected:?} in\n{app}");
+        }
+
+        let step_ca = compose_service(compose, "step-ca");
+        for expected in [
+            "    image: smallstep/step-ca:0.",
+            "DOCKER_STEPCA_INIT_NAME: my-notes\n",
+            "DOCKER_STEPCA_INIT_DNS_NAMES: step-ca,localhost\n",
+            "DOCKER_STEPCA_INIT_PROVISIONER_NAME: dev\n",
+            "DOCKER_STEPCA_INIT_PASSWORD_FILE: /pki/password\n",
+            "\"maxTLSCertDuration\": \"720h\"",
+            "      - step-ca-data:/home/step\n",
+            "      - \"127.0.0.1:9443:9443\"\n",
+            "    healthcheck:\n",
+        ] {
+            assert!(step_ca.contains(expected), "{expected:?} in\n{step_ca}");
+        }
+        assert!(compose.contains("\n  step-ca-data:\n"), "a named volume");
+
+        let certs = compose_service(compose, "certs");
+        assert!(certs.contains("condition: service_healthy"), "{certs}");
+        assert!(certs.contains("./.dev/certs:/certs\n"), "{certs}");
+        assert!(!certs.contains("profiles"), "runs on every `up`: {certs}");
+        let renew = compose_service(compose, "certs-renew");
+        for expected in [
+            "    profiles: [app]\n",
+            "      - --daemon\n",
+            "./.dev/certs/app:/certs",
+        ] {
+            assert!(renew.contains(expected), "{expected:?} in\n{renew}");
+        }
+
+        let nats = compose_service(compose, "nats");
+        assert!(nats.contains("./deploy/dev/nats.conf:"), "{nats}");
+        assert!(
+            nats.contains("condition: service_completed_successfully"),
+            "{nats}"
+        );
+        let postgres = compose_service(compose, "postgres");
+        assert!(postgres.contains("/deploy/postgres-tls.sh"), "{postgres}");
+        assert!(
+            postgres.contains("shared_preload_libraries=age"),
+            "the graph image keeps its preload: {postgres}"
+        );
+
+        let conf = plan.contents("deploy/dev/nats.conf").unwrap();
+        for expected in [
+            "verify_and_map: true",
+            "user: \"my-notes\"",
+            "\"my-notes.>\"",
+        ] {
+            assert!(conf.contains(expected), "{expected:?} in\n{conf}");
+        }
+        assert!(!conf.contains("no_auth_user"), "no anonymous access");
+        let script = plan.contents("deploy/dev/certs.sh").unwrap();
+        for expected in [
+            "issue nats nats 720h nats localhost 127.0.0.1\n",
+            "issue postgres postgres 720h postgres localhost 127.0.0.1\n",
+            "issue app my-notes 1h my-notes\n",
+        ] {
+            assert!(script.contains(expected), "{expected:?} in\n{script}");
+        }
+        let postgres_tls = plan.contents("deploy/dev/postgres-tls.sh").unwrap();
+        assert!(postgres_tls.contains("hostssl all"), "{postgres_tls}");
+        assert!(
+            !postgres_tls.contains("\nhost "),
+            "no plaintext from other hosts"
+        );
+
+        let justfile = plan.contents("justfile").unwrap();
+        assert!(justfile.contains("sslmode=verify-full&sslrootcert=.dev/certs/app/ca.crt"));
+        assert!(
+            justfile.contains("NATS__URL=tls://localhost:4222 "),
+            "{justfile}"
+        );
+        let config = plan.contents("config.yaml").unwrap();
+        assert!(config.contains("tls://nats:4222"), "{config}");
+        let readme = plan.contents("README.md").unwrap();
+        for expected in ["step certificate install", "cert-manager", "plain HTTP"] {
+            assert!(readme.contains(expected), "{expected:?} in the README");
+        }
+    }
+
+    #[test]
+    fn the_dev_pki_comes_only_with_something_to_talk_tls_to() {
+        for (features, nats, postgres) in [
+            ("messaging", true, false),
+            ("persistence", false, true),
+            ("objects,security,telemetry", false, false),
+        ] {
+            let plan = plan_project(
+                "/tmp/does-not-matter",
+                &project(),
+                &resource(),
+                &Features::parse(&[features.to_string()]).unwrap(),
+                "version = \"0.1\"",
+                None,
+                true,
+            )
+            .unwrap();
+            let compose = plan.contents("compose.yaml").unwrap();
+            let paths = plan.paths();
+            let has = |path: &str| paths.iter().any(|p| *p == Path::new(path));
+            assert_eq!(
+                compose.contains("  step-ca:\n"),
+                nats || postgres,
+                "{features}"
+            );
+            assert_eq!(has("deploy/dev/certs.sh"), nats || postgres, "{features}");
+            assert_eq!(has("deploy/dev/nats.conf"), nats, "{features}");
+            assert_eq!(has("deploy/dev/postgres-tls.sh"), postgres, "{features}");
+            let script = plan.contents("deploy/dev/certs.sh").unwrap_or_default();
+            assert_eq!(script.contains("issue nats "), nats, "{features}");
+            assert_eq!(script.contains("issue postgres "), postgres, "{features}");
+        }
     }
 
     #[test]
@@ -624,12 +813,17 @@ mod tests {
             &Features::default(),
             "version = \"0.1\"",
             None,
+            true,
         )
         .unwrap();
         let compose = plan.contents("compose.yaml").unwrap();
         assert!(compose.contains("  app:\n"), "{compose}");
         assert!(!compose.contains("depends_on"), "{compose}");
         assert!(!compose.contains("  postgres:"), "{compose}");
+        assert!(
+            !compose.contains("  step-ca:"),
+            "nothing to talk TLS to: {compose}"
+        );
         let devcontainer = plan.contents(".devcontainer/devcontainer.json").unwrap();
         assert!(devcontainer.contains("\"runServices\": [\n    \"app\"\n  ]"));
     }
@@ -644,6 +838,7 @@ mod tests {
             &Features::default(),
             "path = \"/work/jenny/crates/jenny\"",
             Some(checkout),
+            true,
         )
         .unwrap();
         let compose = plan.contents("compose.yaml").unwrap();
@@ -662,6 +857,7 @@ mod tests {
             &Features::default(),
             "version = \"0.1\"",
             None,
+            true,
         )
         .unwrap();
         assert!(
@@ -681,6 +877,7 @@ mod tests {
             &all_features(),
             "version = \"0.1\"",
             None,
+            true,
         )
         .unwrap();
         let justfile = plan.contents("justfile").unwrap();

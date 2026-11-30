@@ -13,8 +13,29 @@ run:
 {{#if persistence}}
 
 # Run against the Postgres from `just up`; `/j/health/ready` then reports it.
+{{#if dev_tls}}
+# Over TLS, verifying its certificate against the dev CA's root.
+run-postgres:
+    JENNY__PERSISTENCE__POSTGRES__URL='postgres://{{project_snake}}:{{project_snake}}@localhost:5432/{{project_snake}}?sslmode=verify-full&sslrootcert=.dev/certs/app/ca.crt' cargo run -- --config-path config.yaml
+{{else}}
 run-postgres:
     JENNY__PERSISTENCE__POSTGRES__URL=postgres://{{project_snake}}:{{project_snake}}@localhost:5432/{{project_snake}} cargo run -- --config-path config.yaml
+{{/if}}
+{{/if}}
+{{#if messaging}}
+
+# Run against the NATS from `just up`: key-value stores and the gateway use it, and
+# `/j/health/ready` reports it.
+{{#if dev_tls}}
+# Mutual TLS, with the app's certificate from .dev/certs/app/. It lives an hour: for
+# longer runs, `docker compose up -d certs-renew` renews it in place, and the service
+# picks the new one up.
+run-nats:
+    JENNY__MESSAGING__NATS__URL=tls://localhost:4222 JENNY__MESSAGING__NATS__TLS__CA=.dev/certs/app/ca.crt JENNY__MESSAGING__NATS__TLS__CERT=.dev/certs/app/tls.crt JENNY__MESSAGING__NATS__TLS__KEY=.dev/certs/app/tls.key cargo run -- --config-path config.yaml
+{{else}}
+run-nats:
+    JENNY__MESSAGING__NATS__URL=nats://localhost:4222 cargo run -- --config-path config.yaml
+{{/if}}
 {{/if}}
 {{#if objects}}
 
@@ -25,11 +46,20 @@ run-objects:
 {{/if}}
 
 # Development dependencies (Postgres, collector, ...), for `just run` on the host.
+{{#if dev_tls}}
+# Also issues their certificates, and the app's, into .dev/certs/.
+{{/if}}
 up:
     docker compose up -d
 
+{{#if dev_tls}}
+# `--profile app`: also a `certs-renew` started for a service on the host.
+down:
+    docker compose --profile app down -v
+{{else}}
 down:
     docker compose down -v
+{{/if}}
 
 # The service in a container too, restarted on every change; Ctrl-C stops it all.
 # `cargo jenny dev` does the same and finds podman as well. `env` rather than a shell

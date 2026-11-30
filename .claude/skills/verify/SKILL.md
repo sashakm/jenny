@@ -31,7 +31,7 @@ Then add whatever the change touched:
 | `crates/cargo-jenny/templates/**` or `crates/cargo-jenny/src/**` | `just test-cli` | templates are only checked by generating from them |
 | a template inside `{{#if <feature>}}`, or the feature list in `scaffold.rs` | `just test-cli-features` | `test-cli` generates the default features only |
 | `crates/cargo-jenny/templates/project/Containerfile.tmpl` or `dockerignore.tmpl` | `just test-image` (docker) | builds the generated image, default and all features, and probes it read-only |
-| `crates/cargo-jenny/templates/project/compose.yaml.tmpl`, `Containerfile.tmpl`, `devcontainer.json.tmpl`, or `crates/cargo-jenny/src/dev.rs` | `just test-dev-env` (docker, slow) | runs `cargo jenny dev` on an all-features project: readiness with every backend, a restart on an edit, `--down` |
+| `crates/cargo-jenny/templates/project/compose.yaml.tmpl`, `Containerfile.tmpl`, `devcontainer.json.tmpl`, `dev_*.tmpl` (the dev PKI), or `crates/cargo-jenny/src/dev.rs` | `just test-dev-env` (docker, slow) | runs `cargo jenny dev` on an all-features project, with `--no-dev-tls` and with the dev PKI: readiness with every backend, TLS enforced, certificate rotation, a restart on an edit, `--down` |
 | any `Cargo.toml` (dependency, version, feature) | `just package`, `just msrv` | crates.io packaging and the declared `rust-version` |
 | a new cargo feature or `#[cfg(feature = …)]` | add it to the lists in the `features` recipe | `--all-features` hides combination bugs |
 | `examples/basic/**` | `cargo test --example basic --features server` | the example's end-to-end test boots the real composition root |

@@ -84,6 +84,12 @@ test-cli:
   "$root/target/debug/cargo-jenny" jenny new scaffolded --resource note \
       --path "$workdir/scaffolded" --jenny-path "$root"
   compose_config "$workdir/scaffolded"
+  # With dependencies, the dev PKI (the default) and `--no-dev-tls` must both parse.
+  for flags in "" --no-dev-tls; do
+    "$root/target/debug/cargo-jenny" jenny new tls-check --features persistence,messaging \
+        --path "$workdir/tls-check${flags}" --jenny-path "$root" $flags >/dev/null
+    compose_config "$workdir/tls-check${flags}"
+  done
   cd "$workdir/scaffolded"
   cargo test
   "$root/target/debug/cargo-jenny" jenny add resource order
@@ -123,6 +129,12 @@ test-cli-features:
     compose_config "$workdir/$name"
     (cd "$workdir/$name" && cargo test && cargo clippy --all-targets -- -D warnings)
   done
+  # The same files without the dev PKI parse too; their Rust is the same, so no build,
+  # and the all-features project has every block `--no-dev-tls` changes.
+  "$root/target/debug/cargo-jenny" jenny new svc-plain \
+      --features persistence,graph,messaging,objects,security,swagger-ui,telemetry \
+      --path "$workdir/svc-plain" --jenny-path "$root" --no-dev-tls
+  compose_config "$workdir/svc-plain"
 
 # Build the generated Containerfile and prove the image serves (ADR-027): one project
 # with the default features, one with all of them. The runtime image runs as CI and a
@@ -216,35 +228,50 @@ test-image:
 # all-features project with `--jenny-path`, `cargo jenny dev --no-follow`, then
 # `/j/health/ready` must report Postgres, NATS and the object store, and an edit to
 # config.yaml must restart the service (seen in its startup log line, which prints the
-# greeting). A compose project name of its own, and a `compose.override.yaml` that
-# publishes the app's port on a free one and no other, so a dev environment already
-# running does not collide. The project goes under `target/`, where a sandboxed docker
-# can bind-mount from; the scaffold writes no collector configuration, so a minimal one
-# is added. Slow: the first build compiles the project and jenny inside the dev image,
-# which is removed afterwards with the volumes.
+# greeting). First with `--no-dev-tls` (plaintext dependencies), then with the default
+# dev PKI, which must also: issue certificates that verify against the dev CA's root,
+# refuse plaintext NATS and Postgres from another container, and, once the app's client
+# certificate is force-renewed, have the service reconnect, stay ready and keep
+# publishing events. Both projects share a compose project name of their own (the first
+# is stopped, keeping its volumes, so the second reuses its build), and a
+# `compose.override.yaml` that publishes the app's port on a free one and no other, so
+# a dev environment already running does not collide. The projects go under `target/`,
+# where a sandboxed docker can bind-mount from; the scaffold writes no collector
+# configuration, so a minimal one is added. Slow: the first build compiles the project
+# and jenny inside the dev image, which is removed afterwards with the volumes.
 [doc('start a generated project with cargo jenny dev and probe it, then edit it (docker, slow)')]
 test-dev-env:
   #!/usr/bin/env bash
   set -euo pipefail
   root="$(pwd)"
   workdir="$root/target/test-dev-env-$$"
-  dir="$workdir/svc"
   cli="$root/target/debug/cargo-jenny"
   export COMPOSE_PROJECT_NAME="jenny-test-dev-env-$$"
+  network="${COMPOSE_PROJECT_NAME}_default"
+  nats_box=natsio/nats-box:0.18.1
   cleanup() {
     set +e
-    if [ -f "$dir/compose.yaml" ]; then
-      (cd "$dir" && "$cli" jenny dev --down >/dev/null 2>&1)
-      (cd "$dir" && docker compose --profile app down --volumes --remove-orphans --rmi local >/dev/null 2>&1)
-    fi
-    rm -rf "$workdir"
+    for dir in "$workdir/tls/svc" "$workdir/plain/svc"; do
+      if [ -f "$dir/compose.yaml" ]; then
+        (cd "$dir" && "$cli" jenny dev --down >/dev/null 2>&1)
+        (cd "$dir" && docker compose --profile app down --volumes --remove-orphans --rmi local >/dev/null 2>&1)
+      fi
+    done
+    # Files the dev PKI wrote are yours, but a failed run may leave root-owned ones.
+    rm -rf "$workdir" 2>/dev/null || docker run --rm --user 0 -v "$root/target:/target" --entrypoint rm \
+        smallstep/step-cli:0.30.2 -rf "/target/${workdir##*/}" >/dev/null 2>&1
   }
   trap cleanup EXIT
   cargo build -p cargo-jenny
-  mkdir -p "$workdir"
-  "$cli" jenny new svc --features persistence,graph,messaging,objects,security,swagger-ui,telemetry \
-      --path "$dir" --jenny-path "$root"
-  cat > "$dir/otel-collector.yaml" <<'YAML'
+
+  # generate <dir> [flags]: an all-features project with the collector config and the
+  # override described above.
+  generate() {
+    local dir="$1"
+    shift
+    "$cli" jenny new svc --features persistence,graph,messaging,objects,security,swagger-ui,telemetry \
+        --path "$dir" --jenny-path "$root" "$@"
+    cat > "$dir/otel-collector.yaml" <<'YAML'
   receivers:
     otlp:
       protocols:
@@ -258,31 +285,30 @@ test-dev-env:
       logs: { receivers: [otlp], exporters: [debug] }
       metrics: { receivers: [otlp], exporters: [debug] }
   YAML
-  # compose reads compose.override.yaml because `cargo jenny dev` passes no `-f`;
-  # `!override` and `!reset` need compose 2.24.4 or later.
-  {
-    echo "services:"
-    echo "  app:"
-    echo "    ports: !override [\"127.0.0.1::8000\"]"
-    # A proxy the docker client hands to containers by a name only the host resolves
-    # (the sandbox's) is reachable from the build on the host's network, and from the
-    # running app through an extra hosts entry. A plain network needs neither.
-    proxy="$(docker info -f '{{{{.HTTPSProxy}}' 2>/dev/null | sed -E 's#^[a-z]+://([^@/]*@)?([^:/]+).*#\2#')"
-    if [ -n "$proxy" ] && ! [[ "$proxy" =~ ^[0-9.]+$ ]] && address="$(getent hosts "$proxy" | awk '{print $1; exit}')" && [ -n "$address" ]; then
-      echo "    build: { network: host }"
-      echo "    extra_hosts: [\"$proxy:$address\"]"
-    fi
-    for service in postgres nats objects otel-collector; do
-      echo "  $service:"
-      echo "    ports: !reset []"
-    done
-  } > "$dir/compose.override.yaml"
-  cd "$dir"
-  docker compose --profile app config --quiet
+    # compose reads compose.override.yaml because `cargo jenny dev` passes no `-f`;
+    # `!override` and `!reset` need compose 2.24.4 or later.
+    {
+      echo "services:"
+      echo "  app:"
+      echo "    ports: !override [\"127.0.0.1::8000\"]"
+      # A proxy the docker client hands to containers by a name only the host resolves
+      # (the sandbox's) is reachable from the build on the host's network, and from the
+      # running app through an extra hosts entry. A plain network needs neither.
+      proxy="$(docker info -f '{{{{.HTTPSProxy}}' 2>/dev/null | sed -E 's#^[a-z]+://([^@/]*@)?([^:/]+).*#\2#')"
+      if [ -n "$proxy" ] && ! [[ "$proxy" =~ ^[0-9.]+$ ]] && address="$(getent hosts "$proxy" | awk '{print $1; exit}')" && [ -n "$address" ]; then
+        echo "    build: { network: host }"
+        echo "    extra_hosts: [\"$proxy:$address\"]"
+      fi
+      for service in postgres nats objects otel-collector step-ca; do
+        # step-ca exists only with the dev PKI; compose refuses an override of nothing.
+        [ "$service" = step-ca ] && ! grep -q '^  step-ca:' "$dir/compose.yaml" && continue
+        echo "  $service:"
+        echo "    ports: !reset []"
+      done
+    } > "$dir/compose.override.yaml"
+    (cd "$dir" && docker compose --profile app config --quiet)
+  }
 
-  echo "==> cargo jenny dev --no-follow"
-  "$cli" jenny dev --no-follow
-  port="$(docker compose port app 8000 | sed 's/.*://')"
   ready() {
     local deadline=$((SECONDS + $1)) body
     while [ "$SECONDS" -lt "$deadline" ]; do
@@ -301,12 +327,83 @@ test-dev-env:
     echo "/j/health/ready did not answer within $1 s" >&2
     return 1
   }
-  body="$(ready 2400)"
-  echo "$body"
-  for check in postgres nats objects; do
-    grep -qE "\"name\":\"$check\",\"kind\":\"[a-z]+\",\"status\":\"up\"" <<<"$body" \
-        || { echo "readiness does not report $check up" >&2; exit 1; }
+
+  # start: `cargo jenny dev --no-follow` in the current project, until every backend is up.
+  start() {
+    echo "==> cargo jenny dev --no-follow ($1)"
+    "$cli" jenny dev --no-follow
+    port="$(docker compose port app 8000 | sed 's/.*://')"
+    body="$(ready 2400)"
+    echo "$body"
+    for check in postgres nats objects; do
+      grep -qE "\"name\":\"$check\",\"kind\":\"[a-z]+\",\"status\":\"up\"" <<<"$body" \
+          || { echo "readiness does not report $check up ($1)" >&2; exit 1; }
+    done
+  }
+
+  # Files the service, cargo and the dev PKI wrote into the bind mount are the invoking user's.
+  owned() {
+    if found="$(find . -not -user "$(id -u)" -print -quit)" && [ -n "$found" ]; then
+      echo "$found is not owned by $(id -u)" >&2
+      exit 1
+    fi
+  }
+
+  # publish <name>: create a resource; its event must reach the service's listener.
+  publish() {
+    curl -sf -o /dev/null -X POST -H 'content-type: application/json' \
+        -d "{\"name\":\"$1\"}" "http://127.0.0.1:$port/api/items" \
+        || { echo "POST /api/items failed" >&2; exit 1; }
+    for attempt in $(seq 1 30); do
+      docker compose logs app 2>/dev/null | grep 'domain event' | grep -q "$1" && return 0
+      sleep 1
+    done
+    docker compose logs app | tail -30
+    echo "no domain event for $1" >&2
+    exit 1
+  }
+
+  mkdir -p "$workdir"
+
+  echo "==> --no-dev-tls: plaintext dependencies"
+  generate "$workdir/plain/svc" --no-dev-tls
+  cd "$workdir/plain/svc"
+  ! grep -q '^  step-ca:' compose.yaml || { echo "--no-dev-tls still has step-ca" >&2; exit 1; }
+  start plain
+  publish "plain-$$"
+  owned
+  # Stopped, not removed: the TLS project below reuses the image and the build volumes.
+  docker compose --profile app down
+
+  echo "==> the default: the dev PKI"
+  generate "$workdir/tls/svc"
+  cd "$workdir/tls/svc"
+  start tls
+
+  echo "==> every certificate verifies against the dev CA's root"
+  for name in nats postgres app; do
+    docker compose run --rm --no-deps --entrypoint step certs \
+        certificate verify "/certs/$name/tls.crt" --roots "/certs/$name/ca.crt"
   done
+
+  echo "==> plaintext and certificate-less clients are refused"
+  nats_box() {
+    docker run --rm --network "$network" -e NO_PROXY='*' -v "$PWD/.dev/certs/app:/certs:ro" \
+        "$nats_box" nats --timeout 5s "$@" 2>&1
+  }
+  # The server requires TLS, so the client upgrades, and fails without the dev root.
+  out="$(nats_box --server nats://nats:4222 rtt || true)"
+  grep -q 'certificate' <<<"$out" || { echo "plaintext NATS was not refused: $out" >&2; exit 1; }
+  out="$(nats_box --server tls://nats:4222 --tlsca /certs/ca.crt rtt || true)"
+  grep -q 'certificate required' <<<"$out" || { echo "NATS without a certificate: $out" >&2; exit 1; }
+  nats_box --server tls://nats:4222 --tlsca /certs/ca.crt --tlscert /certs/tls.crt \
+      --tlskey /certs/tls.key pub svc.test-dev-env hello >/dev/null
+  out="$(docker compose run --rm --no-deps -e PGPASSWORD=svc --entrypoint psql postgres \
+      "host=postgres user=svc dbname=svc sslmode=disable" -c 'select 1' 2>&1 || true)"
+  grep -q 'no pg_hba.conf entry' <<<"$out" || { echo "plaintext Postgres was not refused: $out" >&2; exit 1; }
+  docker compose run --rm --no-deps -e PGPASSWORD=svc -v "$PWD/.dev/certs/app:/client:ro" \
+      --entrypoint psql postgres \
+      "host=postgres user=svc dbname=svc sslmode=verify-full sslrootcert=/client/ca.crt" -tAc 'select 1' >/dev/null
 
   echo "==> edit config.yaml: the watcher must restart the service"
   greeting="restarted by test-dev-env $$"
@@ -322,11 +419,31 @@ test-dev-env:
     sleep 5
   done
   ready 300 >/dev/null
-  # Files the service and cargo wrote into the bind mount are the invoking user's.
-  if found="$(find "$dir" -not -user "$(id -u)" -print -quit)" && [ -n "$found" ]; then
-    echo "$found is not owned by $(id -u)" >&2
-    exit 1
-  fi
+
+  echo "==> rotation: force-renew the app's client certificate"
+  serial() {
+    docker compose run --rm --no-deps --entrypoint step certs \
+        certificate inspect /certs/app/tls.crt --format json | sed -n 's/.*"serial_number": *"\([^"]*\)".*/\1/p' | head -n1
+  }
+  before="$(serial)"
+  # Only a reconnect after this renewal counts, not the sidecar's own an hour in.
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  docker compose --profile app run --rm --no-deps certs-renew step ca renew --force \
+      --ca-url https://step-ca:9443 --root /certs/ca.crt /certs/tls.crt /certs/tls.key
+  after="$(serial)"
+  [ -n "$after" ] && [ "$before" != "$after" ] || { echo "the serial did not change: $before" >&2; exit 1; }
+  echo "serial $before -> $after"
+  # jenny looks at the files every 30 s (`refresh_interval`) and reconnects.
+  for attempt in $(seq 1 24); do
+    docker compose logs --since "$since" app 2>/dev/null | grep -q 'NATS credential files rotated' && break
+    [ "$attempt" = 24 ] && { docker compose logs app | tail -30; echo "the service never reconnected" >&2; exit 1; }
+    sleep 5
+  done
+  body="$(ready 120)"
+  grep -qE '"name":"nats","kind":"[a-z]+","status":"up"' <<<"$body" \
+      || { echo "NATS is not up after the rotation: $body" >&2; exit 1; }
+  publish "rotated-$$"
+  owned
 
   echo "==> cargo jenny dev --down"
   "$cli" jenny dev --down
