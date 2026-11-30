@@ -216,6 +216,31 @@ persistence:
 #     #   refresh_interval: 30s
 #     #   max_staleness: 5m
 #     #   on_stale: closed              # or open
+#
+# Identity attributes (ADR-024): what a principal carries, and where each attribute
+# comes from. Unset, every claim of a token lands in the principal, and in Cedar. Set,
+# only these do (plus `id`), each from the first source that is present, whose `if`
+# claim is `true`, and whose value has the declared type; a mismatch is logged at
+# `warn` and the next source tried. Types are Cedar's: string, long, bool,
+# { set: <type> }, { record: { <field>: <type> } }, { entity: <EntityType> }.
+# A `user_editable` attribute is what the user says about themselves: only ever
+# `principal.claimed.<name>`, never `principal.<name>`. `id` and `claimed` are reserved.
+# Principals are resolved through `server.identity_authenticator(…)`; give
+# `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
+# `with_schema`, and Cedar's `User` type is generated from it (so your schema must not
+# declare `User`).
+# security:
+#   identity:
+#     attributes:
+#       roles:                          # not special: undeclared, a principal has none
+#         type: { set: string }
+#         from: [{ claim: realm_access.roles }, { claim: roles }, { claim: groups }]
+#       email:
+#         type: string
+#         from: [{ claim: email, if: email_verified }]
+#       display_name:
+#         type: string
+#         user_editable: true
 {{/if}}
 
 applications:

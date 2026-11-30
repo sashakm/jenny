@@ -341,8 +341,10 @@ pub fn wiring(project: &ProjectNames) -> String {
          \n\
          \x20   // In `build`, before the REST adapter:\n\
          \x20   let oidc: OidcConfig = server.context().app_section(\"{kebab}.authentication\")?;\n\
-         \x20   let authenticator =\n\
-         \x20       Arc::new(AuthenticationConfig::default().with_jwt_enabled(oidc.auth_context_config()?));\n\
+         \x20   // With `security.identity.attributes`, only the declared attributes reach a principal.\n\
+         \x20   let authenticator = server.identity_authenticator(\n\
+         \x20       Arc::new(AuthenticationConfig::default().with_jwt_enabled(oidc.auth_context_config()?)),\n\
+         \x20   );\n\
          \n\
          \x20   // After the last `.mount(…)`: every route mounted so far takes a token.\n\
          \x20   let rest = rest.layer(Authentication::required(authenticator));"
