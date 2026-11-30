@@ -70,9 +70,20 @@ test-cli:
   root="$(pwd)"
   workdir="$(mktemp -d)"
   trap 'rm -rf "$workdir"' EXIT
+  # Every generated compose.yaml must parse, with and without the `app` profile.
+  # Without docker this is skipped, except under CI, as the backend tests are.
+  compose_config() {
+    if ! docker compose version >/dev/null 2>&1; then
+      [ -n "${CI:-}" ] && { echo "docker compose is required under CI" >&2; exit 1; }
+      echo "skipping docker compose config: no docker compose"
+      return 0
+    fi
+    (cd "$1" && docker compose config --quiet && docker compose --profile app config --quiet)
+  }
   cargo build -p cargo-jenny
   "$root/target/debug/cargo-jenny" jenny new scaffolded --resource note \
       --path "$workdir/scaffolded" --jenny-path "$root"
+  compose_config "$workdir/scaffolded"
   cd "$workdir/scaffolded"
   cargo test
   "$root/target/debug/cargo-jenny" jenny add resource order
@@ -90,6 +101,16 @@ test-cli-features:
   root="$(pwd)"
   workdir="$(mktemp -d)"
   trap 'rm -rf "$workdir"' EXIT
+  # Every generated compose.yaml must parse, with and without the `app` profile.
+  # Without docker this is skipped, except under CI, as the backend tests are.
+  compose_config() {
+    if ! docker compose version >/dev/null 2>&1; then
+      [ -n "${CI:-}" ] && { echo "docker compose is required under CI" >&2; exit 1; }
+      echo "skipping docker compose config: no docker compose"
+      return 0
+    fi
+    (cd "$1" && docker compose config --quiet && docker compose --profile app config --quiet)
+  }
   cargo build -p cargo-jenny
   # One target dir for every generated project, so dependencies build once.
   export CARGO_TARGET_DIR="$workdir/target"
@@ -99,6 +120,7 @@ test-cli-features:
     echo "==> cargo jenny new --features $features"
     "$root/target/debug/cargo-jenny" jenny new "$name" --features "$features" \
         --path "$workdir/$name" --jenny-path "$root"
+    compose_config "$workdir/$name"
     (cd "$workdir/$name" && cargo test && cargo clippy --all-targets -- -D warnings)
   done
 
@@ -189,6 +211,126 @@ test-image:
       sleep 1
     done
   done
+
+# Run a generated project's dev environment the way a developer does (ADR-034): an
+# all-features project with `--jenny-path`, `cargo jenny dev --no-follow`, then
+# `/j/health/ready` must report Postgres, NATS and the object store, and an edit to
+# config.yaml must restart the service (seen in its startup log line, which prints the
+# greeting). A compose project name of its own, and a `compose.override.yaml` that
+# publishes the app's port on a free one and no other, so a dev environment already
+# running does not collide. The project goes under `target/`, where a sandboxed docker
+# can bind-mount from; the scaffold writes no collector configuration, so a minimal one
+# is added. Slow: the first build compiles the project and jenny inside the dev image,
+# which is removed afterwards with the volumes.
+[doc('start a generated project with cargo jenny dev and probe it, then edit it (docker, slow)')]
+test-dev-env:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  root="$(pwd)"
+  workdir="$root/target/test-dev-env-$$"
+  dir="$workdir/svc"
+  cli="$root/target/debug/cargo-jenny"
+  export COMPOSE_PROJECT_NAME="jenny-test-dev-env-$$"
+  cleanup() {
+    set +e
+    if [ -f "$dir/compose.yaml" ]; then
+      (cd "$dir" && "$cli" jenny dev --down >/dev/null 2>&1)
+      (cd "$dir" && docker compose --profile app down --volumes --remove-orphans --rmi local >/dev/null 2>&1)
+    fi
+    rm -rf "$workdir"
+  }
+  trap cleanup EXIT
+  cargo build -p cargo-jenny
+  mkdir -p "$workdir"
+  "$cli" jenny new svc --features persistence,graph,messaging,objects,security,swagger-ui,telemetry \
+      --path "$dir" --jenny-path "$root"
+  cat > "$dir/otel-collector.yaml" <<'YAML'
+  receivers:
+    otlp:
+      protocols:
+        grpc: { endpoint: 0.0.0.0:4317 }
+        http: { endpoint: 0.0.0.0:4318 }
+  exporters:
+    debug: {}
+  service:
+    pipelines:
+      traces: { receivers: [otlp], exporters: [debug] }
+      logs: { receivers: [otlp], exporters: [debug] }
+      metrics: { receivers: [otlp], exporters: [debug] }
+  YAML
+  # compose reads compose.override.yaml because `cargo jenny dev` passes no `-f`;
+  # `!override` and `!reset` need compose 2.24.4 or later.
+  {
+    echo "services:"
+    echo "  app:"
+    echo "    ports: !override [\"127.0.0.1::8000\"]"
+    # A proxy the docker client hands to containers by a name only the host resolves
+    # (the sandbox's) is reachable from the build on the host's network, and from the
+    # running app through an extra hosts entry. A plain network needs neither.
+    proxy="$(docker info -f '{{{{.HTTPSProxy}}' 2>/dev/null | sed -E 's#^[a-z]+://([^@/]*@)?([^:/]+).*#\2#')"
+    if [ -n "$proxy" ] && ! [[ "$proxy" =~ ^[0-9.]+$ ]] && address="$(getent hosts "$proxy" | awk '{print $1; exit}')" && [ -n "$address" ]; then
+      echo "    build: { network: host }"
+      echo "    extra_hosts: [\"$proxy:$address\"]"
+    fi
+    for service in postgres nats objects otel-collector; do
+      echo "  $service:"
+      echo "    ports: !reset []"
+    done
+  } > "$dir/compose.override.yaml"
+  cd "$dir"
+  docker compose --profile app config --quiet
+
+  echo "==> cargo jenny dev --no-follow"
+  "$cli" jenny dev --no-follow
+  port="$(docker compose port app 8000 | sed 's/.*://')"
+  ready() {
+    local deadline=$((SECONDS + $1)) body
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      if body="$(curl -sf "http://127.0.0.1:$port/j/health/ready")"; then
+        echo "$body"
+        return 0
+      fi
+      if [ -z "$(docker compose ps --status running -q app)" ]; then
+        docker compose logs app | tail -50 >&2
+        echo "the app container stopped" >&2
+        return 1
+      fi
+      sleep 5
+    done
+    docker compose logs app | tail -50 >&2
+    echo "/j/health/ready did not answer within $1 s" >&2
+    return 1
+  }
+  body="$(ready 2400)"
+  echo "$body"
+  for check in postgres nats objects; do
+    grep -qE "\"name\":\"$check\",\"kind\":\"[a-z]+\",\"status\":\"up\"" <<<"$body" \
+        || { echo "readiness does not report $check up" >&2; exit 1; }
+  done
+
+  echo "==> edit config.yaml: the watcher must restart the service"
+  greeting="restarted by test-dev-env $$"
+  sed -i "s/greeting: \"hello from config.yaml\"/greeting: \"$greeting\"/" config.yaml
+  grep -q "$greeting" config.yaml
+  for attempt in $(seq 1 180); do
+    docker compose logs app 2>/dev/null | grep -q "says: $greeting" && break
+    if [ "$attempt" = 180 ]; then
+      docker compose logs app | tail -50
+      echo "the service never restarted with the new greeting" >&2
+      exit 1
+    fi
+    sleep 5
+  done
+  ready 300 >/dev/null
+  # Files the service and cargo wrote into the bind mount are the invoking user's.
+  if found="$(find "$dir" -not -user "$(id -u)" -print -quit)" && [ -n "$found" ]; then
+    echo "$found is not owned by $(id -u)" >&2
+    exit 1
+  fi
+
+  echo "==> cargo jenny dev --down"
+  "$cli" jenny dev --down
+  [ -z "$(docker compose --profile app ps -aq)" ] || { echo "containers left after --down" >&2; exit 1; }
 
 # The database tests read `JENNY_TEST_POSTGRES_URL` and skip without it (fail, under
 # CI). This gives them one: a disposable Postgres 18 on a free port, removed on exit.

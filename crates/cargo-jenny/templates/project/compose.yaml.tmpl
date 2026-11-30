@@ -1,7 +1,113 @@
-# Development dependencies only. The service itself runs from `just run`, so a code
-# change does not mean an image rebuild.
+# The development environment (ADR-034).
+#
+#   docker compose up -d                       # the dependencies only (`just up`), for
+#                                              # `just run` on the host
+#   docker compose --profile app up --build    # and the service, in a container (`just dev`,
+#                                              # `cargo jenny dev`, the dev container)
+#
+# Without the `app` profile nothing here runs the service, and every dependency is
+# published on localhost for a service run on the host. With it, `app` reaches them by
+# their service names instead.
 services:
+  # The service, built from the Containerfile's `dev` stage and run from the mounted
+  # sources: watchexec restarts `cargo run` when a source changes, stopping the old
+  # process with SIGTERM so its graceful shutdown runs.
+  app:
+    profiles: [app]
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: dev
+      # The image's user, and the named volumes it creates, get the same ids as `user`.
+      args:
+        UID: "${UID:-1000}"
+        GID: "${GID:-1000}"
+    # Your ids, so files the service writes into the project stay yours. `cargo jenny
+    # dev` and `just dev` export them; shells set UID without exporting it.
+    user: "${UID:-1000}:${GID:-1000}"
+    working_dir: /src
+    command:
+      - watchexec
+      - --restart
+      - --stop-signal
+      - SIGTERM
+      - --watch
+      - src
+      - --watch
+      - Cargo.toml
+      - --watch
+      - config.yaml
+      - --
+      - cargo
+      - run
+      - --
+      - --config-path
+      - config.yaml
+    volumes:
+      - .:/src
+      # The build output and the cargo registry live in volumes: bind mounts are slow on
+      # macOS and Windows, a build survives `down`/`up`, and the host's own target/ is
+      # never shared with a container of another OS. `down --volumes` drops them.
+      - cargo-target:/target
+      - cargo-registry:/cargo
+{{#if jenny_path}}
+      # Generated with --jenny-path: the jenny checkout is mounted read-only at the same
+      # absolute path, so Cargo.toml's path dependency resolves inside the container.
+      # Docker Desktop and Podman machines must be allowed to share that directory.
+      - type: bind
+        source: "{{jenny_path}}"
+        target: "{{jenny_path}}"
+        read_only: true
+{{/if}}
+    ports:
+      - "8000:8000"
+      # The management listener, once `server.management.address` is set in config.yaml.
+      # - "8081:8081"
+    environment:
+      # Dependencies are other hosts here, never a proxy's business.
+      NO_PROXY: localhost,127.0.0.1,postgres,nats,objects,otel-collector
+      no_proxy: localhost,127.0.0.1,postgres,nats,objects,otel-collector
 {{#if persistence}}
+      JENNY__PERSISTENCE__POSTGRES__URL: postgres://{{project_snake}}:{{project_snake}}@postgres:5432/{{project_snake}}
+{{/if}}
+{{#if messaging}}
+      JENNY__MESSAGING__NATS__URL: nats://nats:4222
+{{/if}}
+{{#if objects}}
+      JENNY__OBJECTS__URL: s3://{{project_kebab}}
+      AWS_ENDPOINT: http://objects:9000
+      AWS_ALLOW_HTTP: "true"
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: {{project_snake}}
+      AWS_SECRET_ACCESS_KEY: {{project_snake}}-secret
+{{/if}}
+{{#if telemetry}}
+      JENNY__TELEMETRY__OTLP__ENDPOINT: http://otel-collector:4317
+{{/if}}
+{{#if dependencies}}
+    depends_on:
+{{#if persistence}}
+      postgres:
+        condition: service_healthy
+{{/if}}
+{{#if messaging}}
+      nats:
+        condition: service_healthy
+{{/if}}
+{{#if objects}}
+      objects:
+        condition: service_healthy
+      objects-bucket:
+        condition: service_completed_successfully
+{{/if}}
+{{#if telemetry}}
+      # The collector's image has no shell to check itself with.
+      otel-collector:
+        condition: service_started
+{{/if}}
+{{/if}}
+{{#if persistence}}
+
   postgres:
 {{#if graph}}
     # Postgres 18 with Apache AGE preloaded, for graphs (`Postgres::graph`).
@@ -25,15 +131,24 @@ services:
       - postgres-data:/var/lib/postgresql
 {{/if}}
 {{#if messaging}}
+
   nats:
     image: nats:2-alpine
-    command: ["-js"]
+    # JetStream, and the monitoring port, whose /healthz the healthcheck asks.
+    command: ["-js", "-m", "8222"]
     ports:
       - "4222:4222"
       - "8222:8222"
+    healthcheck:
+      # `-Y off`: busybox wget would use a proxy from the environment even for 127.0.0.1.
+      test: ["CMD", "wget", "-Y", "off", "-q", "--spider", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 {{/if}}
 {{#if objects}}
-  # S3-compatible object storage for `just run-objects` (config.yaml, `objects`).
+
+  # S3-compatible object storage (config.yaml, `objects`).
   objects:
     image: rustfs/rustfs:1.0.6
     environment:
@@ -41,20 +156,28 @@ services:
       RUSTFS_SECRET_KEY: {{project_snake}}-secret
     ports:
       - "9000:9000"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     volumes:
       - objects-data:/data
   # A bucket is infrastructure, so it is made here, once, and never by the service.
   objects-bucket:
     image: curlimages/curl:8.11.1
-    depends_on: [objects]
+    depends_on:
+      objects:
+        condition: service_healthy
     entrypoint: ["sh", "-c"]
     command:
       - >-
-        until curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3
+        until curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3
         --user {{project_snake}}:{{project_snake}}-secret
         -X PUT http://objects:9000/{{project_kebab}} | grep -qE '200|409'; do sleep 1; done
 {{/if}}
 {{#if telemetry}}
+
   otel-collector:
     image: otel/opentelemetry-collector-contrib:latest
     command: ["--config=/etc/otel/config.yaml"]
@@ -64,21 +187,13 @@ services:
       - "4317:4317"
       - "4318:4318"
 {{/if}}
-{{#if no_services}}
-  # Nothing to run yet. Regenerate with --features persistence,messaging,objects to get
-  # Postgres, NATS and an S3-compatible store here.
-  placeholder:
-    image: alpine:3
-    command: ["true"]
-    profiles: ["never"]
-{{/if}}
-{{#if volumes}}
 
 volumes:
+  cargo-target:
+  cargo-registry:
 {{#if persistence}}
   postgres-data:
 {{/if}}
 {{#if objects}}
   objects-data:
-{{/if}}
 {{/if}}

@@ -1,6 +1,6 @@
 # ADR-034: A Container-Based Dev Environment
 
-**Status:** Accepted — not implemented: dev mode and `cargo jenny dev` are built by #32, the dev PKI by #33, the dev identity providers by #34, TLS on the service's own listeners by #36
+**Status:** Accepted — dev mode, `cargo jenny dev`, the dev container and `just test-dev-env` are implemented (#32); the dev PKI is built by #33, the dev identity providers by #34, TLS on the service's own listeners by #36
 **Date:** 2026-11-29
 
 ## Context
@@ -77,6 +77,11 @@ have to read the project's features and configuration, coupling it to the framew
 its `app` service, so VS Code and JetBrains open the project inside the same container
 `cargo jenny dev` runs. There is one definition of the dev container, not two.
 
+The spec has no setting for compose profiles, and none is needed: the tools read the
+file with every profile (`--profile '*'`) and start `runServices` and `service` by name,
+and compose starts a profiled service it is asked for by name. So `runServices` lists the
+dependencies and `app`, and nothing sets `COMPOSE_PROFILES`.
+
 ### The dev PKI: `step-ca` in compose
 
 Throwaway CAs and certificates come from smallstep's `step-ca` (implemented by #33),
@@ -148,6 +153,7 @@ runs it.
 
 ## Not built yet
 
-- Everything above, by #32, #33, #34 and #36.
+- The dev PKI, the dev identity providers and TLS on the service's listeners, by #33,
+  #34 and #36.
 - Authentik and Ory Hydra as dev identity providers.
 - A Podman gate.

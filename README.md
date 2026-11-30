@@ -366,13 +366,24 @@ The example keeps the links between notes this way, or in memory without a datab
 cargo install cargo-jenny
 cargo jenny new my-notes --features persistence,messaging
 cargo jenny add resource order
+cargo jenny dev          # inside the project: the service and its dependencies, in containers
 ```
 
 `new` writes a project that compiles and passes `cargo test` immediately — the full
 ring structure, a starter resource, `Cargo.toml`, `config.yaml`, `justfile`,
-`Containerfile` (ADR-027) with a `.dockerignore` and a `renovate.json`, a `compose.yaml` carrying only
-the services your features actually need, and an end-to-end test that boots the real
-composition root.
+`Containerfile` (ADR-027) with a `.dockerignore` and a `renovate.json`, a `compose.yaml` with
+the services your features actually need plus the service itself under an `app` profile,
+a `.devcontainer/devcontainer.json` for that same service, and an end-to-end test that
+boots the real composition root.
+
+`dev` runs the project's `compose.yaml` with the `app` profile (ADR-034): the service is
+built from the `Containerfile`'s `dev` stage, runs from the mounted sources and restarts
+when one changes, and reaches its dependencies by their compose names. It follows the
+service's logs until Ctrl-C, which stops the containers; `--down` removes them and their
+volumes, `--no-follow` returns once they are up, `--engine docker|podman` picks the
+engine (Docker is tested, Podman best-effort), and arguments after `--` go to `compose
+up`. It only shells out: `docker compose --profile app up --build` by hand, `just dev`,
+or the IDE's dev container do the same, and host `cargo run` keeps working without it.
 
 `add resource` stubs a vertical slice across every ring — aggregate, store port, use
 cases, REST routes, tests — inserts the `mod` declarations, and prints the wiring
@@ -607,7 +618,7 @@ reads every key to list; see above.)
 | `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced |
 | `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
-| `cargo-jenny` | — | `cargo jenny` scaffolding |
+| `cargo-jenny` | — | `cargo jenny` scaffolding, and `cargo jenny dev` |
 
 Features: `rest`, `server` (implies `rest`), `messaging`, `persistence`, `graph` (implies
 `persistence`), `objects`, `security`, `openapi`, `swagger-ui`, `telemetry-otlp` /

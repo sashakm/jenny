@@ -9,8 +9,10 @@
 //! ```text
 //! cargo jenny new my-notes --features persistence,messaging
 //! cargo jenny add resource order
+//! cargo jenny dev            # the dependencies and the service, in containers
 //! ```
 
+mod dev;
 mod names;
 mod scaffold;
 mod template;
@@ -45,6 +47,12 @@ enum Command {
     /// Add something to an existing service.
     #[command(subcommand)]
     Add(AddCommand),
+    /// Run the service and its dependencies in containers, rebuilt on every change.
+    ///
+    /// Runs the project's compose.yaml with its `app` profile (`compose --profile app up
+    /// --build --detach`), then follows the service's logs; Ctrl-C stops the containers.
+    /// The same as running compose by hand: nothing is generated at run time.
+    Dev(dev::DevArgs),
 }
 
 #[derive(Args)]
@@ -106,6 +114,10 @@ fn main() -> Result<()> {
     match cli.command {
         Command::New(args) => new_project(args),
         Command::Add(AddCommand::Resource(args)) => add_resource(args),
+        Command::Dev(args) => {
+            let cwd = std::env::current_dir().context("reading the current directory")?;
+            dev::run(&args, &cwd, &mut dev::SystemRunner::new()?)
+        }
     }
 }
 
@@ -119,12 +131,22 @@ fn new_project(args: NewArgs) -> Result<()> {
         bail!("{} already exists and is not empty", root.display());
     }
 
-    let dependency = match &args.jenny_path {
-        Some(path) => {
-            let absolute = std::fs::canonicalize(path)
-                .with_context(|| format!("resolving --jenny-path {}", path.display()))?;
+    let checkout = args
+        .jenny_path
+        .as_ref()
+        .map(|path| {
+            std::fs::canonicalize(path)
+                .with_context(|| format!("resolving --jenny-path {}", path.display()))
+        })
+        .transpose()?;
+    let dependency = match &checkout {
+        Some(absolute) => {
             let facade = absolute.join("crates/jenny");
-            let target = if facade.exists() { facade } else { absolute };
+            let target = if facade.exists() {
+                facade
+            } else {
+                absolute.clone()
+            };
             format!("path = \"{}\"", target.display())
         }
         // jenny's crates are released in lockstep, so the CLI's own version is the
@@ -132,7 +154,14 @@ fn new_project(args: NewArgs) -> Result<()> {
         None => format!("version = \"{}\"", env!("CARGO_PKG_VERSION")),
     };
 
-    let mut plan = plan_project(&root, &project, &resource, &features, &dependency)?;
+    let mut plan = plan_project(
+        &root,
+        &project,
+        &resource,
+        &features,
+        &dependency,
+        checkout.as_deref(),
+    )?;
     plan_project_test(&mut plan, &project, &resource, &features)?;
 
     if args.dry_run {
@@ -146,14 +175,9 @@ fn new_project(args: NewArgs) -> Result<()> {
     report(&plan);
     println!();
     println!("  cd {}", root.display());
-    if ["persistence", "messaging", "objects", "telemetry"]
-        .iter()
-        .any(|feature| features.has(feature))
-    {
-        println!("  just up      # development dependencies");
-    }
     println!("  just test");
-    println!("  just run");
+    println!("  cargo jenny dev   # the service and its dependencies, in containers");
+    println!("  just run          # or the service on the host");
     Ok(())
 }
 
@@ -312,6 +336,26 @@ mod tests {
         };
         assert_eq!(args.name, "order");
         assert_eq!(args.path, PathBuf::from("."));
+    }
+
+    #[test]
+    fn dev_parses_with_its_passthrough_arguments() {
+        let CargoCli::Jenny(cli) = CargoCli::parse_from([
+            "cargo",
+            "jenny",
+            "dev",
+            "--engine",
+            "podman",
+            "--no-follow",
+            "--",
+            "--wait",
+        ]);
+        let Command::Dev(args) = cli.command else {
+            panic!("expected `dev`");
+        };
+        assert_eq!(args.engine, Some(dev::Engine::Podman));
+        assert!(args.no_follow && !args.down);
+        assert_eq!(args.up_args, ["--wait"]);
     }
 
     #[test]
