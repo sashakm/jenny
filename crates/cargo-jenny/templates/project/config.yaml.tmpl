@@ -225,6 +225,11 @@ persistence:
 # { set: <type> }, { record: { <field>: <type> } }, { entity: <EntityType> }.
 # A `user_editable` attribute is what the user says about themselves: only ever
 # `principal.claimed.<name>`, never `principal.<name>`. `id` and `claimed` are reserved.
+# A `{ profile: <name> }` source, which names its own attribute, reads what an admin or a
+# sync job stored; a `user_editable` attribute is what the user stored, at
+# `PATCH <framework_path>/me/profile`. Both need `server.with_profiles(…)` before
+# `identity_authenticator` (the service does not start otherwise), and are cached per
+# principal under `profiles`.
 # Principals are resolved through `server.identity_authenticator(…)`; give
 # `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
 # `with_schema`, and Cedar's `User` type is generated from it (so your schema must not
@@ -238,9 +243,15 @@ persistence:
 #       email:
 #         type: string
 #         from: [{ claim: email, if: email_verified }]
+#       department:                     # the token's, else what an admin stored
+#         type: string
+#         from: [{ claim: department }, { profile: department }]
 #       display_name:
 #         type: string
 #         user_editable: true
+#     profiles:
+#       cache_ttl: 60s                  # never served older than this
+#       failure_ttl: 5s                 # a store that failed is not asked again before
 {{/if}}
 
 applications:

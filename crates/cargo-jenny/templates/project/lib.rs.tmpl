@@ -173,7 +173,21 @@ pub fn build(server: JennyServer) -> Result<JennyServer> {
     // did not sign, or issued for another service. A layer wraps only what is already
     // mounted, so it comes last. The framework's own endpoints (/j/...) stay open.
     // With `security.identity.attributes` in config.yaml, principals carry only the
-    // attributes declared there; without, `authenticator` is used as it is.
+    // attributes declared there; without, `authenticator` is used as it is. Attributes
+    // with a `profile` source, and `user_editable` ones, are read from stored profiles,
+    // which need a store first (and `mut server`); users then set theirs at
+    // /j/me/profile, once `server.with_authenticator` and `with_authorizer` are given:
+{{#if persistence}}
+    // if let Some(postgres) = server.postgres()? {
+    //     server.with_profiles(jenny::port::StoreProfiles::new(
+    //         postgres.documents::<jenny::domain::Profile>(),
+    //     ))?;
+    // }
+{{else}}
+    // server.with_profiles(jenny::port::StoreProfiles::new(
+    //     jenny::memory::Memory::<jenny::domain::Profile>::new(),
+    // ))?;
+{{/if}}
     let authenticator = server.identity_authenticator(authenticator);
     let rest = rest.layer(Authentication::required(authenticator));
 {{/if}}
