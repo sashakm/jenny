@@ -17,6 +17,10 @@
 // entities.json puts the notes resource in `Scope::"notes"`, so a key scoped to `notes`
 // reaches it and a key scoped to anything else does not. Declared there, it replaces the
 // entity the request would bring, so it names the adapter as a parent too.
+//
+// With `security.scopes`, scopes are stored too, and nest (ADR-025): a member of
+// `notes`, or of a scope nested in it, may read the notes (`scope-members`), and an
+// `Admin` manages scopes and their members at `/j/scopes` (`scope-admins`).
 
 @id("writers")
 permit (principal in Role::"Writer", action, resource in Adapter::"urn:my-notes");
@@ -34,6 +38,20 @@ when { principal has claimed && principal.claimed has display_name };
 @id("editors")
 permit (principal, action, resource in Adapter::"urn:my-notes")
 when { principal has department && principal.department == "editorial" };
+
+@id("scope-members")
+permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
+when { principal in Scope::"notes" && resource in Scope::"notes" };
+
+@id("scope-admins")
+permit (
+  principal in Role::"Admin",
+  action in [
+    Action::"create-scope", Action::"read-scope", Action::"update-scope",
+    Action::"delete-scope", Action::"add-member", Action::"remove-member"
+  ],
+  resource is Scope
+);
 
 @id("own-profile")
 permit (principal, action in [Action::"read-own-profile", Action::"write-own-profile"], resource);

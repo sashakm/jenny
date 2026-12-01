@@ -1181,3 +1181,160 @@ async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
     serving.await.unwrap().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// With `security.scopes`, scopes are stored beside the notes (ADR-025). The notes are
+/// in `Scope::"notes"` (`policies/entities.json`), and `scope-members` lets a member of
+/// that scope, or of a scope nested in it, read them: a non-member is denied, and a
+/// member removed loses access at once.
+///
+/// Under the default environment prefix, so `just test-postgres` and `just test-nats`
+/// keep these scopes in Postgres and NATS, as the notes.
+#[cfg(feature = "security")]
+#[tokio::test]
+async fn a_scopes_members_read_its_notes_and_a_non_member_is_denied() {
+    use sha2::Digest;
+
+    let dir = std::env::temp_dir().join(format!("basic-example-scopes-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Ids of this run's own: a database kept between runs still starts empty for them.
+    let run = Uuid::new_v4().simple().to_string();
+    let hashed = |secret: &str| -> String {
+        sha2::Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let store = dir.join("api-keys.json");
+    std::fs::write(
+        &store,
+        json!({
+            hashed("admin-secret"): { "id": format!("admin-{run}"), "roles": ["Admin"] },
+            hashed("member-secret"): { "id": format!("member-{run}") },
+            hashed("nested-secret"): { "id": format!("nested-{run}") },
+            hashed("outsider-secret"): { "id": format!("outsider-{run}") },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let policies = policies_section();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "service_name: basic-example\n\
+             security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             {policies}\
+             \x20 scopes:\n    refresh_interval: 1s\n    max_staleness: 30s\n\
+             applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
+            env!("CARGO_MANIFEST_DIR"),
+            store.display()
+        ),
+    )
+    .unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(config.display().to_string()),
+        ..Default::default()
+    };
+    let source = ConfigSource::load(&args).unwrap();
+    let server_config = source.server_config(&args).unwrap();
+    let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    let parts = crate::build(server).unwrap().bind().await.unwrap();
+    let base = format!("http://{}", parts.local_addr().unwrap());
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+    let client = Client::new();
+    let as_ = |request: reqwest::RequestBuilder, key: &str| {
+        request.header("authorization", format!("ApiKey {key}"))
+    };
+    let status =
+        |request: reqwest::RequestBuilder| async move { request.send().await.unwrap().status() };
+    let list = |key: &str| as_(client.get(format!("{base}/api/notes")), key);
+    let admin = |request: reqwest::RequestBuilder| as_(request, "admin-secret");
+
+    // Nobody is a member yet.
+    for key in ["member-secret", "nested-secret", "outsider-secret"] {
+        assert_eq!(status(list(key)).await, StatusCode::FORBIDDEN, "{key}");
+    }
+
+    // The `notes` scope, kept between runs in a database; a scope of this run's nested in it.
+    let created =
+        status(admin(client.post(format!("{base}/j/scopes"))).json(&json!({ "id": "notes" })))
+            .await;
+    assert!(
+        created == StatusCode::CREATED || created == StatusCode::CONFLICT,
+        "{created}"
+    );
+    let team = format!("team-{run}");
+    assert_eq!(
+        status(
+            admin(client.post(format!("{base}/j/scopes")))
+                .json(&json!({ "id": team, "parents": ["notes"], "name": "A team" }))
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    // Only an admin manages them.
+    assert_eq!(
+        status(
+            as_(client.post(format!("{base}/j/scopes")), "outsider-secret")
+                .json(&json!({ "id": format!("mine-{run}") }))
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    let member = |scope: &str, who: &str| format!("{base}/j/scopes/{scope}/members/{who}-{run}");
+    assert_eq!(
+        status(admin(client.put(member("notes", "member")))).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        status(admin(client.put(member(&team, "nested")))).await,
+        StatusCode::NO_CONTENT
+    );
+
+    // Members read, directly or through the nested scope; the outsider still cannot, and
+    // reading is all `scope-members` grants.
+    assert_eq!(status(list("member-secret")).await, StatusCode::OK);
+    assert_eq!(status(list("nested-secret")).await, StatusCode::OK);
+    assert_eq!(status(list("outsider-secret")).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        status(
+            as_(client.post(format!("{base}/api/notes")), "member-secret")
+                .json(&json!({ "title": "Nope" }))
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Removed, a member loses access at once; the team can then go.
+    assert_eq!(
+        status(admin(client.delete(member(&team, "nested")))).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(status(list("nested-secret")).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        status(admin(client.delete(format!("{base}/j/scopes/{team}")))).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        status(admin(client.delete(member("notes", "member")))).await,
+        StatusCode::NO_CONTENT
+    );
+
+    // Readiness includes the stored scopes.
+    let ready = client
+        .get(format!("{base}/j/health/status"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(ready.to_string().contains("\"scopes\""), "{ready}");
+
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

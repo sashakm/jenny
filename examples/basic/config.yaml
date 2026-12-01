@@ -57,6 +57,9 @@ messaging:
 #     entities: examples/basic/policies/entities.json
 #     # schema: policies/schema.cedarschema   # illustrative: with one, strict validation
 #     reload: { interval: 10s } # polled (mounted ConfigMaps change by symlink swap); enabled: false loads once
+#   scopes:                     # ADR-025: stored scopes, beside the notes (main.rs's `scopes`)
+#     refresh_interval: 10s     # other replicas' writes; this one's apply at once
+#     max_staleness: 5m         # then every request is denied, and readiness fails
 #   identity:                   # ADR-024: only these attributes reach a principal and Cedar
 #     attributes:
 #       roles:
