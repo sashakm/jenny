@@ -42,7 +42,8 @@ graph = ["persistence", "jenny-persistence/graph"]
 objects = ["dep:jenny-objects", "jenny-server?/objects"]
 # Authentication (JWT, hashed and signed API keys, client certificates) and Cedar policy authorization; with
 # `server`, signing keys from `security.signed_keys`, their JWKS, the mint endpoint and
-# the `keys mint` subcommand.
+# the `keys mint` subcommand, and Cedar policy files from `security.policies`, reloaded
+# without a restart.
 security = ["dep:jenny-security", "jenny-server?/security"]
 # OpenAPI schema generation for the REST wire types.
 openapi = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]

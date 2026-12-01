@@ -747,6 +747,11 @@ pub struct SecurityConfig {
     /// What a principal carries and where it comes from (ADR-024). Unset, principals
     /// are exactly as the authenticator makes them.
     pub identity: IdentityConfig,
+    /// Cedar policy files, an optional schema and static entities, reloaded while the
+    /// service runs (ADR-025). Set, they make the service's
+    /// [authorizer](crate::JennyServer::policies); a set that does not load at startup
+    /// stops the service. See [`jenny_security::PoliciesConfig`].
+    pub policies: Option<jenny_security::PoliciesConfig>,
 }
 
 /// The `security.identity` section, with the `security` feature.
