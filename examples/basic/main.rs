@@ -65,7 +65,8 @@
 //!
 //! With the `security` feature and `security.signed_keys` set, the notes API wants a
 //! key. The service mints them itself, offline with its own binary or over HTTP, and
-//! verifies them with no lookup; Cedar (`POLICIES` below) decides what they may do, and
+//! verifies them with no lookup; Cedar (`policies/notes.cedar`, loaded through
+//! `security.policies` and reloaded on change) decides what they may do, and
 //! a key restricted to scopes or actions can do no more than those allow:
 //!
 //! ```sh
@@ -228,61 +229,6 @@ fn note_links(server: &mut JennyServer) -> anyhow::Result<Arc<dyn NoteLinks>> {
     Ok(Arc::new(MemoryLinks::default()))
 }
 
-/// Who may do what, once keys are required. A `Writer` may use the notes API, anyone
-/// with an `example.com` email may read it (a verified one, with `security.identity`
-/// in `config.yaml`; without it, any `email` claim counts), an `Admin` may mint keys
-/// (`POST /j/keys`) and revoke anyone's (`DELETE /j/keys/{jti}`; an owner may always
-/// revoke their own).
-///
-/// With `security.identity`: anyone who has given a display name may read, which is
-/// all a value the user typed is good for; the `editorial` department, which only an
-/// admin can write, may do everything; everyone reads and sets their own profile, and
-/// an `Admin` writes anyone's: past the HTTP gate of the admin route (`profile-route`),
-/// and past the use case's own `write-profile` (`profiles`).
-#[cfg(feature = "security")]
-const POLICIES: &str = r#"
-@id("writers")
-permit (principal in Role::"Writer", action, resource in Adapter::"urn:my-notes");
-
-@id("readers")
-permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
-when { principal has email && principal.email like "*@example.com" };
-
-// For the demonstration: what a user typed reaches a policy only as
-// `principal.claimed.<name>`. Grant on it only what anyone may claim for themselves.
-@id("named-readers")
-permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
-when { principal has claimed && principal.claimed has display_name };
-
-@id("editors")
-permit (principal, action, resource in Adapter::"urn:my-notes")
-when { principal has department && principal.department == "editorial" };
-
-@id("own-profile")
-permit (principal, action in [Action::"read-own-profile", Action::"write-own-profile"], resource);
-
-@id("profiles")
-permit (principal in Role::"Admin", action == Action::"write-profile", resource);
-
-@id("profile-route")
-permit (principal in Role::"Admin", action == Action::"PUT", resource in Resource::"urn:my-notes:profiles");
-
-@id("minting")
-permit (principal in Role::"Admin", action == Action::"mint-key", resource);
-
-@id("revoking")
-permit (principal in Role::"Admin", action == Action::"revoke-key", resource);
-"#;
-
-/// The notes resource is in `Scope::"notes"`, so a key scoped to `notes` reaches it and
-/// a key scoped to anything else does not. Declared here, it replaces the entity the
-/// request would bring, so it names the adapter as a parent too.
-#[cfg(feature = "security")]
-const ENTITIES: &str = r#"[
-  { "uid": { "type": "Resource", "id": "urn:my-notes:notes" }, "attrs": {},
-    "parents": [{ "type": "Adapter", "id": "urn:my-notes" }, { "type": "Scope", "id": "notes" }] }
-]"#;
-
 /// What the notes API is gated with, when keys are required, and the profile use cases
 /// for the admin route.
 #[cfg(feature = "security")]
@@ -325,11 +271,12 @@ fn profiles(server: &mut JennyServer) -> anyhow::Result<()> {
 /// `department` is `on_api_key: reread`, so a key loses it once its owner does, within
 /// the profile cache's `cache_ttl`.
 ///
-/// The authenticator also gates `POST /j/keys`, and the authorizer reaches tasks and
-/// event handlers too, so this runs before any of them is registered.
+/// The authenticator also gates `POST /j/keys`, so this runs before the routes. The
+/// authorizer is the server's already, from `security.policies`, so tasks and event
+/// handlers are asked through it whenever they are registered.
 #[cfg(feature = "security")]
 fn security(server: &mut JennyServer, config: &NotesConfig) -> anyhow::Result<Option<Gate>> {
-    use jenny::security::{AuthenticationConfig, CedarAuthorizer};
+    use jenny::security::AuthenticationConfig;
 
     let Some(keys) = server.signed_keys() else {
         return Ok(None);
@@ -344,13 +291,15 @@ fn security(server: &mut JennyServer, config: &NotesConfig) -> anyhow::Result<Op
     profiles(server)?;
     // Without `security.identity`, this is `authentication` itself.
     let authenticator = server.identity_authenticator(Arc::new(authentication));
-    let mut cedar = CedarAuthorizer::new(POLICIES)?;
-    if let Some(identity) = server.identity_schema() {
-        cedar = cedar.with_identity_schema(identity)?;
-    }
-    let authorizer: Arc<dyn jenny::Authorizer> = Arc::new(cedar.with_entities(ENTITIES)?);
+    // From `security.policies`, with the identity schema; already the server's
+    // authorizer, so tasks and event handlers are asked through it too. `bind` loads it.
+    let Some(policies) = server.policies() else {
+        anyhow::bail!(
+            "with `security.signed_keys`, this example wants `security.policies`: see config.yaml"
+        );
+    };
+    let authorizer: Arc<dyn jenny::Authorizer> = policies.clone();
     server.with_authenticator(authenticator.clone());
-    server.with_authorizer(authorizer.clone())?;
     Ok(Some(Gate {
         authenticator,
         authorizer,

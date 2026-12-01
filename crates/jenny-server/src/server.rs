@@ -104,6 +104,9 @@ pub struct JennyServer {
     /// Where `security.signed_keys.revocation` keeps its list, once `bind` built it.
     #[cfg(feature = "security")]
     revocation_store: Option<RevocationStoreHandle>,
+    /// From `security.policies`: loaded in `bind`, reloaded until shutdown.
+    #[cfg(feature = "security")]
+    policies: Option<Arc<jenny_security::CedarAuthorizer>>,
 }
 
 /// The revocation list's store.
@@ -259,6 +262,9 @@ pub struct ServerParts {
     /// The outbox relay and the switch that stops it after one last pass.
     #[cfg(feature = "persistence")]
     relay: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)>,
+    /// What reloads `security.policies`, and the switch that stops it.
+    #[cfg(feature = "security")]
+    policy_reload: Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)>,
 }
 
 impl ServerParts {
@@ -285,7 +291,7 @@ impl ServerParts {
     /// Serve until [`ServerHandle::shutdown`] is called, then drain, flush and stop.
     ///
     /// Readiness turns false first, the API keeps serving for `shutdown_delay`, then
-    /// closes and drains; the outbox relay, the broker, the NATS connection and the
+    /// closes and drains; the `security.policies` reload, the outbox relay, the broker, the NATS connection and the
     /// Postgres pool stop in that order; the management listener closes last, so a
     /// load balancer sees "not ready" rather than a refused connection for all of it.
     /// `shutdown_delay + shutdown_timeout` bounds the whole sequence's waiting on
@@ -311,6 +317,8 @@ impl ServerParts {
             postgres,
             #[cfg(feature = "persistence")]
             relay,
+            #[cfg(feature = "security")]
+            policy_reload,
         } = self;
 
         let mut requested = shutdown.subscribe();
@@ -374,6 +382,19 @@ impl ServerParts {
                 Ok(())
             }
         };
+        // Requests are done with the policies; nothing reloads them from here on.
+        #[cfg(feature = "security")]
+        if let Some((stop, mut handle)) = policy_reload {
+            let _ = stop.send(true);
+            // It stops mid-look when asked; bounded all the same.
+            if tokio::time::timeout(shutdown_timeout, &mut handle)
+                .await
+                .is_err()
+            {
+                warn!("the `security.policies` reload did not stop in time; aborting it");
+                handle.abort();
+            }
+        }
         // The relay forwards what the last requests committed, into the bus, so it stops
         // after them and before the broker.
         #[cfg(feature = "persistence")]
@@ -519,6 +540,30 @@ impl JennyServer {
             .transpose()
             .map_err(|e| anyhow::anyhow!("invalid `security.identity.introspection`: {e}"))?
             .map(Arc::new);
+        // Built now, so the service can hand it to its REST layers while wiring; loaded
+        // in `bind`, which fails when it does not load.
+        #[cfg(feature = "security")]
+        let policies = match &config.security.policies {
+            Some(policies) => {
+                if policies.files.is_empty() {
+                    anyhow::bail!("`security.policies.files` names no policy file or directory");
+                }
+                let mut cedar = policies
+                    .authorizer()
+                    .map_err(|e| anyhow::anyhow!("invalid `security.policies`: {e}"))?;
+                if let Some(identity) = &identity_schema {
+                    cedar = cedar.with_identity_schema(identity)?;
+                }
+                Some(Arc::new(cedar))
+            }
+            None => None,
+        };
+        #[cfg(feature = "security")]
+        let authorizer = policies
+            .clone()
+            .map(|cedar| cedar as Arc<dyn jenny_core::port::outbound::Authorizer>);
+        #[cfg(not(feature = "security"))]
+        let authorizer = None;
         Ok(Self {
             service,
             config,
@@ -530,7 +575,7 @@ impl JennyServer {
             scheduler: TaskScheduler::default(),
             lease: None,
             checks: Vec::new(),
-            authorizer: None,
+            authorizer,
             handlers_registered: false,
             #[cfg(feature = "messaging")]
             events: None,
@@ -560,6 +605,8 @@ impl JennyServer {
             identity_resolved: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "security")]
             revocation_store: None,
+            #[cfg(feature = "security")]
+            policies,
         })
     }
 
@@ -588,6 +635,10 @@ impl JennyServer {
     /// # Ok(()) }
     /// ```
     ///
+    /// With `security.policies`, the authorizer they configure is already in place
+    /// ([`policies`](Self::policies)); this replaces it, and those files are still loaded
+    /// at startup and reloaded.
+    ///
     /// Fails when an event handler is already registered: its contexts would be built
     /// without it.
     pub fn with_authorizer(
@@ -602,6 +653,22 @@ impl JennyServer {
         }
         self.authorizer = Some(authorizer);
         Ok(self)
+    }
+
+    /// The Cedar authorizer `security.policies` configures, which is also the server's
+    /// [authorizer](Self::authorizer) unless [`with_authorizer`](Self::with_authorizer)
+    /// replaced it. Hand it to the REST adapters' `Authorization` layers.
+    ///
+    /// It is built from the files, in `security.policies.namespace` if set, with the
+    /// [identity schema](Self::identity_schema), and
+    /// loads nothing until [`bind`](Self::bind): a set that does not load, parse or
+    /// validate then stops the service. From then on it reloads every
+    /// `security.policies.reload.interval` (10 s by default) until shutdown; a set that
+    /// fails then is logged and the previous one stays in force. See
+    /// [`jenny_security::authorization`](jenny_security::authorization#reloading).
+    #[cfg(feature = "security")]
+    pub fn policies(&self) -> Option<&Arc<jenny_security::CedarAuthorizer>> {
+        self.policies.as_ref()
     }
 
     /// The signing keys from `security.signed_keys`, for an
@@ -775,7 +842,8 @@ impl JennyServer {
         self
     }
 
-    /// The authorizer given to [`with_authorizer`](Self::with_authorizer), if any.
+    /// The authorizer given to [`with_authorizer`](Self::with_authorizer), else the one
+    /// `security.policies` configures ([`policies`](Self::policies)), if any.
     pub fn authorizer(&self) -> Option<&Arc<dyn jenny_core::port::outbound::Authorizer>> {
         self.authorizer.as_ref()
     }
@@ -1410,6 +1478,14 @@ impl JennyServer {
             Some(tls) => Some(Tls::load("server.management.tls", tls).await?),
             None => None,
         };
+        // The policies too: a set that does not load is a startup error.
+        #[cfg(feature = "security")]
+        if let Some(policies) = &self.policies {
+            policies
+                .refresh()
+                .await
+                .map_err(|e| anyhow::anyhow!("`security.policies` do not load: {e}"))?;
+        }
         // Whenever NATS is configured, even if nothing asked for the connection: a
         // server that refuses it should stop the service now, not at its first event.
         #[cfg(feature = "messaging")]
@@ -1474,6 +1550,8 @@ impl JennyServer {
                 identity_resolved: _,
             #[cfg(feature = "security")]
             revocation_store,
+            #[cfg(feature = "security")]
+            policies,
         } = self;
         // The list `signed_keys` verifies against, with the store it is loaded from.
         #[cfg(feature = "security")]
@@ -1674,6 +1752,21 @@ impl JennyServer {
                 }
             });
         }
+        // Stopped in `serve` once the API has drained.
+        #[cfg(feature = "security")]
+        let policy_reload = policies.and_then(|policies| {
+            let interval = config.security.policies.as_ref()?.reload.interval()?;
+            let (stop, mut stopping) = watch::channel(false);
+            let handle = tokio::spawn(async move {
+                policies
+                    .watch(interval, async move {
+                        let _ = stopping.wait_for(|stop| *stop).await;
+                    })
+                    .await;
+            });
+            info!(?interval, "reloading `security.policies`");
+            Some((stop, handle))
+        });
         #[cfg(feature = "security")]
         if let Some((list, store)) = revocations {
             let mut requested = shutdown.subscribe();
@@ -2012,6 +2105,8 @@ impl JennyServer {
             postgres,
             #[cfg(feature = "persistence")]
             relay,
+            #[cfg(feature = "security")]
+            policy_reload,
         })
     }
 

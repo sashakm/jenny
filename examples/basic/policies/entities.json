@@ -1,0 +1,4 @@
+[
+  { "uid": { "type": "Resource", "id": "urn:my-notes:notes" }, "attrs": {},
+    "parents": [{ "type": "Adapter", "id": "urn:my-notes" }, { "type": "Scope", "id": "notes" }] }
+]

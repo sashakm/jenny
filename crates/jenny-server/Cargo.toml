@@ -77,7 +77,7 @@ objects = ["dep:jenny-objects"]
 # Signed API keys (ADR-023): signing keys from `security.signed_keys`, the public keys
 # as a JWKS at <framework_path>/jwks.json, minting at POST <framework_path>/keys and
 # revoking at DELETE <framework_path>/keys/{jti}, and the `keys mint` and `keys revoke`
-# subcommands.
+# subcommands; Cedar policies from `security.policies`, reloaded until shutdown.
 security = ["dep:jenny-security", "dep:chrono"]
 # Serve the OpenAPI document at <framework_path>/openapi.json.
 openapi = ["dep:utoipa", "jenny-rest/openapi"]

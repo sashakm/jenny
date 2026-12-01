@@ -195,8 +195,8 @@ persistence:
 # Exactly one key signs; the others, `verify_only`, are what a rotation leaves behind.
 # Once set, `server.signed_keys()` goes to your AuthenticationConfig, the public keys
 # are served at <framework_path>/jwks.json, `POST <framework_path>/keys` mints (with
-# `server.with_authenticator` and `server.with_authorizer`, so `build` takes a
-# `mut server`), and `{{project_kebab}} keys mint --owner … --expires 7d` mints offline.
+# `server.with_authenticator` and an authorizer: `security.policies` below, or
+# `server.with_authorizer`; so `build` takes a `mut server`), and `{{project_kebab}} keys mint --owner … --expires 7d` mints offline.
 # security:
 #   signed_keys:
 #     max_ttl: 30d                    # the longest a key may live
@@ -249,8 +249,8 @@ persistence:
 # (JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET) or a mounted file.
 # Principals are resolved through `server.identity_authenticator(…)`; give
 # `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
-# `with_schema`, and Cedar's `User` type is generated from it (so your schema must not
-# declare `User`).
+# `with_schema` (`security.policies` below does this for you), and Cedar's `User` type
+# is generated from it (so your schema must not declare `User`).
 # security:
 #   identity:
 #     attributes:
@@ -286,6 +286,24 @@ persistence:
 #       timeout: 2s
 #       failure_ttl: 5s
 #       max_cache_ttl: 1h
+#
+# Cedar policies (ADR-011, ADR-025), reloaded without a restart. Set, they make the
+# server's authorizer, with the identity attributes above: `server.policies()` is what
+# your REST adapters' `Authorization` layer takes, and tasks and event handlers are
+# asked through it too. A set that does not load, parse or validate (in strict mode,
+# with a schema) stops the service at startup; later, it is logged at `error` and the
+# previous set stays in force. Files are polled, because a mounted ConfigMap changes by
+# a symlink swap that file watchers often miss. Templates are accepted and grant nothing
+# until linked. Every `@id` must be unique across the files.
+# security:
+#   policies:
+#     files: [policies/]                # *.cedar files, or directories of them
+#     schema: policies/schema.cedarschema   # optional
+#     entities: policies/entities.json  # optional: a role hierarchy, scopes, …
+#     namespace: Shop                   # optional: `User` becomes `Shop::User`, …
+#     reload:
+#       interval: 10s
+#       enabled: true                   # false: loaded once, at startup
 {{/if}}
 
 applications:

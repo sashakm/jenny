@@ -18,6 +18,7 @@
 //! }
 //! let authentication: Arc<dyn Authenticator> = Arc::new(authentication);
 //! server.with_authenticator(authentication.clone()); // the mint endpoint's
+//! // Not needed with `security.policies`, whose authorizer is already in place:
 //! server.with_authorizer(Arc::new(cedar))?;
 //! # Ok(()) }
 //! ```

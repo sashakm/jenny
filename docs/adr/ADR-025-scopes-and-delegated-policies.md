@@ -1,6 +1,6 @@
 # ADR-025: Resource Scopes and Delegated Policies
 
-**Status:** Accepted — not implemented: policy reload is built by #44, scopes and memberships by #45, delegation through templates by #46, merging scopes by #47
+**Status:** Accepted — partly implemented: policy reload is built (#44); scopes and memberships are to be built by #45, delegation through templates by #46, merging scopes by #47
 **Date:** 2026-11-20 (accepted 2026-12-01)
 
 ## Context
@@ -12,7 +12,8 @@ department), associated (one resource in several), and merged. Delegation follow
 them. A user holding a role in a scope may contribute a Cedar policy or attribute
 configuration (ADR-024) that applies within it.
 
-What exists (ADR-011):
+What existed when this ADR was written (ADR-011; #44 has since made policies, templates
+and static entities reload, and templates load):
 
 - Cedar entities come from the request: the resource with its parents, and the principal
   with its roles.
@@ -34,8 +35,8 @@ tenant; there is no separate tenant concept.
 Scopes and memberships are aggregates on jenny's stores, behind a `Scopes` port. Two
 things were listed as needed first:
 
-- entities and policies that reload without a restart, which ADR-011 lists as not built;
-  this series builds it first (#44);
+- entities and policies that reload without a restart, which ADR-011 listed as not built;
+  this series built it first (#44);
 - per-request entity slicing (loading the ancestors of this request's principal and
   resource). It is not a prerequisite: each replica holds every scope and membership in
   an in-memory snapshot, and slicing comes when there are too many to hold.
@@ -59,7 +60,7 @@ the merge's event.
 A Cedar template has slots, `?principal` and `?resource`. An admin writes the template,
 saying what may be granted. A delegate links it, saying to whom and on which scope.
 Linking needs no Cedar knowledge and cannot grant more than the template does. jenny
-accepts templates (ADR-011 refuses them today) and keeps the links as `PolicyLink`
+accepts templates (since #44; linking comes with #46) and keeps the links as `PolicyLink`
 aggregates on a store. Only a `permit` annotated `@delegable` whose head constrains
 `resource in ?resource` can be linked by a delegate.
 
