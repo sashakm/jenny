@@ -126,15 +126,19 @@ The questions this ADR left open, as answered on acceptance:
    policies, including their `forbid`s, so a delegate does not learn what is guarded.
 7. **Merging.** Merging A into B re-parents A's members and child scopes onto B, removes
    A and raises an event. It is refused while any link names A, while any policy or
-   template in the policy files names `Scope::"A"`, and when B is nested inside A.
+   template in the policy files names `Scope::"A"`, and when B is nested inside A. It
+   is also refused while a `forbid` names an ancestor of A that is neither B nor an
+   ancestor of B: A's subtree (its child scopes, and resources that still name A) leaves
+   A's former ancestors, and that `forbid` would silently stop covering it. `permit`s on
+   those ancestors do not block a merge, since losing them only takes access away.
    Nothing is rewritten automatically, because re-pointing a link from A to B could
    grant access to B's resources.
 8. **Storage and freshness.** Scopes, memberships and links are aggregates on a `Store`
    (Memory, Postgres or NATS KV). Each replica holds a full in-memory snapshot. The
    snapshot is swapped atomically after a write in that replica, and re-read on
-   `refresh_interval` (default 10 s). Past `stale_bound` (default 5 min) without a
-   successful refresh, every authorization denies and readiness reports the snapshot as
-   stale. Failing closed is required, because dropping scope data would also stop
+   `refresh_interval` (default 10 s). Past `max_staleness` (default 5 min, the name
+   ADR-023's revocation list uses) without a successful refresh, every authorization
+   denies and readiness reports the snapshot as stale. Failing closed is required, because dropping scope data would also stop
    admins' `forbid … resource in Scope::…` policies from matching. Unlike ADR-023's
    revocation list (`on_stale`), it is not configurable.
 9. **Policy reload.** Policy files, the schema and static entities reload without a
@@ -150,13 +154,13 @@ The questions this ADR left open, as answered on acceptance:
 - Scoped API keys (ADR-023) use scopes as entities without needing them stored: a key
   names its scopes, and the request supplies the resource's parents.
 - Authorization depends on stored data, so its availability is the store's (cached, and
-  failing closed past `stale_bound`, as ADR-023's revocation list does by default).
+  failing closed past `max_staleness`, as ADR-023's revocation list does by default).
 - Merging a scope takes preparation: an admin removes the links and edits the policy
-  files that name it first.
+  files that name it first, and nests B under the ancestors whose `forbid`s A relies
+  on.
 - Resources keep their own `within`, so a service migrates its data that names a merged
-  scope A (for example on its `ScopesMerged` event). Until then those resources are
-  outside B and outside A's former parents, so `forbid`s on those parents no longer
-  cover them.
+  scope A (for example on its `ScopesMerged` event). Until then they are outside B, but
+  the merge refusal above keeps every `forbid` that covered them in force.
 
 ## Not built yet
 
