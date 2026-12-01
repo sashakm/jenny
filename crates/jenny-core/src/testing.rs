@@ -399,3 +399,120 @@ pub mod scopes {
         assert!(scopes.all_memberships().await.unwrap().is_empty());
     }
 }
+
+/// A backend's round trip for [`PolicyLinks`](crate::port::PolicyLinks): run it against
+/// a `StorePolicyLinks` over each store (ADR-025).
+pub mod policy_links {
+    use crate::domain::DomainError;
+    use crate::domain::policy_link::{Grantee, PolicyLink, PolicyLinkId};
+    use crate::domain::scope::{Member, ScopeId};
+    use crate::port::{Loaded, PolicyLinks, Store, Version};
+
+    /// Write and read back links through `links`, which must start empty, and remove
+    /// them again.
+    pub async fn round_trip(links: &dyn PolicyLinks) {
+        let id = |id: &str| ScopeId::new(id).unwrap();
+        assert!(links.all_links().await.unwrap().is_empty());
+
+        // To a user no store could key on as it is, to a system principal, to a scope,
+        // and without `?principal`.
+        let to_user = PolicyLink::new(
+            PolicyLinkId::new("link-user").unwrap(),
+            "scope-reader",
+            id("acme"),
+            id("acme.sales"),
+            Some(Grantee::user("auth0|42 ü")),
+            Member::user("delegate"),
+        )
+        .unwrap();
+        let to_system = PolicyLink::new(
+            PolicyLinkId::new("link-system").unwrap(),
+            "scope-reader",
+            id("acme"),
+            id("acme"),
+            Some(Grantee::Member(Member::system("my-notes", "tasks"))),
+            Member::user("delegate"),
+        )
+        .unwrap();
+        let to_scope = PolicyLink::new(
+            PolicyLinkId::generate(),
+            "scope-reader",
+            id("partners"),
+            id("partners"),
+            Some(Grantee::Scope(id("acme.sales"))),
+            Member::system("my-notes", "tasks"),
+        )
+        .unwrap();
+        let open = PolicyLink::new(
+            PolicyLinkId::new("link-open").unwrap(),
+            "public-reader",
+            id("partners"),
+            id("partners"),
+            None,
+            Member::user("delegate"),
+        )
+        .unwrap();
+        for link in [&to_user, &to_system, &to_scope, &open] {
+            links.insert(link.clone()).await.unwrap();
+        }
+        let twice = links.insert(to_user.clone()).await;
+        assert!(
+            matches!(twice, Err(DomainError::Conflict { .. })),
+            "{twice:?}"
+        );
+
+        let found = links.find(to_scope.id()).await.unwrap().unwrap();
+        assert_eq!(*found, to_scope);
+        assert_eq!(found.version(), Version::FIRST);
+        let sorted = |mut all: Vec<PolicyLink>| {
+            all.sort_by(|a, b| a.id().cmp(b.id()));
+            all.into_iter()
+                .map(|l| l.id().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(links.all_links().await.unwrap().len(), 4);
+        assert_eq!(
+            sorted(links.links_of(&id("acme")).await.unwrap()),
+            ["link-system", "link-user"]
+        );
+        assert_eq!(
+            sorted(links.links_naming_scope(&id("acme.sales")).await.unwrap()),
+            sorted(vec![to_user.clone(), to_scope.clone()])
+        );
+        assert_eq!(
+            sorted(
+                links
+                    .links_naming_member(&Member::user("auth0|42 ü"))
+                    .await
+                    .unwrap()
+            ),
+            ["link-user"]
+        );
+        assert!(
+            links
+                .links_naming_member(&Member::user("my-notes/tasks"))
+                .await
+                .unwrap()
+                .is_empty(),
+            "a user whose id is the system principal's is someone else"
+        );
+
+        // Versioned: saved at the version read, stale at an older one.
+        let saved = links
+            .save(Loaded::written(open.clone(), Version::FIRST).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(saved.version().get(), 2);
+        let lost = links
+            .save(Loaded::written(open.clone(), Version::FIRST).unwrap())
+            .await;
+        assert!(lost.is_err(), "a save at an old version is refused");
+
+        for link in [&to_user, &to_system, &to_scope, &open] {
+            Store::<PolicyLink>::remove(links, link.id(), None)
+                .await
+                .unwrap();
+        }
+        assert!(links.all_links().await.unwrap().is_empty());
+    }
+}

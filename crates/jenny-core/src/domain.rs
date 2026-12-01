@@ -29,6 +29,7 @@ pub mod error;
 pub mod event;
 pub mod identity;
 pub mod label;
+pub mod policy_link;
 pub mod profile;
 pub mod query;
 pub mod scope;
@@ -49,6 +50,8 @@ pub use identity::{
 };
 #[doc(inline)]
 pub use label::{Label, Urn};
+#[doc(inline)]
+pub use policy_link::{DelegableTemplate, Grantee, PolicyLink, PolicyLinkId};
 #[doc(inline)]
 pub use profile::Profile;
 #[doc(inline)]

@@ -39,7 +39,11 @@
 //!   authorizer's snapshot refuses to load it (logged at `error`) and keeps the last
 //!   good one until it is fixed.
 //! - A scope with children or members cannot be deleted
-//!   ([`Conflict`](DomainError::Conflict)).
+//!   ([`Conflict`](DomainError::Conflict)), nor, with
+//!   [`with_policy_links`](ScopeAdmin::with_policy_links), one that a policy link names
+//!   (as its scope, its `?resource` or its `?principal`): a link left behind would grant
+//!   again in a scope created later with the same id, by a delegate who never had a say
+//!   in it.
 //!   Resources name their scope themselves, so a delete cannot see them: a scope id
 //!   deleted and created again adopts whatever still names it. Do not reuse ids.
 //! - A change that changes nothing (joining a scope twice) writes and raises nothing.
@@ -60,7 +64,9 @@ use crate::domain::scope::{
 use crate::domain::{DomainError, DomainResult};
 use crate::port::events::Raised;
 use crate::port::outbound::{AccessRequest, EventEnvelope, PublishError, Resource};
-use crate::port::{Context, Events, Loaded, ScopeListener, Scopes, Store, StoreExt, Version};
+use crate::port::{
+    Context, Events, Loaded, PolicyLinks, ScopeListener, Scopes, Store, StoreExt, Version,
+};
 
 /// The action [`ScopeAdmin::create`] asks about.
 pub const CREATE_ACTION: &str = "create-scope";
@@ -93,6 +99,7 @@ pub struct ScopeAdmin {
     scopes: Arc<dyn Scopes>,
     events: Events,
     listeners: Vec<Arc<dyn ScopeListener>>,
+    links: Option<Arc<dyn PolicyLinks>>,
 }
 
 impl std::fmt::Debug for ScopeAdmin {
@@ -138,7 +145,15 @@ impl ScopeAdmin {
             scopes,
             events,
             listeners: Vec::new(),
+            links: None,
         }
+    }
+
+    /// Refuse to delete a scope while a link in `links` names it (ADR-025). Give it the
+    /// store the [delegation use cases](crate::delegation::Delegation) write to.
+    pub fn with_policy_links(mut self, links: Arc<dyn PolicyLinks>) -> Self {
+        self.links = Some(links);
+        self
     }
 
     /// Tell `listener` after every write.
@@ -345,7 +360,8 @@ impl ScopeAdmin {
     }
 
     /// Delete the scope `id`. Asks Cedar for `"delete-scope"` on it. Refused with a
-    /// [`Conflict`](DomainError::Conflict) while it has children or members. With
+    /// [`Conflict`](DomainError::Conflict) while it has children or members, or a policy
+    /// link names it. With
     /// `expected`, only at that version. Raises `scope.deleted` with the removal.
     pub async fn delete(
         &self,
@@ -369,6 +385,18 @@ impl ScopeAdmin {
                 "scope {id} still has {} member(s): remove them first",
                 members.len()
             )));
+        }
+        if let Some(links) = &self.links {
+            let naming = links.links_naming_scope(id).await?;
+            if !naming.is_empty() {
+                return Err(DomainError::conflict(format!(
+                    "scope {id} is still named by {} policy link(s), such as {} in scope {}: \
+                     unlink them first",
+                    naming.len(),
+                    naming[0].id(),
+                    naming[0].scope()
+                )));
+            }
         }
         let mut envelopes = ScopeDeleted { scope: id.clone() }
             .envelopes(cx)
@@ -793,6 +821,55 @@ mod tests {
                 .iter()
                 .all(|asked| asked.starts_with("delete-scope "))
         );
+    }
+
+    #[tokio::test]
+    async fn a_scope_a_policy_link_names_is_not_deleted_so_its_id_cannot_revive_the_link() {
+        use crate::domain::policy_link::{Grantee, PolicyLink, PolicyLinkId};
+        use crate::port::StorePolicyLinks;
+        let mut f = fixture();
+        f.tree().await;
+        let links = Arc::new(StorePolicyLinks::new(Memory::<PolicyLink>::new()));
+        f.admin = f.admin.clone().with_policy_links(links.clone());
+        // Named as the link's scope, as its `?resource`, or as its `?principal`.
+        for (link, named) in [
+            (("link-own", "emea", "emea", None), "emea"),
+            (("link-resource", "sales", "emea", None), "emea"),
+            (
+                (
+                    "link-grantee",
+                    "acme",
+                    "acme",
+                    Some(Grantee::Scope(id("emea"))),
+                ),
+                "emea",
+            ),
+        ] {
+            let (link_id, scope, resource, principal) = link;
+            let link = PolicyLink::new(
+                PolicyLinkId::new(link_id).unwrap(),
+                "reader",
+                id(scope),
+                id(resource),
+                principal,
+                Member::user("delegate"),
+            )
+            .unwrap();
+            links.insert(link.clone()).await.unwrap();
+            let refused = f.admin.delete(&id(named), None, &f.cx).await;
+            let Err(DomainError::Conflict { detail }) = refused else {
+                panic!("{link_id}: {refused:?}");
+            };
+            assert!(
+                detail.contains(link_id) && detail.contains("unlink"),
+                "{detail}"
+            );
+            Store::<PolicyLink>::remove(links.as_ref(), link.id(), None)
+                .await
+                .unwrap();
+        }
+        assert!(f.events.names().is_empty());
+        f.admin.delete(&id("emea"), None, &f.cx).await.unwrap();
     }
 
     #[tokio::test]

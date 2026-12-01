@@ -86,7 +86,7 @@ pub trait ScopeListener: Send + Sync + 'static {
 }
 
 /// Every aggregate in `store`, page by page.
-async fn list_all<A, S>(store: &S) -> DomainResult<Vec<A>>
+pub(crate) async fn list_all<A, S>(store: &S) -> DomainResult<Vec<A>>
 where
     A: Aggregate,
     S: Store<A> + ?Sized,
