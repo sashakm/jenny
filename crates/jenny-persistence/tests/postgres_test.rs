@@ -774,3 +774,25 @@ async fn scopes_and_memberships_round_trip_in_document_tables() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn policy_links_round_trip_in_a_document_table() {
+    use jenny_core::domain::policy_link::PolicyLink;
+    use jenny_core::port::StorePolicyLinks;
+    let Some(url) = database_url() else {
+        return;
+    };
+    let postgres = Postgres::connect_lazy(&PostgresConfig {
+        url: Some(url),
+        ..Default::default()
+    })
+    .unwrap();
+    let table = format!("policy_link_test_{}", uuid::Uuid::new_v4().simple());
+    let links = StorePolicyLinks::new(postgres.documents_in::<PolicyLink>(&table));
+    postgres.prepare().await.unwrap();
+    jenny_core::testing::policy_links::round_trip(&links).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE \"{table}\"")))
+        .execute(postgres.pool())
+        .await
+        .unwrap();
+}

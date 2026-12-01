@@ -1338,3 +1338,158 @@ async fn a_scopes_members_read_its_notes_and_a_non_member_is_denied() {
     serving.await.unwrap().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Delegation through a template (ADR-025): the notes are in `Scope::"shared"` as well
+/// (`policies/entities.json`), where membership alone grants nothing. A `Delegate` links
+/// the `@delegable` `scope-reader` for a member, who may then read the notes; a
+/// non-member cannot be granted and cannot read; unlinked, the member loses access at
+/// once.
+///
+/// Under the default environment prefix, so `just test-postgres` and `just test-nats`
+/// keep these scopes and links in Postgres and NATS, as the notes.
+#[cfg(feature = "security")]
+#[tokio::test]
+async fn a_delegate_links_a_template_for_a_member_who_can_then_read() {
+    use sha2::Digest;
+
+    let dir = std::env::temp_dir().join(format!("basic-example-links-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Ids of this run's own: a database kept between runs still starts empty for them.
+    let run = Uuid::new_v4().simple().to_string();
+    let hashed = |secret: &str| -> String {
+        sha2::Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let store = dir.join("api-keys.json");
+    std::fs::write(
+        &store,
+        json!({
+            hashed("admin-secret"): { "id": format!("admin-{run}"), "roles": ["Admin"] },
+            hashed("delegate-secret"): { "id": format!("delegate-{run}"), "roles": ["Delegate"] },
+            hashed("member-secret"): { "id": format!("member-{run}") },
+            hashed("outsider-secret"): { "id": format!("outsider-{run}") },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let policies = policies_section();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "service_name: basic-example\n\
+             security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             {policies}\
+             \x20 scopes:\n    refresh_interval: 1s\n    max_staleness: 30s\n\
+             applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
+            env!("CARGO_MANIFEST_DIR"),
+            store.display()
+        ),
+    )
+    .unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(config.display().to_string()),
+        ..Default::default()
+    };
+    let source = ConfigSource::load(&args).unwrap();
+    let server_config = source.server_config(&args).unwrap();
+    let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    let parts = crate::build(server).unwrap().bind().await.unwrap();
+    let base = format!("http://{}", parts.local_addr().unwrap());
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+    let client = Client::new();
+    let as_ = |request: reqwest::RequestBuilder, key: &str| {
+        request.header("authorization", format!("ApiKey {key}"))
+    };
+    let status =
+        |request: reqwest::RequestBuilder| async move { request.send().await.unwrap().status() };
+    let list = |key: &str| as_(client.get(format!("{base}/api/notes")), key);
+    let links = format!("{base}/j/scopes/shared/links");
+    let reader_for = |who: &str| json!({ "template": "scope-reader", "principal": { "kind": "user", "id": format!("{who}-{run}") } });
+
+    // `shared`, kept between runs in a database, and this run's member in it.
+    let created = status(
+        as_(client.post(format!("{base}/j/scopes")), "admin-secret")
+            .json(&json!({ "id": "shared" })),
+    )
+    .await;
+    assert!(
+        created == StatusCode::CREATED || created == StatusCode::CONFLICT,
+        "{created}"
+    );
+    let member = format!("{base}/j/scopes/shared/members/member-{run}");
+    assert_eq!(
+        status(as_(client.put(&member), "admin-secret")).await,
+        StatusCode::NO_CONTENT
+    );
+    // Being a member of `shared` grants nothing by itself.
+    assert_eq!(status(list("member-secret")).await, StatusCode::FORBIDDEN);
+
+    // The delegate sees what may be linked, and nothing of the other policies.
+    let listing: Value = as_(client.get(&links), "delegate-secret")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let templates = listing["templates"].as_array().unwrap();
+    assert_eq!(templates.len(), 1, "{listing}");
+    assert_eq!(templates[0]["id"], "scope-reader");
+    assert_eq!(templates[0]["description"], "Read the notes of a scope");
+    for hidden in ["writers", "scope-admins", "minting", "delegates"] {
+        assert!(!listing.to_string().contains(hidden), "{hidden}: {listing}");
+    }
+
+    // A non-member cannot be granted; the member can, and then reads.
+    assert_eq!(
+        status(as_(client.post(&links), "delegate-secret").json(&reader_for("outsider"))).await,
+        StatusCode::BAD_REQUEST
+    );
+    let linked = as_(client.post(&links), "delegate-secret")
+        .json(&reader_for("member"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(linked.status(), StatusCode::CREATED);
+    let link: Value = linked.json().await.unwrap();
+    assert_eq!(status(list("member-secret")).await, StatusCode::OK);
+    assert_eq!(status(list("outsider-secret")).await, StatusCode::FORBIDDEN);
+    // Reading is all the template grants; and only a delegate links.
+    assert_eq!(
+        status(
+            as_(client.post(format!("{base}/api/notes")), "member-secret")
+                .json(&json!({ "title": "Nope" }))
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status(as_(client.post(&links), "member-secret").json(&reader_for("member"))).await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Unlinked, the member loses access at once.
+    let id = link["id"].as_str().unwrap();
+    assert_eq!(
+        status(as_(
+            client.delete(format!("{links}/{id}")),
+            "delegate-secret"
+        ))
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(status(list("member-secret")).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        status(as_(client.delete(&member), "admin-secret")).await,
+        StatusCode::NO_CONTENT
+    );
+
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

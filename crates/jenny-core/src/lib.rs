@@ -9,6 +9,7 @@
 //! | [`domain`] | the hexagon itself | `domain/`, `application/`, adapters, composition root |
 //! | [`port`] | the boundary — ports are traits | `domain/`, `application/`, adapters, composition root |
 //! | [`scopes`] | the use cases that manage scopes and memberships (ADR-025) | adapters, composition root |
+//! | [`delegation`] | the use cases that link delegable Cedar templates within a scope (ADR-025) | adapters, composition root |
 //! | [`task`] | clock-driven inbound adapter | adapters, composition root |
 //! | [`metrics`] | counters, histograms and gauges, and the recorder hook | everywhere |
 //! | [`trace`] | the W3C trace-context propagation hook | adapters, composition root |
@@ -41,6 +42,7 @@
 //!               arrows of dependency all point toward the centre
 //! ```
 
+pub mod delegation;
 pub mod domain;
 pub mod memory;
 pub mod metrics;

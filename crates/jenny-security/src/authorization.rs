@@ -208,11 +208,58 @@
 //! policies, and validated against the schema. Unlinked, a template matches nothing.
 //! [`template_ids`](CedarAuthorizer::template_ids) lists them. An `@id` must be unique
 //! across every policy and template of every file, or the load fails.
+//!
+//! ### Delegation
+//!
+//! An admin says what may be granted by writing a template and annotating it
+//! `@delegable`; a delegate links it within a scope, saying on which scope
+//! (`?resource`) and to whom (`?principal`), through the
+//! [`Delegation`](jenny_core::delegation::Delegation) use cases (ADR-025). A template can
+//! be delegable only if it is a `permit` whose head constrains `resource in ?resource`
+//! (or `resource is T in ?resource`). One annotated `@delegable` that breaks this, a
+//! static policy annotated so, or `@delegable` with a value, fails the load: at startup,
+//! or as a refused reload. The check reads Cedar's head constraints, not the text.
+//! `?principal` is optional: a template without it grants to whom it says itself.
+//! `@description` is shown to delegates beside the template's text.
+//!
+//! ```cedar
+//! @id("scope-reader")
+//! @delegable
+//! @description("Read the notes of a scope")
+//! permit (principal in ?principal, action == Action::"GET", resource in ?resource);
+//! ```
+//!
+//! A link (a [`PolicyLink`](jenny_core::domain::PolicyLink)) fills `?resource` with
+//! `Scope::"<id>"` and `?principal` with `User::"<id>"`, `System::"<id>"` or
+//! `Scope::"<id>"` (every member of it), so `principal in ?principal` suits all three.
+//! Only `permit`s are delegable, so a link never takes access away, and an admin's
+//! `forbid` always wins over it.
+//!
+//! Links are stored behind the [`PolicyLinks`] port and attached with
+//! [`with_policy_links`](CedarAuthorizer::with_policy_links), after the stored scopes.
+//! They are read with the scopes, so they are exactly as fresh (see
+//! [Freshness](self#freshness)): this replica applies a link at once, another one within
+//! `refresh_interval`, and past `max_staleness` every request is denied. Whenever the
+//! policies reload or the scopes change, the snapshot is rebuilt from the static
+//! policies, the templates and every link that is still valid. The link's id is its
+//! Cedar policy id, so the log of an authorized request names the link that granted it.
+//! A link is left
+//! out, logged once at `warn`, when its template is gone or no longer delegable, its
+//! scope or resource scope is gone (or no longer nested in its scope), its `?principal`
+//! is no longer a member of the scope nor a scope nested in it (unless the scope has
+//! `open_grants`), or, with a schema, it does not validate. Each link is checked on its
+//! own, so one that is left out never keeps the others out.
+//! [`link_ids`](CedarAuthorizer::link_ids) lists those in force.
+//!
+//! The authorizer is also the [`DelegableTemplates`](jenny_core::port::DelegableTemplates)
+//! the use cases ask: it lists the delegable templates in force, with their
+//! `@description` and text, and never any other policy.
 
+mod links;
 pub mod scopes;
 mod source;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -228,11 +275,12 @@ use tracing::{debug, error, info, warn};
 use jenny_core::domain::scope::Member;
 use jenny_core::domain::{AuthorizationError, Principal, PrincipalKind};
 use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
-use jenny_core::port::{ScopeListener, Scopes};
+use jenny_core::port::{PolicyLinks, ScopeListener, Scopes};
 
 use crate::identity::{AttributeType, CedarValue, IdentitySchema};
 use scopes::ScopeIndex;
 
+pub use links::{DELEGABLE_ANNOTATION, DESCRIPTION_ANNOTATION};
 pub use scopes::{
     DEFAULT_SCOPE_MAX_STALENESS, DEFAULT_SCOPE_REFRESH_INTERVAL, ScopeSettings, ScopeStore,
     ScopesCheck, ScopesConfig, ScopesConfigError, ScopesError,
@@ -339,6 +387,11 @@ pub struct CedarAuthorizer {
     /// Held while a snapshot is built from the one in force and swapped in, so that a
     /// policy reload and a scope refresh never lose each other's change.
     swap: std::sync::Mutex<()>,
+    /// Where stored policy links are read from, once attached.
+    links: std::sync::OnceLock<LinkSource>,
+    /// The links left out of the policy set in force, with the reason: what has been
+    /// logged, so a link is reported once rather than on every refresh.
+    dropped_links: std::sync::Mutex<BTreeMap<String, String>>,
 }
 
 /// A [`Scopes`] port and how fresh what it returned must be.
@@ -355,6 +408,15 @@ impl std::fmt::Debug for ScopeSource {
     }
 }
 
+/// A [`PolicyLinks`] port.
+struct LinkSource(Arc<dyn PolicyLinks>);
+
+impl std::fmt::Debug for LinkSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkSource").finish_non_exhaustive()
+    }
+}
+
 /// When the scopes last loaded, and whether this stale spell has been logged.
 #[derive(Debug, Default)]
 struct Freshness {
@@ -368,8 +430,10 @@ struct Freshness {
 /// Everything one evaluation needs. Immutable once built: a change builds a new one.
 #[derive(Clone, Debug)]
 struct Snapshot {
-    /// Policies, templates and (later) template links.
+    /// Policies, templates, and the stored links that are valid: what is evaluated.
     policies: cedar::PolicySet,
+    /// The policies and templates alone, as loaded: what links are linked into.
+    base: cedar::PolicySet,
     /// The action ids the policies and templates name: what a denial may be labelled with.
     actions: BTreeSet<String>,
     schema: Option<Schema>,
@@ -463,6 +527,8 @@ impl CedarAuthorizer {
             scope_freshness: std::sync::Mutex::new(Freshness::default()),
             scope_refresh: tokio::sync::Mutex::new(()),
             swap: std::sync::Mutex::new(()),
+            links: std::sync::OnceLock::new(),
+            dropped_links: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -536,7 +602,15 @@ impl CedarAuthorizer {
                     .to_string(),
             ));
         }
-        self.edit(|snapshot| snapshot.set_schema(schema))
+        let mut dropped = BTreeMap::new();
+        let authorizer = self.edit(|snapshot| {
+            snapshot.set_schema(schema)?;
+            // Links already in force are validated against the new schema too.
+            dropped = snapshot.relink();
+            Ok(())
+        })?;
+        authorizer.report_dropped_links(dropped);
+        Ok(authorizer)
     }
 
     /// [`with_schema`](Self::with_schema), read from a file.
@@ -673,7 +747,7 @@ impl CedarAuthorizer {
         let result = loaded.and_then(|documents| {
             let digest = documents.digest();
             if current.digest.as_deref() == Some(digest.as_str()) {
-                return Ok((Refresh::Unchanged, current.clone()));
+                return Ok((Refresh::Unchanged, current.clone(), None));
             }
             let mut snapshot = Snapshot::build(
                 &documents,
@@ -683,19 +757,27 @@ impl CedarAuthorizer {
                 current.scoped,
             )?;
             snapshot.scopes = current.scopes.clone();
+            let dropped = snapshot.relink();
             let snapshot = Arc::new(snapshot);
             self.current.store(snapshot.clone());
-            Ok((Refresh::Applied { digest }, snapshot))
+            Ok((Refresh::Applied { digest }, snapshot, Some(dropped)))
         });
         drop(swapping);
+        let result = result.map(|(refresh, snapshot, dropped)| {
+            if let Some(dropped) = dropped {
+                self.report_dropped_links(dropped);
+            }
+            (refresh, snapshot)
+        });
         match result {
             Ok((refresh, snapshot)) => {
                 let recovered = failure.take().is_some();
                 match &refresh {
                     Refresh::Applied { digest } => info!(
                         digest = %digest,
-                        policies = snapshot.policies.policies().count(),
-                        templates = snapshot.policies.templates().count(),
+                        policies = snapshot.base.policies().count(),
+                        templates = snapshot.base.templates().count(),
+                        links = snapshot.policies.policies().count() - snapshot.base.policies().count(),
                         schema = snapshot.schema.is_some(),
                         "Cedar policies loaded"
                     ),
@@ -831,24 +913,34 @@ impl CedarAuthorizer {
         // Bounded, so a store that hangs neither holds the next refresh up nor the write
         // that asked for this one.
         let interval = source.settings.refresh_interval();
-        let loaded = tokio::time::timeout(interval, ScopeIndex::load(source.port.as_ref()))
+        let links = self.links.get().map(|links| links.0.as_ref());
+        let loaded = tokio::time::timeout(interval, ScopeIndex::load(source.port.as_ref(), links))
             .await
             .unwrap_or(Err(ScopesError::Timeout(interval)));
         match loaded {
             Ok(index) => {
-                let (scopes, members) = (index.parents.len(), index.memberships.len());
-                let swapped = {
+                let (scopes, members, links) = (
+                    index.parents.len(),
+                    index.memberships.len(),
+                    index.links.len(),
+                );
+                let dropped = {
                     let _swapping = self.swap.lock().unwrap_or_else(|e| e.into_inner());
                     let current = self.current.load_full();
                     if current.scopes.as_deref() == Some(&index) {
-                        false
+                        None
                     } else {
                         let mut snapshot = Snapshot::clone(&current);
                         snapshot.scopes = Some(Arc::new(index));
+                        let dropped = snapshot.relink();
                         self.current.store(Arc::new(snapshot));
-                        true
+                        Some(dropped)
                     }
                 };
+                let swapped = dropped.is_some();
+                if let Some(dropped) = dropped {
+                    self.report_dropped_links(dropped);
+                }
                 let mut freshness = self.freshness();
                 let first = freshness.loaded_at.is_none();
                 freshness.loaded_at = Some(started);
@@ -856,9 +948,9 @@ impl CedarAuthorizer {
                 let was_stale = std::mem::take(&mut freshness.stale_logged);
                 drop(freshness);
                 if first || recovered || was_stale {
-                    info!(scopes, members, "scopes loaded");
+                    info!(scopes, members, links, "scopes loaded");
                 } else if swapped {
-                    debug!(scopes, members, "scopes changed");
+                    debug!(scopes, members, links, "scopes changed");
                 }
                 Ok(())
             }
@@ -922,6 +1014,71 @@ impl CedarAuthorizer {
     }
 }
 
+/// Stored policy links. See [Delegation](self#delegation).
+impl CedarAuthorizer {
+    /// Link the delegable templates as the links in `links` say, checked against the
+    /// stored scopes, which must be attached first ([`with_scopes`](Self::with_scopes)).
+    /// See [Delegation](self#delegation).
+    ///
+    /// Links are read with the scopes, by [`refresh_scopes`](Self::refresh_scopes), so they
+    /// are as fresh as the scopes are, and past `max_staleness` every request is denied
+    /// alike.
+    pub fn with_policy_links(self, links: Arc<dyn PolicyLinks>) -> Result<Self, PolicyError> {
+        self.use_policy_links(links)?;
+        Ok(self)
+    }
+
+    /// [`with_policy_links`](Self::with_policy_links), for an authorizer that is shared
+    /// already. Fails without stored scopes, and when links are attached already.
+    pub fn use_policy_links(&self, links: Arc<dyn PolicyLinks>) -> Result<(), PolicyError> {
+        if self.scopes.get().is_none() {
+            return Err(PolicyError::Entities(
+                "policy links need stored scopes: attach them with with_scopes first".to_string(),
+            ));
+        }
+        self.links
+            .set(LinkSource(links))
+            .map_err(|_| PolicyError::Entities("policy links are attached already".to_string()))
+    }
+
+    /// Whether stored policy links are attached.
+    pub fn has_policy_links(&self) -> bool {
+        self.links.get().is_some()
+    }
+
+    /// The ids of the links in force: the Cedar policies linked from delegable
+    /// templates, in id order. A stored link that is not applied is not among them.
+    pub fn link_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .current
+            .load()
+            .policies
+            .policies()
+            .filter(|policy| !policy.is_static())
+            .map(|policy| policy.id().to_string())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Log, at `warn`, each link newly left out of the policy set, or left out for a new
+    /// reason, and remember them all.
+    fn report_dropped_links(&self, dropped: BTreeMap<String, String>) {
+        let mut reported = self.dropped_links.lock().unwrap_or_else(|e| e.into_inner());
+        for (link, reason) in &dropped {
+            if reported.get(link) != Some(reason) {
+                warn!(link = %link, "a policy link is not applied: {reason}");
+            }
+        }
+        for link in reported.keys() {
+            if !dropped.contains_key(link) {
+                debug!(link = %link, "a policy link left out before is applied again, or gone");
+            }
+        }
+        *reported = dropped;
+    }
+}
+
 /// The use cases tell the authorizer after each write, so this replica sees it at once.
 #[async_trait]
 impl ScopeListener for CedarAuthorizer {
@@ -949,6 +1106,7 @@ impl Snapshot {
             .map(|action| action.id().unescaped().to_string())
             .collect();
         Self {
+            base: policies.clone(),
             policies,
             actions,
             schema: None,
@@ -1051,7 +1209,7 @@ impl Snapshot {
 
         // Templates included: the validator checks them as written, slots and all.
         let result = cedar::Validator::new(schema.clone())
-            .validate(&self.policies, cedar::ValidationMode::Strict);
+            .validate(&self.base, cedar::ValidationMode::Strict);
         if !result.validation_passed() {
             let errors: Vec<String> = result
                 .validation_errors()
@@ -1751,6 +1909,7 @@ fn parse_policies(source: &str, origin: &str) -> Result<cedar::PolicySet, Policy
             .add(policy.new_id(unique(id)?))
             .map_err(|e| invalid(e.to_string()))?;
     }
+    links::check_delegable(&policies, origin)?;
     Ok(policies)
 }
 
@@ -3898,5 +4057,479 @@ mod tests {
         source.set(one(SCOPE_POLICIES).with_schema("entity User; entity Note;"));
         assert!(authorizer.refresh().await.is_err());
         assert!(reads(&authorizer, &member, "acme").await);
+    }
+
+    // Delegation (ADR-025, #46).
+
+    use jenny_core::delegation::{Delegation, NewLink};
+    use jenny_core::domain::policy_link::{Grantee, PolicyLink, PolicyLinkId};
+    use jenny_core::port::{DelegableTemplates, StorePolicyLinks};
+
+    /// A delegable reader with `?principal`, and one without; a template that is not
+    /// delegable; and an admin `forbid` on `partners`.
+    const DELEGATION_POLICIES: &str = r#"
+        @id("scope-reader")
+        @delegable
+        @description("Read what is in a scope")
+        permit (principal in ?principal, action == Action::"read", resource in ?resource);
+
+        @id("public-reader")
+        @delegable
+        permit (principal, action == Action::"read", resource is Note in ?resource);
+
+        @id("admins-only")
+        permit (principal == ?principal, action, resource in ?resource);
+
+        @id("guarded")
+        forbid (principal, action, resource in Scope::"partners");
+    "#;
+
+    fn link(
+        id: &str,
+        template: &str,
+        scope: &str,
+        resource: &str,
+        to: Option<Grantee>,
+    ) -> PolicyLink {
+        PolicyLink::new(
+            PolicyLinkId::new(id).unwrap(),
+            template,
+            sid(scope),
+            sid(resource),
+            to,
+            Member::user("delegate"),
+        )
+        .unwrap()
+    }
+
+    /// `stored_scopes`, an authorizer over them and a store of links, attached and loaded.
+    async fn linked_authorizer(
+        policies: &str,
+    ) -> (
+        Arc<StoreScopes>,
+        Arc<StorePolicyLinks>,
+        Arc<CedarAuthorizer>,
+    ) {
+        let scopes = stored_scopes().await;
+        let links = Arc::new(StorePolicyLinks::new(Memory::<PolicyLink>::new()));
+        let authorizer = CedarAuthorizer::new(policies)
+            .unwrap()
+            .with_scopes(scopes.clone(), ScopeSettings::default())
+            .unwrap()
+            .with_policy_links(links.clone())
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        (scopes, links, Arc::new(authorizer))
+    }
+
+    #[test]
+    fn a_delegable_template_must_be_a_permit_constraining_resource_in_resource() {
+        let refused = [
+            (
+                "a forbid",
+                r#"@id("t") @delegable forbid (principal in ?principal, action, resource in ?resource);"#,
+                "only a `permit`",
+            ),
+            (
+                "resource == ?resource",
+                r#"@id("t") @delegable permit (principal, action, resource == ?resource);"#,
+                "resource in ?resource",
+            ),
+            (
+                "only ?principal",
+                r#"@id("t") @delegable permit (principal == ?principal, action, resource in Scope::"acme");"#,
+                "resource in ?resource",
+            ),
+            (
+                "a value",
+                r#"@id("t") @delegable("yes") permit (principal, action, resource in ?resource);"#,
+                "takes no value",
+            ),
+            (
+                "a static policy",
+                r#"@id("t") @delegable permit (principal, action, resource in Scope::"acme");"#,
+                "not a template",
+            ),
+        ];
+        for (what, text, why) in refused {
+            let error = CedarAuthorizer::new(text).expect_err(what).to_string();
+            assert!(
+                error.contains(why) && error.contains("`t`"),
+                "{what}: {error}"
+            );
+        }
+        // `?principal` is optional, and `resource is T in ?resource` narrows further.
+        let authorizer = CedarAuthorizer::new(DELEGATION_POLICIES).unwrap();
+        assert_eq!(
+            authorizer.template_ids(),
+            ["scope-reader", "public-reader", "admins-only"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reload_with_a_broken_delegable_template_is_refused_and_the_last_set_stays() {
+        let (_log, _guard) = Captured::install();
+        let source = Swappable::new(one(DELEGATION_POLICIES));
+        let authorizer = CedarAuthorizer::from_source(source.clone());
+        authorizer.refresh().await.unwrap();
+        let digest = authorizer.digest();
+        source.set(one(
+            r#"@id("t") @delegable forbid (principal, action, resource in ?resource);"#,
+        ));
+        let refused = authorizer.refresh().await.unwrap_err().to_string();
+        assert!(refused.contains("only a `permit`"), "{refused}");
+        assert_eq!(authorizer.digest(), digest);
+        assert_eq!(authorizer.delegable_templates().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn delegable_templates_are_listed_with_their_description_and_text_and_nothing_else() {
+        let authorizer = CedarAuthorizer::new(DELEGATION_POLICIES).unwrap();
+        let templates = authorizer.delegable_templates().await;
+        assert_eq!(
+            templates.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["scope-reader", "public-reader"]
+        );
+        assert_eq!(
+            templates[0].description.as_deref(),
+            Some("Read what is in a scope")
+        );
+        assert!(templates[0].principal_slot && !templates[1].principal_slot);
+        assert!(templates[1].description.is_none());
+        assert!(
+            templates[0].text.contains("resource in ?resource"),
+            "{}",
+            templates[0].text
+        );
+        for template in &templates {
+            assert!(
+                !template.text.contains("forbid") && !template.text.contains("admins-only"),
+                "{}",
+                template.text
+            );
+        }
+    }
+
+    #[test]
+    fn policy_links_need_stored_scopes() {
+        let links = Arc::new(StorePolicyLinks::new(Memory::<PolicyLink>::new()));
+        let refused = CedarAuthorizer::new(DELEGATION_POLICIES)
+            .unwrap()
+            .with_policy_links(links);
+        assert!(refused.unwrap_err().to_string().contains("with_scopes"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_link_grants_at_once_here_after_a_refresh_elsewhere_and_unlinking_revokes() {
+        use jenny_core::port::{Context, Events};
+        let (_log, _guard) = Captured::install();
+        let (scopes, links, authorizer) = linked_authorizer(DELEGATION_POLICIES).await;
+        let delegation = Delegation::new(
+            scopes.clone(),
+            links.clone(),
+            authorizer.clone(),
+            Events::new(Arc::new(jenny_core::testing::RecordedEvents::default())),
+        )
+        .with_listener(authorizer.clone());
+        let cx = Context::new()
+            .with_principal(principal("delegate", &[]))
+            .with_authorizer(Arc::new(
+                CedarAuthorizer::new("permit (principal, action, resource);").unwrap(),
+            ));
+        let member = principal("u-emea", &[]);
+        assert!(!reads(&authorizer, &member, "sales").await);
+
+        let linked = delegation
+            .link(
+                &sid("sales"),
+                NewLink::new("scope-reader").to(Grantee::user("u-emea")),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert!(reads(&authorizer, &member, "sales").await, "at once");
+        // `emea`, nested in it, is in `partners` too, which an admin's `forbid` guards:
+        // see `an_admins_forbid_beats_a_link`.
+        assert!(!reads(&authorizer, &member, "acme").await, "not above it");
+        assert!(
+            !reads(&authorizer, &principal("u-other", &[]), "sales").await,
+            "only to its principal"
+        );
+        assert_eq!(authorizer.link_ids(), [linked.id().to_string()]);
+        delegation
+            .unlink(&sid("sales"), linked.id(), None, &cx)
+            .await
+            .unwrap();
+        assert!(
+            !reads(&authorizer, &member, "sales").await,
+            "unlinked at once"
+        );
+        assert!(authorizer.link_ids().is_empty());
+
+        // Written by another replica, straight into the store: a scope as the grantee.
+        links
+            .insert(link(
+                "link-elsewhere",
+                "scope-reader",
+                "acme",
+                "acme",
+                Some(Grantee::Scope(sid("sales"))),
+            ))
+            .await
+            .unwrap();
+        let tasks = Principal::system("my-notes", "tasks");
+        assert!(!reads(&authorizer, &tasks, "acme").await, "not yet");
+        authorizer.refresh_scopes().await.unwrap();
+        assert!(
+            reads(&authorizer, &tasks, "acme").await,
+            "a member of sales, after the refresh"
+        );
+        assert_eq!(authorizer.link_ids(), ["link-elsewhere"]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_link_whose_principal_left_the_scope_stops_granting_and_is_logged_once() {
+        use jenny_core::port::{Context, Events};
+        use jenny_core::scopes::ScopeAdmin;
+        let (log, _guard) = Captured::install();
+        let (scopes, links, authorizer) = linked_authorizer(DELEGATION_POLICIES).await;
+        links
+            .insert(link(
+                "link-1",
+                "scope-reader",
+                "sales",
+                "sales",
+                Some(Grantee::user("u-emea")),
+            ))
+            .await
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        let member = principal("u-emea", &[]);
+        assert!(reads(&authorizer, &member, "sales").await);
+        log.take();
+
+        let admin = ScopeAdmin::new(
+            scopes.clone(),
+            Events::new(Arc::new(jenny_core::testing::RecordedEvents::default())),
+        )
+        .with_listener(authorizer.clone());
+        let cx = Context::new()
+            .with_principal(principal("admin", &[]))
+            .with_authorizer(Arc::new(
+                CedarAuthorizer::new("permit (principal, action, resource);").unwrap(),
+            ));
+        admin
+            .remove_member(&sid("emea"), &Member::user("u-emea"), &cx)
+            .await
+            .unwrap();
+        assert!(
+            !reads(&authorizer, &member, "sales").await,
+            "dropped at once"
+        );
+        assert!(authorizer.link_ids().is_empty());
+        let logged = log.take();
+        assert!(
+            logged.contains("WARN")
+                && logged.contains("link-1")
+                && logged.contains("no longer a member of scope `sales`"),
+            "{logged}"
+        );
+
+        // Unchanged, it is not logged again; back in the scope, it grants again.
+        authorizer.refresh_scopes().await.unwrap();
+        admin
+            .add_member(&sid("partners"), Member::user("u-other"), &cx)
+            .await
+            .unwrap();
+        assert!(!log.take().contains("WARN"));
+        admin
+            .add_member(&sid("sales"), Member::user("u-emea"), &cx)
+            .await
+            .unwrap();
+        assert!(reads(&authorizer, &member, "sales").await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_admins_forbid_beats_a_link() {
+        let (_log, _guard) = Captured::install();
+        let (_scopes, links, authorizer) = linked_authorizer(DELEGATION_POLICIES).await;
+        // `emea` is in `sales` and in `partners`, which an admin's `forbid` guards.
+        links
+            .insert(link(
+                "link-1",
+                "scope-reader",
+                "sales",
+                "sales",
+                Some(Grantee::user("u-emea")),
+            ))
+            .await
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        let member = principal("u-emea", &[]);
+        assert!(
+            reads(&authorizer, &member, "sales").await,
+            "the link grants"
+        );
+        assert!(
+            !reads(&authorizer, &member, "emea").await,
+            "but not past the forbid on partners"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_grants_lets_a_link_grant_to_an_outsider_and_without_it_the_link_is_dropped() {
+        let (log, _guard) = Captured::install();
+        let (scopes, links, authorizer) = linked_authorizer(DELEGATION_POLICIES).await;
+        let outsider = principal("u-outside", &[]);
+        // Written around the use case, which would have refused it.
+        links
+            .insert(link(
+                "link-out",
+                "scope-reader",
+                "acme",
+                "acme",
+                Some(Grantee::user("u-outside")),
+            ))
+            .await
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        assert!(!reads(&authorizer, &outsider, "acme").await);
+        assert!(log.take().contains("link-out"));
+
+        let mut acme = Store::<Scope>::find(scopes.as_ref(), &sid("acme"))
+            .await
+            .unwrap()
+            .unwrap();
+        *acme = Scope::new(sid("acme")).with_open_grants(true);
+        Store::<Scope>::save(scopes.as_ref(), acme).await.unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        assert!(
+            reads(&authorizer, &outsider, "acme").await,
+            "with open_grants"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_link_is_dropped_when_its_template_scope_or_resource_goes_and_the_rest_stay() {
+        let (log, _guard) = Captured::install();
+        let scopes = stored_scopes().await;
+        let links = Arc::new(StorePolicyLinks::new(Memory::<PolicyLink>::new()));
+        let source = Swappable::new(one(DELEGATION_POLICIES));
+        let authorizer = CedarAuthorizer::from_source(source.clone())
+            .with_scopes(scopes.clone(), ScopeSettings::default())
+            .unwrap()
+            .with_policy_links(links.clone())
+            .unwrap();
+        authorizer.refresh().await.unwrap();
+        for link in [
+            link("link-ok", "public-reader", "acme", "acme", None),
+            link(
+                "link-reader",
+                "scope-reader",
+                "acme",
+                "sales",
+                Some(Grantee::user("u-emea")),
+            ),
+            link(
+                "link-not-delegable",
+                "admins-only",
+                "acme",
+                "acme",
+                Some(Grantee::user("u-emea")),
+            ),
+            link("link-no-scope", "public-reader", "gone", "gone", None),
+            link("link-outside", "public-reader", "sales", "partners", None),
+            link(
+                "link-no-slot",
+                "public-reader",
+                "acme",
+                "acme",
+                Some(Grantee::user("u-emea")),
+            ),
+            link("link-unfilled", "scope-reader", "acme", "acme", None),
+        ] {
+            links.insert(link).await.unwrap();
+        }
+        authorizer.refresh_scopes().await.unwrap();
+        assert_eq!(authorizer.link_ids(), ["link-ok", "link-reader"]);
+        let logged = log.take();
+        for (dropped, why) in [
+            ("link-not-delegable", "gone or no longer delegable"),
+            ("link-no-scope", "scope `gone` is gone"),
+            ("link-outside", "no longer `sales` or nested in it"),
+            ("link-no-slot", "no longer has a `?principal` slot"),
+            ("link-unfilled", "does not fill"),
+        ] {
+            assert!(
+                logged.contains(dropped) && logged.contains(why),
+                "{dropped}: {logged}"
+            );
+        }
+        let anyone = principal("u-anyone", &[]);
+        assert!(reads(&authorizer, &anyone, "sales").await, "link-ok");
+
+        // The template goes in a reload: its links go, the others stay.
+        source.set(one(&DELEGATION_POLICIES.replace(
+            "@id(\"public-reader\")\n        @delegable",
+            "@id(\"public-reader\")",
+        )));
+        authorizer.refresh().await.unwrap();
+        assert_eq!(authorizer.link_ids(), ["link-reader"]);
+        assert!(!reads(&authorizer, &anyone, "sales").await);
+        assert!(reads(&authorizer, &principal("u-emea", &[]), "sales").await);
+        assert!(log.take().contains("link-ok"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn with_a_schema_a_link_that_does_not_validate_is_dropped_alone() {
+        let (log, _guard) = Captured::install();
+        let scopes = stored_scopes().await;
+        let links = Arc::new(StorePolicyLinks::new(Memory::<PolicyLink>::new()));
+        // The schema has no `System`: a link to a system principal cannot validate.
+        let policies = r#"
+            @id("reader") @delegable
+            permit (principal in ?principal, action == Action::"read", resource in ?resource);
+        "#;
+        let schema = r#"
+            entity Role;
+            entity Scope in [Scope];
+            entity User in [Role, Scope];
+            entity Note in [Scope];
+            action read appliesTo { principal: [User], resource: [Note, Scope] };
+        "#;
+        let authorizer = CedarAuthorizer::new(policies)
+            .unwrap()
+            .with_scopes(scopes.clone(), ScopeSettings::default())
+            .unwrap()
+            .with_policy_links(links.clone())
+            .unwrap()
+            .with_schema(schema)
+            .unwrap();
+        for link in [
+            link(
+                "link-user",
+                "reader",
+                "sales",
+                "sales",
+                Some(Grantee::user("u-emea")),
+            ),
+            link(
+                "link-system",
+                "reader",
+                "sales",
+                "sales",
+                Some(Grantee::Member(Member::system("my-notes", "tasks"))),
+            ),
+        ] {
+            links.insert(link).await.unwrap();
+        }
+        authorizer.refresh_scopes().await.unwrap();
+        let logged = log.take();
+        assert_eq!(authorizer.link_ids(), ["link-user"], "{logged}");
+        assert!(
+            logged.contains("link-system") && logged.contains("does not validate"),
+            "{logged}"
+        );
+        assert!(reads(&authorizer, &principal("u-emea", &[]), "sales").await);
     }
 }

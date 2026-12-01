@@ -395,3 +395,20 @@ async fn scopes_and_memberships_round_trip_in_buckets() {
         jetstream.delete_key_value(&bucket).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn policy_links_round_trip_in_a_bucket() {
+    use jenny_core::domain::policy_link::PolicyLink;
+    use jenny_core::port::StorePolicyLinks;
+    let Some(url) = nats_url() else {
+        return;
+    };
+    let prefix = format!("kvtest-{}", uuid::Uuid::new_v4().simple());
+    let nats = Nats::new(NatsConnectionConfig::new(url.clone()), prefix.clone());
+    let bucket = format!("{prefix}-policy-links");
+    let links = StorePolicyLinks::new(nats.kv_in::<PolicyLink>(&bucket));
+    nats.prepare().await.unwrap();
+    jenny_core::testing::policy_links::round_trip(&links).await;
+    let jetstream = async_nats::jetstream::new(async_nats::connect(&url).await.unwrap());
+    jetstream.delete_key_value(&bucket).await.unwrap();
+}

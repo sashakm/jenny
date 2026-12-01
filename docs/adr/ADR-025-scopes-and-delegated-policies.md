@@ -1,6 +1,6 @@
 # ADR-025: Resource Scopes and Delegated Policies
 
-**Status:** Accepted — partly implemented: policy reload (#44) and scopes and memberships (#45) are built; delegation through templates is to be built by #46, merging scopes by #47
+**Status:** Accepted — partly implemented: policy reload (#44), scopes and memberships (#45) and delegation through templates (#46) are built; merging scopes by #47
 **Date:** 2026-11-20 (accepted 2026-12-01)
 
 ## Context
@@ -73,9 +73,32 @@ the merge's event.
 A Cedar template has slots, `?principal` and `?resource`. An admin writes the template,
 saying what may be granted. A delegate links it, saying to whom and on which scope.
 Linking needs no Cedar knowledge and cannot grant more than the template does. jenny
-accepts templates (since #44; linking comes with #46) and keeps the links as `PolicyLink`
+accepts templates (since #44) and keeps the links as `PolicyLink`
 aggregates on a store. Only a `permit` annotated `@delegable` whose head constrains
 `resource in ?resource` can be linked by a delegate.
+
+As built (#46): `PolicyLink` in `jenny_core::domain::policy_link`, `PolicyLinks`,
+`StorePolicyLinks` and `DelegableTemplates` in `jenny_core::port`, the `Delegation` use
+cases in `jenny_core::delegation`, the delegable check and the linking in
+`CedarAuthorizer` (`with_policy_links`), and the link routes under
+`<framework_path>/scopes/{id}/links` in jenny-server. Details settled while building it:
+
+- The check is on Cedar's head constraints. `resource is T in ?resource` counts as
+  `resource in ?resource`, since it only narrows further. `@delegable` takes no value,
+  and a static policy annotated with it fails the load too.
+- A link's `?principal` is a user, a system principal or a scope (every member of it).
+  `@description`, if present, is shown to delegates with the template's text.
+- A link's id (`link-<hex>`) is its Cedar policy id. Links are read with the scopes, in
+  the same refresh, so one stale bound covers both.
+- A scope that a link names (as its scope, `?resource` or `?principal`) cannot be
+  deleted (`ScopeAdmin::with_policy_links`): left behind, the link would grant again in
+  a scope created later with the same id.
+- `max_links_per_scope` is read before the write, so concurrent links can exceed it by a
+  few; it bounds the snapshot's size, not access.
+- Besides the reasons in *Decisions* 5, a link is also left out when its `?resource` is
+  no longer nested in its scope, when the slot it fills no longer matches the template,
+  and, with a schema, when it does not validate. Each link is checked on its own and
+  logged once at `warn`.
 
 ### Free-form policies are deferred
 
@@ -129,7 +152,8 @@ The questions this ADR left open, as answered on acceptance:
    delegated only if it is a `permit`, carries the `@delegable` annotation, and
    constrains its head with `resource in ?resource`. A delegable template that breaks
    these rules fails the load. Templates without `@delegable` can only be linked by the
-   service's own code.
+   service's own code (not built: #46 links only delegable templates, and the
+   authorizer leaves out a stored link to any other).
 5. **Grantees.** A link's `?resource` is the delegate's scope or one nested in it. By
    default its `?principal` must be a member of that scope (directly or through a nested
    scope), or a scope nested in it. A scope configured with `open_grants: true` lets

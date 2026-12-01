@@ -21,6 +21,11 @@
 // With `security.scopes`, scopes are stored too, and nest (ADR-025): a member of
 // `notes`, or of a scope nested in it, may read the notes (`scope-members`), and an
 // `Admin` manages scopes and their members at `/j/scopes` (`scope-admins`).
+//
+// And delegation through templates (ADR-025): entities.json puts the notes in
+// `Scope::"shared"` too, where being a member grants nothing by itself. A `Delegate`
+// there links `scope-reader` for a member at `/j/scopes/shared/links`, who may then read
+// the notes, and unlinks it again (`delegates`); an `Admin` may do so in any scope.
 
 @id("writers")
 permit (principal in Role::"Writer", action, resource in Adapter::"urn:my-notes");
@@ -48,9 +53,26 @@ permit (
   principal in Role::"Admin",
   action in [
     Action::"create-scope", Action::"read-scope", Action::"update-scope",
-    Action::"delete-scope", Action::"add-member", Action::"remove-member"
+    Action::"delete-scope", Action::"add-member", Action::"remove-member",
+    Action::"link-policy", Action::"unlink-policy", Action::"read-policy-links"
   ],
   resource is Scope
+);
+
+// A template, not a policy: it grants nothing until a delegate links it, filling
+// `?principal` (a user, or a scope's members) and `?resource` (the delegate's scope, or
+// one nested in it). Only a `permit` whose head says `resource in ?resource` may be
+// `@delegable`; anything else stops the policies from loading.
+@id("scope-reader")
+@delegable
+@description("Read the notes of a scope")
+permit (principal in ?principal, action == Action::"GET", resource in ?resource);
+
+@id("delegates")
+permit (
+  principal in Role::"Delegate",
+  action in [Action::"link-policy", Action::"unlink-policy", Action::"read-policy-links"],
+  resource in Scope::"shared"
 );
 
 @id("own-profile")

@@ -114,6 +114,29 @@
 //! curl localhost:8000/api/notes -H "authorization: ApiKey $ADA"           # 200 now
 //! ```
 //!
+//! The notes are in `Scope::"shared"` too, where membership alone grants nothing: a
+//! `Delegate` there links the `@delegable` template `scope-reader` for a member, who may
+//! then read them, and unlinks it again (ADR-025):
+//!
+//! ```sh
+//! curl -X POST localhost:8000/j/scopes -H "authorization: ApiKey $ADMIN" \
+//!   -H 'content-type: application/json' -d '{"id": "shared"}'
+//! curl -X PUT localhost:8000/j/scopes/shared/members/grace -H "authorization: ApiKey $ADMIN"
+//! DELEGATE=$(cargo run -q --example basic --features server,security -- \
+//!   --config-path examples/basic/config.yaml keys mint --owner dee --expires 1h \
+//!   --attr 'roles=["Delegate"]')
+//! GRACE=$(cargo run -q --example basic --features server,security -- \
+//!   --config-path examples/basic/config.yaml keys mint --owner grace --expires 1h)
+//! curl localhost:8000/api/notes -H "authorization: ApiKey $GRACE"         # 403: a member only
+//! curl localhost:8000/j/scopes/shared/links -H "authorization: ApiKey $DELEGATE"   # what may be linked
+//! curl -X POST localhost:8000/j/scopes/shared/links -H "authorization: ApiKey $DELEGATE" \
+//!   -H 'content-type: application/json' \
+//!   -d '{"template": "scope-reader", "principal": {"kind": "user", "id": "grace"}}'   # 201
+//! curl localhost:8000/api/notes -H "authorization: ApiKey $GRACE"         # 200 now
+//! curl -X DELETE localhost:8000/j/scopes/shared/links/<id> -H "authorization: ApiKey $DELEGATE"
+//! curl localhost:8000/api/notes -H "authorization: ApiKey $GRACE"         # 403 again
+//! ```
+//!
 //! Then poke at it:
 //!
 //! ```sh
@@ -274,13 +297,14 @@ fn profiles(server: &mut JennyServer) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// With `security.scopes` configured, where scopes and memberships live: beside the
-/// notes, as profiles are. The authorizer from `security.policies` then sees them as
-/// entity parents, and `<framework_path>/scopes` manages them (ADR-025).
+/// With `security.scopes` configured, where scopes, memberships and policy links live:
+/// beside the notes, as profiles are. The authorizer from `security.policies` then sees
+/// scopes as entity parents and links the delegable templates as the links say, and
+/// `<framework_path>/scopes` manages both (ADR-025).
 #[cfg(feature = "security")]
 fn scopes(server: &mut JennyServer) -> anyhow::Result<()> {
-    use jenny::domain::{Membership, Scope};
-    use jenny::port::StoreScopes;
+    use jenny::domain::{Membership, PolicyLink, Scope};
+    use jenny::port::{StorePolicyLinks, StoreScopes};
     if server.config().security.scopes.is_none() {
         return Ok(());
     }
@@ -291,6 +315,7 @@ fn scopes(server: &mut JennyServer) -> anyhow::Result<()> {
             postgres.documents::<Membership>(),
         );
         server.with_scopes(scopes)?;
+        server.with_policy_links(StorePolicyLinks::new(postgres.documents::<PolicyLink>()))?;
         return Ok(());
     }
     #[cfg(feature = "messaging")]
@@ -299,12 +324,14 @@ fn scopes(server: &mut JennyServer) -> anyhow::Result<()> {
             nats.kv::<Scope>(),
             nats.kv::<Membership>(),
         ))?;
+        server.with_policy_links(StorePolicyLinks::new(nats.kv::<PolicyLink>()))?;
         return Ok(());
     }
     server.with_scopes(StoreScopes::new(
         Memory::<Scope>::new(),
         Memory::<Membership>::new(),
     ))?;
+    server.with_policy_links(StorePolicyLinks::new(Memory::<PolicyLink>::new()))?;
     Ok(())
 }
 
