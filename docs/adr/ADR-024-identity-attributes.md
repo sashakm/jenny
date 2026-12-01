@@ -1,6 +1,6 @@
 # ADR-024: Identity Attributes and Where They Come From
 
-**Status:** Accepted — partly implemented: the attribute schema over claims, the `claimed` namespace and the generated `User` type (#39); stored profiles, their cache and the profile use cases and endpoint (#40); `userinfo` and introspection are built by #41, certificates and API keys by #42
+**Status:** Accepted — partly implemented: the attribute schema over claims, the `claimed` namespace and the generated `User` type (#39); stored profiles, their cache and the profile use cases and endpoint (#40); `userinfo`, token introspection and their caches (#41); certificates and API keys are built by #42
 **Date:** 2026-11-20 (accepted 2026-11-30)
 
 ## Context
@@ -114,7 +114,7 @@ check against the schema → `Principal`.
 - Profiles are cached per principal for a configured time.
 - A source fetched over the network (`userinfo`, introspection) has a timeout. An
   attribute that cannot be fetched is absent, so a policy that needs it denies, unless
-  its source is marked `required`, which fails authentication instead (Decisions, 7).
+  the source is `required`, which fails authentication instead (Decisions, 7).
   Nothing serves a stale value past its cache time: serving the last known value while
   the provider is down was considered and rejected, because it keeps granting what the
   provider has since withdrawn.
@@ -180,7 +180,7 @@ The questions this ADR left open, as answered on acceptance:
    introspection) has a timeout (default 2 s). A failure makes that source's attributes
    absent, so a policy that needs one denies. Failures are cached for `failure_ttl`
    (default 5 s), so a provider that is down is not asked on every request. Nothing is
-   served past its cache time. A source marked `required: true` fails authentication
+   served past its cache time. A source that is `required: true` fails authentication
    with 503 instead. Introspection is always required, since without it an opaque token
    cannot authenticate.
 8. **Opaque tokens.** A `Bearer` credential that is not a JWS is introspected (RFC 7662)
@@ -207,7 +207,7 @@ attributes as sources, and leave delegation to ADR-025.
 - A service that turns the schema on must declare every claim its code or policies
   read, `roles` included; an undeclared one disappears.
 - An identity provider that is down denies policies needing its attributes, and fails
-  authentication only for sources marked `required` and for opaque tokens.
+  authentication only for a `required` `userinfo` and for opaque tokens.
 
 ## As built for stored profiles (#40)
 
@@ -230,11 +230,65 @@ attributes as sources, and leave delegation to ADR-025.
   a name or value the schema refuses. Admins call `JennyServer::user_profiles` from
   routes of their own.
 
+## As built for `userinfo` and introspection (#41)
+
+- `required` is a setting of the `userinfo` section, not of a source: introspection is
+  always required, and `userinfo` is the only outbound source that can be optional.
+  Introspection has no source syntax of its own: its answer is the token's claims, read
+  by `claim` sources.
+- Configuration under `security.identity`: `userinfo: { url, timeout: 2s, failure_ttl:
+  5s, max_cache_ttl: 1h, required: false }` and `introspection: { url, client_id,
+  client_secret | client_secret_path, timeout: 2s, failure_ttl: 5s, max_cache_ttl: 1h }`.
+  The client secret is a value (best set as
+  `JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET`) or a mounted file read at
+  startup; `Debug` redacts it and nothing logs it. A schema with a `userinfo` source and
+  no `userinfo` section stops the service at startup.
+- `{ userinfo: <dotted path> }` is a source like `claim`, without `if`.
+  `IdentityAuthenticator::with_userinfo` calls the endpoint with the request's bearer
+  token (a JWT or an introspected opaque token), only when the schema has a `userinfo`
+  source, never for API keys, signed keys or certificates, and never for system
+  principals. An answer whose `sub` is not the principal's id is discarded with a
+  `warn` (OIDC Core 5.3.2): its attributes are absent, even with `required: true`, since
+  asking again would not help.
+- Introspection lives in `AuthenticationConfig::with_introspection_enabled`
+  (`JennyServer::introspection` hands over the configured one), where a `Bearer`
+  credential is verified: `Credentials` is unchanged, and one whose header does not
+  decode as a JWS is introspected (a form `POST` of `token`, HTTP Basic client
+  authentication with the id and secret form-encoded, RFC 6749 §2.3.1). `active: true`
+  with a `sub` makes a principal named by `sub` whose attributes are the answer's
+  fields, so `claim` sources read them; its credential kind is the new
+  `CredentialKind::OpaqueToken` (`opaque_token`). `active: false`, an `exp` that has
+  passed, or no `sub` is a 401 (`jenny.auth.failures` reason `inactive`). A token whose
+  header decodes as a JWS (`jsonwebtoken::decode_header`) is never introspected, whether
+  or not JWTs are enabled; one whose header does not (an unknown `alg`, a JWE) counts as
+  opaque, exactly as the definition above says.
+- Both endpoints are read through `jenny_security::remote`: only `application/json`
+  answers that are JSON objects; no redirects followed; one timeout over the whole call;
+  a cache per SHA-256 of the token until the token's `exp` (a JWT's `expiration`, the
+  introspection answer's `exp`), capped by `max_cache_ttl` and counted from when the
+  call began; concurrent misses for one token share one call (a call whose caller gives
+  up is made by the next one); failures (timeout, connection error, a non-2xx status, a
+  body that does not parse or is not JSON) are cached for `failure_ttl` from when they
+  failed. Above 4096 entries expired ones are swept, and above 65 536 live ones every
+  answered entry is dropped, so attacker-chosen tokens cannot grow it without bound.
+- Failure: a failed `userinfo` makes its attributes absent; with `required: true`, and
+  always for introspection, authentication fails with
+  `AuthenticationError::Unavailable { retry_after: failure_ttl }`, which jenny-rest
+  answers with a 503 `Problem` (`urn:jenny:problem:unavailable`, its detail logged, not
+  sent) and `Retry-After` in whole seconds; both are counted in `jenny.auth.failures` as
+  `unavailable`. `AuthenticationError`
+  became an enum for this (`Unauthenticated`, `Unavailable`; breaking).
+  `From<AuthenticationError> for DomainError` makes an unavailable one `Internal`, since
+  it says nothing about the caller.
+- Each call is recorded as `jenny.identity.source.duration` (ADR-026), labelled
+  `jenny.source` (`introspection`, `userinfo`) and `outcome` (`ok`, `timeout`, `error`).
+- The scaffold's commented configuration shows both sections, and with `--idp` its
+  `build` enables introspection when it is configured.
+
 ## Not built yet
 
-- The `userinfo` (#41) and `certificate` (#42) sources parse and are refused at startup
-  as not supported yet; introspection has no source syntax yet (#41).
-- `on_api_key` and `required` (#41–#42). Until then a signed key minted over HTTP
+- The `certificate` source (#42) parses and is refused at startup as not supported yet.
+- `on_api_key` (#42). Until #42 a signed key minted over HTTP
   carries the caller's *resolved* attributes and is resolved again when used, so an
   attribute survives in it only through a `{ claim: <its own name> }` source, and an
   `if` names a claim the key does not carry. Its owner's stored profile is read again
@@ -254,6 +308,10 @@ attributes as sources, and leave delegation to ADR-025.
   `groups`; declare `{ claim: groups }` as a source of `roles` instead.
 - SCIM provisioning (an adapter on `Profiles`), and listing or searching profiles.
 - OIDC discovery of the `userinfo` and introspection URLs: they are configured.
+- A signed (`application/jwt`) `userinfo` answer: only JSON is read, and a signed one is
+  a failure.
+- Invalidating the `userinfo` and introspection caches across replicas or on logout: an
+  answer stands until the token's `exp`, at most `max_cache_ttl`.
 - Delegated profile writes within a scope (ADR-025).
 - Events raised by profile changes.
 - A per-attribute provenance accessor in Rust: code sees attributes and claimed values

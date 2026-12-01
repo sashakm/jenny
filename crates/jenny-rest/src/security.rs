@@ -46,7 +46,9 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub fn credentials_from_headers(
     headers: &header::HeaderMap,
 ) -> Result<Option<Credentials>, AuthenticationError> {
-    let malformed = |reason: &str| AuthenticationError(format!("malformed credentials: {reason}"));
+    let malformed = |reason: &str| {
+        AuthenticationError::unauthenticated(format!("malformed credentials: {reason}"))
+    };
 
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let Some(value) = values.next() else {
@@ -132,6 +134,10 @@ fn lift(
 /// header, or, without one, the client certificate a trusted proxy forwarded or the
 /// connection's TLS verified. A forwarded-certificate header from anyone but a trusted
 /// proxy fails the request with 401, behind [`optional`](Self::optional) too.
+///
+/// An authenticator that answers [`AuthenticationError::Unavailable`] (an identity
+/// provider it depends on is down) gets a 503 with `Retry-After` instead of a 401
+/// ([`refusal`]).
 ///
 /// ```no_run
 /// use std::sync::Arc;
@@ -244,9 +250,27 @@ where
                     req.extensions_mut().insert(principal);
                     inner.call(req).await
                 }
-                Err(e) => Ok(Problem::unauthenticated(e.to_string()).into_response()),
+                Err(e) => Ok(refusal(e)),
             }
         })
+    }
+}
+
+/// The response to a refused authentication: `401` when the credentials were refused,
+/// `503` with `Retry-After` (whole seconds, at least 1) when a source authentication
+/// depends on is down ([`AuthenticationError::Unavailable`]).
+pub fn refusal(error: AuthenticationError) -> Response {
+    match error.retry_after() {
+        Some(retry_after) => {
+            let seconds = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
+            let mut response = Problem::unavailable(error.reason()).into_response();
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from(seconds.max(1)),
+            );
+            response
+        }
+        None => Problem::unauthenticated(error.reason()).into_response(),
     }
 }
 
@@ -577,14 +601,18 @@ mod tests {
             if let Credentials::Certificate(certificate) = credentials {
                 return match certificate.leaf() {
                     b"good" => Ok(Principal::builder("cert-1").build()),
-                    _ => Err(AuthenticationError("bad certificate".to_string())),
+                    _ => Err(AuthenticationError::unauthenticated("bad certificate")),
                 };
             }
             match credentials.secret() {
+                Some("down") => Err(AuthenticationError::unavailable(
+                    "introspection timed out",
+                    std::time::Duration::from_millis(4500),
+                )),
                 Some("good") => Ok(Principal::builder("u-1")
                     .with_attribute("roles", vec!["Reader"])
                     .build()),
-                _ => Err(AuthenticationError("bad credentials".to_string())),
+                _ => Err(AuthenticationError::unauthenticated("bad credentials")),
             }
         }
     }
@@ -769,6 +797,34 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_string(response).await, "u-1");
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_source_is_a_503_with_retry_after_and_a_refusal_a_401() {
+        let app = whoami_app().layer(Authentication::optional(Arc::new(StaticAuthenticator)));
+        let request = |token: &str| {
+            http::Request::get("/whoami")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = app.clone().oneshot(request("down")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // Whole seconds, rounded up.
+        assert_eq!(response.headers()[header::RETRY_AFTER], "5");
+        let body = body_string(response).await;
+        assert!(body.contains("urn:jenny:problem:unavailable"), "{body}");
+
+        let response = app.oneshot(request("bad")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(!response.headers().contains_key(header::RETRY_AFTER));
+
+        // Never `Retry-After: 0`.
+        let response = refusal(AuthenticationError::unavailable(
+            "down",
+            std::time::Duration::ZERO,
+        ));
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
     }
 
     #[tokio::test]

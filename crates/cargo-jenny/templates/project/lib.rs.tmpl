@@ -78,8 +78,12 @@ pub fn build(server: JennyServer) -> Result<JennyServer> {
     let oidc: OidcConfig = server
         .context()
         .app_section("{{project_kebab}}.authentication")?;
-    let authenticator =
+    let mut authenticator =
         AuthenticationConfig::default().with_jwt_enabled(oidc.auth_context_config()?);
+    // Opaque tokens, once `security.identity.introspection` is configured.
+    if let Some(introspection) = server.introspection() {
+        authenticator = authenticator.with_introspection_enabled(introspection);
+    }
     build_with(server, Arc::new(authenticator))
 }
 

@@ -91,6 +91,12 @@ pub struct JennyServer {
     /// cache.
     #[cfg(feature = "security")]
     profiles: Option<Arc<jenny_security::CachedProfiles>>,
+    /// From `security.identity.userinfo`, for `userinfo` sources.
+    #[cfg(feature = "security")]
+    userinfo: Option<Arc<jenny_security::Userinfo>>,
+    /// From `security.identity.introspection`, with its secret read.
+    #[cfg(feature = "security")]
+    introspection: Option<Arc<jenny_security::Introspection>>,
     /// Whether `identity_authenticator` has wrapped an authenticator, which took the
     /// profiles as they were.
     #[cfg(feature = "security")]
@@ -482,6 +488,37 @@ impl JennyServer {
             .map(Arc::new);
         #[cfg(feature = "security")]
         let identity_schema = config.security.identity.attributes.clone().map(Arc::new);
+        #[cfg(feature = "security")]
+        let userinfo = config
+            .security
+            .identity
+            .userinfo
+            .as_ref()
+            .map(|userinfo| userinfo.load())
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("invalid `security.identity.userinfo`: {e}"))?
+            .map(Arc::new);
+        #[cfg(feature = "security")]
+        if userinfo.is_none()
+            && identity_schema
+                .as_ref()
+                .is_some_and(|schema| schema.needs_userinfo())
+        {
+            anyhow::bail!(
+                "`security.identity.attributes` has a `userinfo` source, and \
+                 `security.identity.userinfo` is not set: configure the endpoint"
+            );
+        }
+        #[cfg(feature = "security")]
+        let introspection = config
+            .security
+            .identity
+            .introspection
+            .as_ref()
+            .map(|introspection| introspection.load())
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("invalid `security.identity.introspection`: {e}"))?
+            .map(Arc::new);
         Ok(Self {
             service,
             config,
@@ -515,6 +552,10 @@ impl JennyServer {
             identity_schema,
             #[cfg(feature = "security")]
             profiles: None,
+            #[cfg(feature = "security")]
+            userinfo,
+            #[cfg(feature = "security")]
+            introspection,
             #[cfg(feature = "security")]
             identity_resolved: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "security")]
@@ -609,6 +650,10 @@ impl JennyServer {
     /// sources and `user_editable` attributes read each principal's stored profile,
     /// through the `security.identity.profiles` cache. That includes a signed key's
     /// owner, whose profile is read again whenever the key is used.
+    ///
+    /// With `security.identity.userinfo`, `userinfo` sources read the identity
+    /// provider's `userinfo` answer for the request's bearer token (see
+    /// [`jenny_security::userinfo`]); never for an API key or a certificate.
     #[cfg(feature = "security")]
     pub fn identity_authenticator(
         &self,
@@ -618,15 +663,29 @@ impl JennyServer {
             Some(schema) => {
                 self.identity_resolved
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-                let resolving =
+                let mut resolving =
                     jenny_security::IdentityAuthenticator::new(authenticator, schema.clone());
-                Arc::new(match &self.profiles {
-                    Some(profiles) => resolving.with_profiles(profiles.clone()),
-                    None => resolving,
-                })
+                if let Some(profiles) = &self.profiles {
+                    resolving = resolving.with_profiles(profiles.clone());
+                }
+                if let Some(userinfo) = &self.userinfo {
+                    resolving = resolving.with_userinfo(userinfo.clone());
+                }
+                Arc::new(resolving)
             }
             None => authenticator,
         }
+    }
+
+    /// The identity provider's token introspection from
+    /// `security.identity.introspection` (ADR-024), with its client secret read, or
+    /// `None` without the section. Give it to
+    /// [`AuthenticationConfig::with_introspection_enabled`](jenny_security::AuthenticationConfig::with_introspection_enabled),
+    /// and opaque bearer tokens authenticate through it (see
+    /// [`jenny_security::authentication::introspection`]).
+    #[cfg(feature = "security")]
+    pub fn introspection(&self) -> Option<Arc<jenny_security::Introspection>> {
+        self.introspection.clone()
     }
 
     /// Where principals' stored profiles live (ADR-024): a
@@ -1406,6 +1465,10 @@ impl JennyServer {
             identity_schema,
             #[cfg(feature = "security")]
             profiles,
+            #[cfg(feature = "security")]
+                userinfo: _,
+            #[cfg(feature = "security")]
+                introspection: _,
             #[cfg(feature = "security")]
                 identity_resolved: _,
             #[cfg(feature = "security")]

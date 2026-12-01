@@ -157,8 +157,16 @@ impl DomainError {
 pub type DomainResult<T> = Result<T, DomainError>;
 
 impl From<AuthenticationError> for DomainError {
+    /// [`Unauthenticated`](AuthenticationError::Unauthenticated) stays unauthenticated.
+    /// [`Unavailable`](AuthenticationError::Unavailable) says nothing about the caller,
+    /// so it is an internal failure rather than a 401; an inbound adapter that can say
+    /// "try again later" (`jenny-rest`'s authentication layer answers 503) handles the
+    /// `AuthenticationError` itself.
     fn from(error: AuthenticationError) -> Self {
-        Self::unauthenticated(error.to_string())
+        match error {
+            AuthenticationError::Unauthenticated(reason) => Self::unauthenticated(reason),
+            unavailable => Self::internal_from(unavailable),
+        }
     }
 }
 
@@ -203,8 +211,15 @@ mod tests {
 
     #[test]
     fn authentication_failure_maps_to_unauthenticated() {
-        let err: DomainError = AuthenticationError("bad token".into()).into();
+        let err: DomainError = AuthenticationError::unauthenticated("bad token").into();
         assert!(matches!(err, DomainError::Unauthenticated { .. }));
+        let err: DomainError = AuthenticationError::unavailable(
+            "introspection timed out",
+            std::time::Duration::from_secs(5),
+        )
+        .into();
+        assert!(matches!(err, DomainError::Internal { .. }));
+        assert!(err.report().contains("introspection timed out"));
     }
 
     #[test]

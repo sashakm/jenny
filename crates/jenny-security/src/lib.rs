@@ -14,7 +14,10 @@
 //! authenticator with one, and [`CedarAuthorizer::with_identity_schema`] generates Cedar's
 //! `User` type from it. Attributes a credential does not carry come from a principal's
 //! stored [profile](profiles), cached per principal, which users and admins write
-//! through the [`UserProfiles`] use cases.
+//! through the [`UserProfiles`] use cases, and from the identity provider's
+//! [`userinfo`] endpoint. Opaque bearer tokens authenticate through the provider's
+//! [token introspection](authentication::introspection); both calls have a timeout, a
+//! per-token cache and failure caching ([`remote`]).
 //!
 //! Tokens verify only with the keys and algorithms of one [`KeyPolicy`](authentication::policy::KeyPolicy) (ADR-023):
 //! Ed25519, P-256 and P-384, and RSA with a modulus of at least 2048 bits. Symmetric
@@ -37,7 +40,11 @@ pub mod authentication;
 pub mod authorization;
 pub mod identity;
 pub mod profiles;
+pub mod remote;
+pub mod userinfo;
 
+#[doc(inline)]
+pub use authentication::introspection::{Introspection, IntrospectionConfig};
 #[doc(inline)]
 pub use authentication::*;
 #[doc(inline)]
@@ -46,6 +53,8 @@ pub use authorization::*;
 pub use identity::{IdentityAuthenticator, IdentitySchema, IdentitySchemaError};
 #[doc(inline)]
 pub use profiles::{CachedProfiles, ProfilesConfig, UserProfiles};
+#[doc(inline)]
+pub use userinfo::{Userinfo, UserinfoConfig};
 
 // Re-exported so that wiring code needs one `use jenny_security::…` rather than two.
 pub use jenny_core::domain::{

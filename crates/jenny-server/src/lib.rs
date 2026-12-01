@@ -37,7 +37,10 @@
 //!   (ADR-024); stored profiles from `JennyServer::with_profiles`, cached per principal
 //!   (`security.identity.profiles`), read and set by their users at
 //!   `<framework_path>/me/profile` (`profile`) and by admins through
-//!   `JennyServer::user_profiles`.
+//!   `JennyServer::user_profiles`; the identity provider's `userinfo` for `userinfo`
+//!   sources (`security.identity.userinfo`) and its token introspection for opaque
+//!   tokens (`security.identity.introspection`, `JennyServer::introspection`), each with
+//!   a timeout and a per-token cache.
 //! - **Scheduling** — [`ScheduledTask`](jenny_core::task::ScheduledTask)s driven in the
 //!   background, each run as `System[<service_name>/tasks]` with the
 //!   [authorizer](JennyServer::with_authorizer) (ADR-033); with `tasks.lease`, each slot

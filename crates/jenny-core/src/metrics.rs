@@ -360,7 +360,8 @@ pub mod framework {
     /// Count one refused credential, `jenny.auth.failures`. `reason` is one of
     /// `missing`, `malformed`, `untrusted_proxy` (a forwarded client certificate from a
     /// peer that is not a trusted proxy), `expired`, `bad_signature`, `unknown_key`,
-    /// `revoked`, `revocation_stale`, `other`; each
+    /// `revoked`, `revocation_stale`, `inactive` (an opaque token introspection refused),
+    /// `unavailable` (introspection, or a required userinfo, could not be asked), `other`; each
     /// refusal is counted once, by whichever adapter refused it.
     pub fn auth_failure(reason: &'static str) {
         AUTH_FAILURES.add(1, &[("reason", reason)]);

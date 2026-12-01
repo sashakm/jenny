@@ -60,7 +60,7 @@ impl Authenticator for Keys {
         credentials: &Credentials,
     ) -> Result<Principal, AuthenticationError> {
         let Credentials::ApiKey(key) = credentials else {
-            return Err(AuthenticationError("API keys only".into()));
+            return Err(AuthenticationError::unauthenticated("API keys only"));
         };
         Ok(match key.as_str() {
             "system" => Principal::system("profiles-test", "tasks"),

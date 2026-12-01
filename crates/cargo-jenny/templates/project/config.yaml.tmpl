@@ -230,6 +230,16 @@ persistence:
 # `PATCH <framework_path>/me/profile`. Both need `server.with_profiles(…)` before
 # `identity_authenticator` (the service does not start otherwise), and are cached per
 # principal under `profiles`.
+# A `{ userinfo: <path> }` source reads the identity provider's userinfo answer for the
+# request's bearer token (never for API keys or certificates); it needs `userinfo`.
+# `introspection` authenticates opaque bearer tokens (RFC 7662): give
+# `server.introspection()` to `AuthenticationConfig::with_introspection_enabled` (with
+# an identity provider, `build` does), and the provider's answer is the token's claims.
+# Both are cached per token until it expires (at most `max_cache_ttl`), and a failure
+# for `failure_ttl`. A failed userinfo leaves its attributes absent unless `required`;
+# a required one, and introspection always, answer 503 with Retry-After when they fail.
+# Set the secret through the environment
+# (JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET) or a mounted file.
 # Principals are resolved through `server.identity_authenticator(…)`; give
 # `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
 # `with_schema`, and Cedar's `User` type is generated from it (so your schema must not
@@ -242,7 +252,7 @@ persistence:
 #         from: [{ claim: realm_access.roles }, { claim: roles }, { claim: groups }]
 #       email:
 #         type: string
-#         from: [{ claim: email, if: email_verified }]
+#         from: [{ claim: email, if: email_verified }]   # add { userinfo: email } with `userinfo`
 #       department:                     # the token's, else what an admin stored
 #         type: string
 #         from: [{ claim: department }, { profile: department }]
@@ -252,6 +262,19 @@ persistence:
 #     profiles:
 #       cache_ttl: 60s                  # never served older than this
 #       failure_ttl: 5s                 # a store that failed is not asked again before
+#     userinfo:
+#       url: https://idp.example.com/oauth2/userinfo
+#       timeout: 2s
+#       failure_ttl: 5s
+#       max_cache_ttl: 1h
+#       required: false                 # true: 503 rather than absent attributes
+#     introspection:
+#       url: https://idp.example.com/oauth2/introspect
+#       client_id: {{project_kebab}}
+#       client_secret_path: /etc/{{project_kebab}}/idp/client-secret
+#       timeout: 2s
+#       failure_ttl: 5s
+#       max_cache_ttl: 1h
 {{/if}}
 
 applications:

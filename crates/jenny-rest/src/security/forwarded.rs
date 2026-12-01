@@ -248,7 +248,7 @@ pub(super) fn lift(
             Ok(certificate) => Ok(Forwarded::Certificate(certificate)),
             Err(reason) => Err(Refusal {
                 reason: "malformed",
-                error: AuthenticationError(format!(
+                error: AuthenticationError::unauthenticated(format!(
                     "malformed credentials: the `{}` header: {reason}",
                     settings.header()
                 )),
@@ -262,7 +262,7 @@ fn untrusted(header: &str, peer: Option<IpAddr>, why: &str) -> Refusal {
     warn!(%peer, header, "refused a forwarded client certificate: {why}");
     Refusal {
         reason: "untrusted_proxy",
-        error: AuthenticationError(format!(
+        error: AuthenticationError::unauthenticated(format!(
             "a `{header}` header is accepted only from a trusted proxy"
         )),
     }
