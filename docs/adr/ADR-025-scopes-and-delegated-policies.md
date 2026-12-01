@@ -1,6 +1,6 @@
 # ADR-025: Resource Scopes and Delegated Policies
 
-**Status:** Accepted — partly implemented: policy reload is built (#44); scopes and memberships are to be built by #45, delegation through templates by #46, merging scopes by #47
+**Status:** Accepted — partly implemented: policy reload (#44) and scopes and memberships (#45) are built; delegation through templates is to be built by #46, merging scopes by #47
 **Date:** 2026-11-20 (accepted 2026-12-01)
 
 ## Context
@@ -32,8 +32,21 @@ several parents, so a scope can be associated with more than one; the hierarchy 
 stay acyclic, and the store refuses a cycle. A root scope, one without parents, is a
 tenant; there is no separate tenant concept.
 
-Scopes and memberships are aggregates on jenny's stores, behind a `Scopes` port. Two
-things were listed as needed first:
+Scopes and memberships are aggregates on jenny's stores, behind a `Scopes` port. As
+built (#45): `Scope` and `Membership` in `jenny_core::domain::scope`, `Scopes` and
+`StoreScopes` in `jenny_core::port`, the `ScopeAdmin` use cases in `jenny_core::scopes`,
+the snapshot in `CedarAuthorizer::with_scopes`, and `security.scopes` with the `scopes`
+endpoint group in jenny-server. Three details were settled while building it:
+
+- A membership is keyed by the principal's kind as well as its id (`user.<id>`,
+  `system.<id>`, or `user=<hex>`, `system=<hex>` where the id is not key-safe), so no user id can claim a
+  system principal's memberships (ADR-033), and any principal id is a NATS key.
+- Adding or removing a parent asks `"update-scope"` on that parent as well as on the
+  scope: it moves the scope's members into or out of the parent, and its resources out
+  from under the parent's `forbid`s. Reading a scope asks `"read-scope"`.
+- `scope.deleted` goes with the deletion through `Store::remove_raising` (ADR-016).
+
+Two things were listed as needed first:
 
 - entities and policies that reload without a restart, which ADR-011 listed as not built;
   this series built it first (#44);

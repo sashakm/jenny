@@ -93,9 +93,9 @@ this" has no useful answer, and the client's remedy is to authenticate.
 
 | Cedar | Built from |
 |---|---|
-| `principal` | `User::"<id>"`, or `System::"<service>/<component>"` for the service itself (a system principal, ADR-033), member of `Role::"<r>"` for each of `Principal::roles()`; attributes are the claims plus `id` |
+| `principal` | `User::"<id>"`, or `System::"<service>/<component>"` for the service itself (a system principal, ADR-033), member of `Role::"<r>"` for each of `Principal::roles()`, and with stored scopes of its scopes and every scope above them; attributes are the claims plus `id` |
 | `action` | `Action::"<action>"` |
-| `resource` | `<kind>::"<id>"`, member of its parents, with its attributes |
+| `resource` | `<kind>::"<id>"`, member of its parents, with its attributes; with stored scopes, its `Scope` parents completed with their stored ancestors |
 | `context` | the request's context |
 
 `in_namespace("Shop")` qualifies all of them (`Shop::User`). Static entities (a role
@@ -146,6 +146,17 @@ a mix. Built from a `PolicySource` (`PolicyFiles`, or jenny-server's
 polls: a changed set that parses and validates replaces the snapshot, one that does not
 is logged at `error` and the last good one stays. The builders (`new`, `from_path`,
 `with_schema`, `with_entities`) still make a static authorizer that never reloads.
+
+### Stored scopes are entity parents
+
+Since ADR-025 (#45), `CedarAuthorizer::with_scopes` attaches a `Scopes` port, and the
+snapshot also holds every stored scope and membership. Each `Scope` among a request's
+resource ancestors (from the request or a static entity) gets its stored parents, the
+principal becomes a member of its stored scopes, and every scope above them is added, so
+`in Scope::"…"` is transitive across the stored hierarchy. Static entities still win on a
+uid clash. They are re-read on an interval and after every write in the replica; past
+`max_staleness` without a successful read every request is denied, as anything that
+cannot be evaluated is.
 
 ### The service itself is `System`, not a `User`
 

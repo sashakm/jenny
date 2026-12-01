@@ -43,7 +43,7 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 // `POST /j/keys` asks about `mint-key` and `DELETE /j/keys/{jti}` about `revoke-key` on
 // `Service::"<service_name>"`. A scoped
 // resource then names `Scope` as a parent: `entity Resource in [Adapter, Scope];`.
-// entity Scope;
+// entity Scope;   // with stored scopes (below): `entity Scope in [Scope];`, declared once
 // entity Service;
 // action "mint-key" appliesTo { principal: [User], resource: [Service] };
 // action "revoke-key" appliesTo { principal: [User], resource: [Service] };
@@ -54,3 +54,18 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 // entity Profile;
 // action "read-own-profile", "write-own-profile", "write-profile"
 //   appliesTo { principal: [User], resource: [Profile] };
+
+// With stored scopes (ADR-025, `security.scopes` or `JennyServer::with_scopes`), a schema
+// must declare `Scope`, nested in itself, and the principals as members of it, or the
+// policies do not load. Then declare `User in [Role, Scope]` and `System in [Role, Scope]`
+// above (a `User` generated from identity attributes is already). A resource names its
+// scope as a parent, `Resource::within(Resource::new("Scope", id))`, so its type is
+// `in [Scope]`; jenny adds the scope's stored ancestors, and the principal's
+// memberships, to every request. The `scopes` endpoint group and `ScopeAdmin` ask about
+// these actions on `Scope::"<id>"` (`create-scope` on each parent, or on a new root
+// scope itself; `update-scope` on the scope and on each parent added or removed).
+// Past `security.scopes.max_staleness` without a successful refresh, every request is
+// denied and readiness reports the `scopes` check failing.
+// entity Scope in [Scope];
+// action "create-scope", "read-scope", "update-scope", "delete-scope", "add-member",
+//   "remove-member" appliesTo { principal: [User, System], resource: [Scope] };
