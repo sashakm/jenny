@@ -373,3 +373,25 @@ async fn operations_are_measured_by_bucket_and_operation_never_by_key() {
     );
     kv.delete_bucket().await;
 }
+
+#[tokio::test]
+async fn scopes_and_memberships_round_trip_in_buckets() {
+    use jenny_core::domain::scope::{Membership, Scope};
+    use jenny_core::port::StoreScopes;
+    let Some(url) = nats_url() else {
+        return;
+    };
+    let prefix = format!("kvtest-{}", uuid::Uuid::new_v4().simple());
+    let nats = Nats::new(NatsConnectionConfig::new(url.clone()), prefix.clone());
+    let buckets = [format!("{prefix}-scopes"), format!("{prefix}-members")];
+    let scopes = StoreScopes::new(
+        nats.kv_in::<Scope>(&buckets[0]),
+        nats.kv_in::<Membership>(&buckets[1]),
+    );
+    nats.prepare().await.unwrap();
+    jenny_core::testing::scopes::round_trip(&scopes).await;
+    let jetstream = async_nats::jetstream::new(async_nats::connect(&url).await.unwrap());
+    for bucket in buckets {
+        jetstream.delete_key_value(&bucket).await.unwrap();
+    }
+}

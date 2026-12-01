@@ -16,6 +16,7 @@
 //! | [`label`] | [`Urn`] and [`Label`] — identity and categorisation of resources |
 //! | [`profile`] | [`Profile`] — a principal's stored attributes, trusted and claimed (ADR-024) |
 //! | [`query`] | [`Criteria`] — transport-neutral paging, sorting and filtering |
+//! | [`scope`] | [`Scope`], [`Membership`] and their events — groupings that nest, which Cedar sees as entity parents (ADR-025) |
 //! | [`validation`] | [`Validate`] — business/invariant validation, reusable by every adapter |
 //!
 //! Input *format* validation belongs in the inbound adapter (a `TryFrom` from a
@@ -30,6 +31,7 @@ pub mod identity;
 pub mod label;
 pub mod profile;
 pub mod query;
+pub mod scope;
 pub mod validation;
 
 #[doc(inline)]
@@ -53,5 +55,7 @@ pub use profile::Profile;
 pub use query::{
     Check, Criteria, DEFAULT_PAGE_SIZE, Filter, MAX_PAGE_SIZE, Ordering, Page, Sort, ValueKind,
 };
+#[doc(inline)]
+pub use scope::{Member, MemberKind, Membership, Scope, ScopeId};
 #[doc(inline)]
 pub use validation::{Validate, ValidationErrors, ValidationIssue};
