@@ -1,7 +1,7 @@
 # ADR-025: Resource Scopes and Delegated Policies
 
-**Status:** Proposed
-**Date:** 2026-11-20
+**Status:** Accepted — not implemented: policy reload is built by #44, scopes and memberships by #45, delegation through templates by #46, merging scopes by #47
+**Date:** 2026-11-20 (accepted 2026-12-01)
 
 ## Context
 
@@ -20,7 +20,7 @@ What exists (ADR-011):
 - Policies are read from files at startup and never reloaded.
 - Policy templates are refused at load, because nothing links them.
 
-## Proposal
+## Decision
 
 ### Scopes are Cedar entities with parents
 
@@ -28,68 +28,142 @@ A scope is a `Scope::"<id>"` entity whose parents are the scopes enclosing it. A
 or principal belongs to a scope by having it as a parent. Cedar's `in` is transitive, so
 `resource in Scope::"acme"` covers everything nested under `acme`. An entity may have
 several parents, so a scope can be associated with more than one; the hierarchy must
-stay acyclic, and the store refuses a cycle.
+stay acyclic, and the store refuses a cycle. A root scope, one without parents, is a
+tenant; there is no separate tenant concept.
 
-Scopes are kept through a port, on jenny's stores. Two things are needed first:
+Scopes and memberships are aggregates on jenny's stores, behind a `Scopes` port. Two
+things were listed as needed first:
 
 - entities and policies that reload without a restart, which ADR-011 lists as not built;
+  this series builds it first (#44);
 - per-request entity slicing (loading the ancestors of this request's principal and
-  resource) once there are too many scopes to hold in memory.
+  resource). It is not a prerequisite: each replica holds every scope and membership in
+  an in-memory snapshot, and slicing comes when there are too many to hold.
+
+Scoped API keys (ADR-023) keep working without a store of scopes: a key names its
+scopes, and the request (or a static entity) supplies the resource's parents. With a
+store, the snapshot completes those parents with their stored ancestors.
 
 Merging scope A into B re-parents A's members and children onto B, removes A, and
-raises an event. The policies that named A then match nothing, so the merge must rewrite
-them or refuse to proceed. "The union of A's and B's policies" is never what a merge
-means, as it could grant B's members what only A's had.
+raises an event. The policies that named A would then match nothing, and rewriting them
+was rejected: re-pointing a policy or link from A to B could grant A's grantees B's
+resources. So the merge is refused while anything names A. "The union of A's and B's
+policies" is never what a merge means, as it could grant B's members what only A's had.
+A scoped key (ADR-023) that names A then covers only resources that still name A
+themselves; it never covers more than before. Resources say which scope they are in
+(`Resource::within`), so data that names A is the service's to migrate, for example on
+the merge's event.
 
 ### Delegation through Cedar templates
 
 A Cedar template has slots, `?principal` and `?resource`. An admin writes the template,
 saying what may be granted. A delegate links it, saying to whom and on which scope.
-Linking needs no Cedar knowledge and cannot grant more than the template does. Proposal:
-jenny accepts templates (ADR-011 refuses them today) and keeps the links through a port.
+Linking needs no Cedar knowledge and cannot grant more than the template does. jenny
+accepts templates (ADR-011 refuses them today) and keeps the links as `PolicyLink`
+aggregates on a store. Only a `permit` annotated `@delegable` whose head constrains
+`resource in ?resource` can be linked by a delegate.
 
-### Free-form policies, within bounds
+### Free-form policies are deferred
 
-A delegate's own Cedar policy is accepted only if all of these hold:
+A delegate's own Cedar policy is not built in this series. If a use case needs what a
+template cannot express, it gets its own planning, and would be accepted only if all of
+these hold:
 
 1. It parses and validates in strict mode against the schema.
 2. Its head constrains the resource to the delegate's scope (`resource in
    Scope::"theirs"`). Cedar exposes a policy's head constraints, so this is a syntactic
    check. Its `when` conditions can only narrow what the head allows, never widen it.
-3. Its principals are limited too, if the scope's configuration says so (open below).
+3. Its principals are limited too, as links' grantees are by default (*Decisions*, 5).
 4. It stays within limits on size and number.
 
 Admins' `forbid` policies are the ceiling. In Cedar a `forbid` overrides any `permit`, so
-no delegated policy reaches past them. Every addition, change and removal raises an
-event, so there is an audit trail.
+no delegated policy or linked template reaches past them. Every addition, change and
+removal raises an event, so there is an audit trail.
 
 ### Where policies live
 
-A `Policies` port supplies policies and template links: files, as today, and a `Store`
-for the delegated ones. The authorizer swaps its policy set atomically when they change.
-A set that fails validation is not applied, and the last good one stays, as the API-key
-store does with a file it cannot read.
+Policies, templates, the schema and static entities come from a `PolicySource` in
+`jenny-security` (files, `PolicyFiles`, as today); it lives there rather than in
+`jenny_core::port` because it carries Cedar text (ADR-001). Links come from a store. The
+authorizer swaps its snapshot (policy set, schema, entities, scopes) atomically when they
+change. A set that fails validation is not applied, and the last good one stays, as the
+API-key store does with a file it cannot read.
 
 ### Templates first, free-form policies last
 
 Delegated free-form Cedar is the riskiest item on the roadmap, because policies are code
 and a mistake in one grants access. Templates cover most delegation with almost none of
-that risk. Proposal: build scopes and templates first, and free-form policies only when a
+that risk. So scopes and templates are built first, and free-form policies only when a
 use case needs what a template cannot express.
 
-## Open questions
+## Decisions
 
-- Is a top-level scope the tenancy boundary? Proposal: yes; a tenant is a root scope, not
-  a separate concept.
-- May a delegate grant to anyone, or only to principals within their scope?
-- Who may read which policies? A delegate who can read the admins' `forbid`s learns what
-  is guarded.
-- Merging: rewrite policies that name the merged scope, or refuse while any do?
+The questions this ADR left open, as answered on acceptance:
+
+1. **What is built.** Policies that reload without a restart (#44), scopes and
+   memberships (#45), delegation through Cedar templates (#46), and merging scopes
+   (#47). Free-form delegated Cedar policies are not built. They wait for a use case that
+   a template cannot express, and get their own planning then.
+2. **Tenancy.** A root scope (one without parents) is a tenant. There is no separate
+   tenant concept, and this series isolates tenants only as far as the policies say.
+3. **Delegation is authorized by Cedar.** jenny has no built-in notion of "holds a role
+   in a scope". Linking, unlinking and listing links are Cedar actions on the scope:
+   `Action::"link-policy"`, `"unlink-policy"` and `"read-policy-links"` on
+   `Scope::"<id>"`. The service's policies say who may do them. Managing scopes,
+   members and merges are Cedar actions on the scope too (#45, #47).
+4. **Templates.** Admins write templates in the policy files. A template can be
+   delegated only if it is a `permit`, carries the `@delegable` annotation, and
+   constrains its head with `resource in ?resource`. A delegable template that breaks
+   these rules fails the load. Templates without `@delegable` can only be linked by the
+   service's own code.
+5. **Grantees.** A link's `?resource` is the delegate's scope or one nested in it. By
+   default its `?principal` must be a member of that scope (directly or through a nested
+   scope), or a scope nested in it. A scope configured with `open_grants: true` lets
+   delegates grant to any principal. A link whose principal has stopped being a member
+   is no longer applied (it is dropped when the policy set is rebuilt).
+6. **Who reads what.** A delegate who may `"read-policy-links"` on a scope sees that
+   scope's links and the text of the delegable templates. Never the admins' other
+   policies, including their `forbid`s, so a delegate does not learn what is guarded.
+7. **Merging.** Merging A into B re-parents A's members and child scopes onto B, removes
+   A and raises an event. It is refused while any link names A, while any policy or
+   template in the policy files names `Scope::"A"`, and when B is nested inside A.
+   Nothing is rewritten automatically, because re-pointing a link from A to B could
+   grant access to B's resources.
+8. **Storage and freshness.** Scopes, memberships and links are aggregates on a `Store`
+   (Memory, Postgres or NATS KV). Each replica holds a full in-memory snapshot. The
+   snapshot is swapped atomically after a write in that replica, and re-read on
+   `refresh_interval` (default 10 s). Past `stale_bound` (default 5 min) without a
+   successful refresh, every authorization denies and readiness reports the snapshot as
+   stale. Failing closed is required, because dropping scope data would also stop
+   admins' `forbid … resource in Scope::…` policies from matching. Unlike ADR-023's
+   revocation list (`on_stale`), it is not configurable.
+9. **Policy reload.** Policy files, the schema and static entities reload without a
+   restart. A set that does not parse or validate is not applied, and the last good set
+   stays (it is logged at `error`). At startup, a set that does not load is still a
+   startup error.
 
 ## Consequences
 
-- Policy reload, entity slicing and a policy store become prerequisites.
+- Policy reload and a store of scopes and links become part of authorization.
+- The in-memory snapshot limits how many scopes, memberships and links a service can
+  hold; per-request entity slicing lifts that limit later.
 - Scoped API keys (ADR-023) use scopes as entities without needing them stored: a key
   names its scopes, and the request supplies the resource's parents.
-- Authorization depends on stored data, so its availability is the store's (cached, with
-  the same stale bounds as ADR-023's revocation list).
+- Authorization depends on stored data, so its availability is the store's (cached, and
+  failing closed past `stale_bound`, as ADR-023's revocation list does by default).
+- Merging a scope takes preparation: an admin removes the links and edits the policy
+  files that name it first.
+- Resources keep their own `within`, so a service migrates its data that names a merged
+  scope A (for example on its `ScopesMerged` event). Until then those resources are
+  outside B and outside A's former parents, so `forbid`s on those parents no longer
+  cover them.
+
+## Not built yet
+
+- Free-form delegated Cedar policies, within the bounds above (*Free-form policies are
+  deferred*).
+- Per-request entity slicing.
+- Delegated attribute configuration (ADR-024).
+- Delegated profile writes within a scope (ADR-024, #40).
+- Tenant isolation beyond what the policies say.
+- An admin API for reading or writing the policy files.
