@@ -3,7 +3,7 @@
 //!
 //! See [Scopes](super#scopes) in the authorizer's documentation for what a request sees.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,9 +12,10 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use jenny_core::domain::DomainError;
+use jenny_core::domain::policy_link::PolicyLink;
 use jenny_core::domain::scope::{Member, Scope, ScopeId};
-use jenny_core::port::Scopes;
 use jenny_core::port::outbound::HealthCheck;
+use jenny_core::port::{PolicyLinks, Scopes};
 
 use crate::authentication::signed_key::deserialize_duration;
 
@@ -47,6 +48,7 @@ pub enum ScopeStore {
 ///     store: postgres          # memory | postgres | nats; or JennyServer::with_scopes
 ///     refresh_interval: 10s
 ///     max_staleness: 5m
+///     max_links_per_scope: 100 # policy links a delegate may make in one scope
 /// ```
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +65,11 @@ pub struct ScopesConfig {
     /// 5 min.
     #[serde(default, deserialize_with = "deserialize_duration")]
     pub max_staleness: Option<Duration>,
+    /// How many policy links one scope may hold (ADR-025, #46). Default: 100. Checked
+    /// before each link is written, so links made at the same moment may exceed it by a
+    /// few.
+    #[serde(default)]
+    pub max_links_per_scope: Option<usize>,
 }
 
 impl ScopesConfig {
@@ -73,6 +80,13 @@ impl ScopesConfig {
                 .unwrap_or(DEFAULT_SCOPE_REFRESH_INTERVAL),
             self.max_staleness.unwrap_or(DEFAULT_SCOPE_MAX_STALENESS),
         )
+    }
+
+    /// `max_links_per_scope`, or its default,
+    /// [`DEFAULT_MAX_LINKS_PER_SCOPE`](jenny_core::delegation::DEFAULT_MAX_LINKS_PER_SCOPE).
+    pub fn links_per_scope(&self) -> usize {
+        self.max_links_per_scope
+            .unwrap_or(jenny_core::delegation::DEFAULT_MAX_LINKS_PER_SCOPE)
     }
 }
 
@@ -146,7 +160,7 @@ impl ScopeSettings {
 #[non_exhaustive]
 pub enum ScopesError {
     /// The store could not be read.
-    #[error("could not read the scopes: {0}")]
+    #[error("could not read the scopes or policy links: {0}")]
     Store(#[from] DomainError),
     /// The stored hierarchy has a cycle, written around the use cases.
     #[error("the stored scopes have a cycle: {}", .0.join(" → "))]
@@ -160,18 +174,32 @@ pub enum ScopesError {
 }
 
 /// Every scope's stored parents, and every principal's direct scopes: what the snapshot
-/// adds to requests. Ids are the scope ids as stored, before any namespace.
+/// adds to requests. Ids are the scope ids as stored, before any namespace. With policy
+/// links attached, every link too, which the snapshot checks and links into its policy
+/// set.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ScopeIndex {
     pub(crate) parents: HashMap<String, Vec<String>>,
     pub(crate) memberships: HashMap<Member, Vec<String>>,
+    /// The scopes with `open_grants`.
+    pub(crate) open_grants: HashSet<String>,
+    /// Every stored link, in id order.
+    pub(crate) links: Vec<PolicyLink>,
 }
 
 impl ScopeIndex {
-    /// Everything in `scopes`; a cycle fails.
-    pub(crate) async fn load(scopes: &dyn Scopes) -> Result<Self, ScopesError> {
+    /// Everything in `scopes`, and in `links` when given; a cycle fails.
+    pub(crate) async fn load(
+        scopes: &dyn Scopes,
+        links: Option<&dyn PolicyLinks>,
+    ) -> Result<Self, ScopesError> {
         let all = scopes.all_scopes().await?;
         let memberships = scopes.all_memberships().await?;
+        let mut links = match links {
+            Some(links) => links.all_links().await?,
+            None => Vec::new(),
+        };
+        links.sort_by(|a, b| a.id().cmp(b.id()));
         let index = Self {
             parents: all
                 .iter()
@@ -182,6 +210,12 @@ impl ScopeIndex {
                 .filter(|membership| !membership.scopes().is_empty())
                 .map(|membership| (membership.member().clone(), names(membership.scopes())))
                 .collect(),
+            open_grants: all
+                .iter()
+                .filter(|scope| scope.open_grants())
+                .map(|scope| scope.id().to_string())
+                .collect(),
+            links,
         };
         if let Some(cycle) = find_cycle(&all) {
             return Err(ScopesError::Cycle(cycle));
@@ -334,7 +368,7 @@ mod tests {
                 ("b".to_string(), vec!["a".to_string(), "c".to_string()]),
             ]
             .into(),
-            memberships: HashMap::new(),
+            ..ScopeIndex::default()
         };
         assert_eq!(
             index.ancestors(["a"]).into_iter().collect::<Vec<_>>(),
@@ -361,6 +395,10 @@ mod tests {
         assert_eq!(defaults, ScopeSettings::default());
         assert_eq!(defaults.refresh_interval(), Duration::from_secs(10));
         assert_eq!(defaults.max_staleness(), Duration::from_secs(300));
+        assert_eq!(ScopesConfig::default().links_per_scope(), 100);
+        let limited: ScopesConfig =
+            serde_json::from_value(serde_json::json!({ "max_links_per_scope": 3 })).unwrap();
+        assert_eq!(limited.links_per_scope(), 3);
         assert!(
             serde_json::from_value::<ScopesConfig>(serde_json::json!({ "stale": "1m" })).is_err()
         );
