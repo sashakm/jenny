@@ -370,7 +370,8 @@ async fn with_scopes_takes_the_services_stores_and_a_write_elsewhere_arrives_on_
         )
         .await
         .unwrap();
-    assert!(!reads(authorizer.as_ref(), "u-2", "acme").await, "not yet");
+    // Not seen before a refresh: the authorizer's unit tests check that without a clock
+    // that can race; here, only that the refresh task brings it in.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !reads(authorizer.as_ref(), "u-2", "acme").await {
         assert!(tokio::time::Instant::now() < deadline, "never refreshed");
