@@ -1,15 +1,19 @@
-//! Delegable templates and their stored links in the authorizer's snapshot (ADR-025).
+//! Delegable templates and their stored links in the authorizer's snapshot, and the
+//! policies that name a scope (ADR-025).
 //!
 //! See [Delegation](super#delegation) in the authorizer's documentation.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::str::FromStr;
 
 use async_trait::async_trait;
 use cedar_policy as cedar;
 
 use jenny_core::domain::policy_link::{DelegableTemplate, Grantee, PolicyLink};
-use jenny_core::domain::scope::MemberKind;
-use jenny_core::port::DelegableTemplates;
+use jenny_core::domain::scope::{MemberKind, ScopeId};
+use jenny_core::domain::{DomainError, DomainResult};
+use jenny_core::port::{DelegableTemplates, PolicyReference, ScopePolicies};
+use tracing::error;
 
 use super::scopes::ScopeIndex;
 use super::{CedarAuthorizer, PRINCIPAL_TYPE, PolicyError, SCOPE_TYPE, SYSTEM_TYPE, Snapshot};
@@ -240,5 +244,100 @@ fn inside(index: &ScopeIndex, principal: &Grantee, scope: &str) -> bool {
 impl DelegableTemplates for CedarAuthorizer {
     async fn delegable_templates(&self) -> Vec<DelegableTemplate> {
         self.current.load().delegable_templates()
+    }
+}
+
+/// The entity literals of `template`, anywhere in its head and conditions, read through
+/// Cedar's API: a link of it (with throwaway slot values) has the template's condition,
+/// whose literals [`cedar::Policy::entity_literals`] lists. Fails when the link cannot
+/// be made, so no template is ever taken to name nothing because it could not be read.
+fn template_literals(template: &cedar::Template) -> Result<Vec<cedar::EntityUid>, String> {
+    let placeholder = |slot: &str| {
+        cedar::EntityUid::from_type_name_and_id(
+            cedar::EntityTypeName::from_str("JennySlot").expect("a valid type name"),
+            cedar::EntityId::new(slot),
+        )
+    };
+    let slots: HashMap<cedar::SlotId, cedar::EntityUid> = template
+        .slots()
+        .map(|slot| (slot.clone(), placeholder(&slot.to_string())))
+        .collect();
+    let placeholders: HashSet<cedar::EntityUid> = slots.values().cloned().collect();
+    // The set holds only this template, so an id derived from its own cannot collide.
+    let mut set = cedar::PolicySet::new();
+    let link = cedar::PolicyId::new(format!("{}#literals", template.id()));
+    let unreadable =
+        |e: &dyn std::fmt::Display| format!("the literals of template `{}`: {e}", template.id());
+    set.add_template(template.clone())
+        .map_err(|e| unreadable(&e))?;
+    set.link(template.id().clone(), link.clone(), slots)
+        .map_err(|e| unreadable(&e))?;
+    let policy = set
+        .policy(&link)
+        .ok_or_else(|| unreadable(&"the link is missing"))?;
+    Ok(policy
+        .entity_literals()
+        .into_iter()
+        .filter(|uid| !placeholders.contains(uid))
+        .collect())
+}
+
+impl Snapshot {
+    /// The policies, templates and links in force that name one of `scopes`.
+    pub(super) fn policies_naming(
+        &self,
+        scopes: &BTreeSet<ScopeId>,
+    ) -> Result<Vec<PolicyReference>, String> {
+        let wanted: HashMap<cedar::EntityUid, &ScopeId> = scopes
+            .iter()
+            .filter_map(|scope| Some((self.uid(SCOPE_TYPE, scope.as_str()).ok()?, scope)))
+            .collect();
+        let mut found = BTreeSet::new();
+        let mut note = |policy: &cedar::PolicyId, forbid: bool, uid: &cedar::EntityUid| {
+            if let Some(scope) = wanted.get(uid) {
+                found.insert(PolicyReference {
+                    policy: policy.to_string(),
+                    scope: (*scope).clone(),
+                    forbid,
+                });
+            }
+        };
+        for policy in self.policies.policies() {
+            let forbid = policy.effect() == cedar::Effect::Forbid;
+            for uid in policy.entity_literals() {
+                note(policy.id(), forbid, &uid);
+            }
+            // A link's slot values are not in its condition.
+            for uid in policy.template_links().unwrap_or_default().values() {
+                note(policy.id(), forbid, uid);
+            }
+        }
+        for template in self.base.templates() {
+            let forbid = template.effect() == cedar::Effect::Forbid;
+            for uid in template_literals(template)? {
+                note(template.id(), forbid, &uid);
+            }
+        }
+        Ok(found.into_iter().collect())
+    }
+}
+
+/// What a [merge](jenny_core::scopes::ScopeAdmin::merge) asks before it runs: which
+/// policies, templates and links in force name which scopes.
+#[async_trait]
+impl ScopePolicies for CedarAuthorizer {
+    async fn policies_naming(
+        &self,
+        scopes: &BTreeSet<ScopeId>,
+    ) -> DomainResult<Vec<PolicyReference>> {
+        self.current
+            .load()
+            .policies_naming(scopes)
+            .map_err(|reason| {
+                error!("could not tell which policies name a scope: {reason}");
+                DomainError::internal(format!(
+                    "could not tell which policies name a scope: {reason}"
+                ))
+            })
     }
 }
