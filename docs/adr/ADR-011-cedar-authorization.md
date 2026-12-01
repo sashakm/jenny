@@ -158,6 +158,12 @@ uid clash. They are re-read on an interval and after every write in the replica;
 `max_staleness` without a successful read every request is denied, as anything that
 cannot be evaluated is.
 
+Since #46, the policy set in a snapshot is the static policies and templates plus every
+stored link of a `@delegable` template that is still valid, rebuilt whenever the policies
+reload or the scopes and links change. A delegable template must be a `permit` whose
+head constrains `resource in ?resource`, so a link can only add a grant within a scope,
+and an admin's `forbid` still wins over it.
+
 ### The service itself is `System`, not a `User`
 
 A scheduled task or an inbound event handler runs as a system principal (ADR-033). The

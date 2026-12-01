@@ -69,3 +69,23 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 // entity Scope in [Scope];
 // action "create-scope", "read-scope", "update-scope", "delete-scope", "add-member",
 //   "remove-member" appliesTo { principal: [User, System], resource: [Scope] };
+
+// Delegation through templates (ADR-025): an admin writes a template, a delegate links it
+// within a scope at `<framework_path>/scopes/{id}/links` (`Delegation` in jenny-core).
+// A template a delegate may link is a `permit`, annotated `@delegable`, whose head
+// constrains `resource in ?resource` (or `resource is Route in ?resource`); `?principal`
+// is optional, and a link fills it with a `User`, a `System` or a `Scope` (its
+// members), so write `principal in ?principal`. `@description` is what delegates see
+// beside its text. Anything else annotated `@delegable` stops the policies from loading.
+// With this schema, the link's slots must suit the action's `appliesTo`, or the link is
+// left out (and logged):
+//
+//   @id("scope-reader")
+//   @delegable
+//   @description("Read the notes of a scope")
+//   permit (principal in ?principal, action == Action::"GET", resource in ?resource);
+//
+// A resource it grants on is `in [Scope]`, here `entity Resource in [Adapter, Scope];`.
+// Linking, unlinking and listing ask about these actions on `Scope::"<id>"`:
+// action "link-policy", "unlink-policy", "read-policy-links"
+//   appliesTo { principal: [User, System], resource: [Scope] };

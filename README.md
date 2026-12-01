@@ -451,7 +451,7 @@ They come in groups, each configured under `server.endpoints.<group>`:
 | `jwks` | `GET /j/jwks.json` | the public signing keys of signed API keys (`security`, with `security.signed_keys`) |
 | `keys` | `POST /j/keys`, `DELETE /j/keys/{jti}` | mint a signed API key (the same, with an authenticator and an authorizer); revoke one, with `security.signed_keys.revocation` |
 | `profile` | `GET`, `PATCH /j/me/profile` | the caller's own `user_editable` attributes (`security`, with `with_profiles`, an authenticator and an authorizer) |
-| `scopes` | `POST /j/scopes`, `GET`/`DELETE /j/scopes/{id}`, `PUT /j/scopes/{id}/parents`, `PUT`/`DELETE /j/scopes/{id}/members/{principal}` | stored scopes and their members, each asking Cedar (`security`, with `with_scopes` or `security.scopes.store`, an authenticator and an authorizer) |
+| `scopes` | `POST /j/scopes`, `GET`/`DELETE /j/scopes/{id}`, `PUT /j/scopes/{id}/parents`, `PUT`/`DELETE /j/scopes/{id}/members/{principal}`, `GET`/`POST /j/scopes/{id}/links`, `DELETE /j/scopes/{id}/links/{link}` | stored scopes, their members and the policy links delegated in them, each asking Cedar (`security`, with `with_scopes` or `security.scopes.store`, an authenticator and an authorizer; the links with `with_policy_links` or `security.scopes.store`) |
 
 Every group has `enabled`, `listener` (`api` or `management`), `path` (replacing the
 default) and `log_requests`; probes, status, public status, metrics and jwks are not
@@ -639,13 +639,13 @@ reads every key to list; see above.)
 | Crate | Ring | Role |
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
+| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases, `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `Delegation` use cases, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers (an `Authorization` header, else a client certificate a trusted proxy forwarded or the connection verified) |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced (`CedarAuthorizer`, policies from a `PolicySource` such as `PolicyFiles`, swapped atomically on reload), the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases), stored scopes as Cedar entity parents (`CedarAuthorizer::with_scopes`, `ScopesCheck`, ADR-025), `userinfo` (`Userinfo`) and token introspection of opaque tokens (`Introspection`) with per-token caches |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), `security.identity.userinfo` and `security.identity.introspection` (`introspection()`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`), Cedar policies from `security.policies` (`policies()`), reloaded until shutdown, and stored scopes (`with_scopes` or `security.scopes`, `scope_admin`, `<framework_path>/scopes`, the `scopes` readiness check) |
+| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced (`CedarAuthorizer`, policies from a `PolicySource` such as `PolicyFiles`, swapped atomically on reload), the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases), stored scopes as Cedar entity parents (`CedarAuthorizer::with_scopes`, `ScopesCheck`, ADR-025; `@delegable` templates linked within a scope, `with_policy_links`, `link_ids`), `userinfo` (`Userinfo`) and token introspection of opaque tokens (`Introspection`) with per-token caches |
+| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), `security.identity.userinfo` and `security.identity.introspection` (`introspection()`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`), Cedar policies from `security.policies` (`policies()`), reloaded until shutdown, and stored scopes (`with_scopes` or `security.scopes`, `scope_admin`, `<framework_path>/scopes`, the `scopes` readiness check) and policy links (`with_policy_links`, `policy_delegation`, `<framework_path>/scopes/{id}/links`) |
 | `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding, and `cargo jenny dev` |
 
@@ -902,7 +902,8 @@ security:
     reload: { interval: 10s }           # polled; `enabled: false` loads once
 ```
 
-Policy templates are accepted and grant nothing until they are linked (ADR-025).
+Policy templates are accepted and grant nothing until they are linked; a delegate links
+the `@delegable` ones within a scope (see [Delegation](#delegation), ADR-025).
 [`docs/data/cedar`](docs/data/cedar) has a schema for the HTTP gate and an example
 policy set; ADR-011 has the reasoning.
 
@@ -929,6 +930,7 @@ security:
     store: postgres       # memory | postgres | nats; or JennyServer::with_scopes
     refresh_interval: 10s # every replica re-reads them; its own writes apply at once
     max_staleness: 5m     # then every request is denied, and readiness fails
+    max_links_per_scope: 100  # policy links one scope may hold (see Delegation)
 ```
 
 `JennyServer::scope_admin()` hands out the use cases, and the `scopes` endpoint group
@@ -937,7 +939,48 @@ serves them under `<framework_path>/scopes` (`POST /scopes`, `GET`/`DELETE
 Each asks Cedar about an action on `Scope::"<id>"` (`create-scope`, `read-scope`,
 `update-scope`, `delete-scope`, `add-member`, `remove-member`), refuses a cycle, and
 raises its event with the write. With a schema, declare `entity Scope in [Scope];` and
-the principals `in [Role, Scope]`.
+the principals `in [Role, Scope]`. `POST /scopes` takes `"open_grants": true` for a scope
+whose delegates may grant to anyone, not only its members.
+
+### Delegation
+
+An admin says what may be granted, in a Cedar template annotated `@delegable`; a
+delegate links it within a scope, saying to whom and on which scope, without writing
+Cedar and without being able to grant more than the template does (ADR-025). A delegable
+template is a `permit` whose head constrains `resource in ?resource`; anything else
+annotated `@delegable` stops the policies from loading:
+
+```cedar
+@id("scope-reader")
+@delegable
+@description("Read the notes of a scope")
+permit (principal in ?principal, action == Action::"GET", resource in ?resource);
+
+permit (
+  principal in Role::"Delegate",
+  action in [Action::"link-policy", Action::"unlink-policy", Action::"read-policy-links"],
+  resource in Scope::"acme"
+);
+```
+
+```sh
+curl -X POST localhost:8000/j/scopes/acme/links -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"template": "scope-reader", "principal": {"kind": "user", "id": "u-1"}}'
+```
+
+Links are `PolicyLink` aggregates behind the `PolicyLinks` port, kept beside the scopes
+(`security.scopes.store`, or `JennyServer::with_policy_links`), and applied as fresh as
+the scopes are: at once in the replica that wrote them, on `refresh_interval` elsewhere.
+A link's `?resource` is the delegate's scope or one nested in it, and its `?principal`
+a member of that scope or a scope nested in it, unless the scope has `open_grants`; a
+scope holds at most `security.scopes.max_links_per_scope` (100) links. A link whose
+principal leaves the scope, or whose template stops being delegable, is no longer
+applied, and a scope a link names cannot be deleted until the link is unlinked. Only
+`permit`s are delegable, so an admin's `forbid` always wins over a link.
+`JennyServer::policy_delegation()` hands out the use cases, and
+`GET <framework_path>/scopes/{id}/links` shows a delegate the scope's links and the
+delegable templates, never any other policy.
 
 ### Identity attributes
 
@@ -1029,7 +1072,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON | ADR-005, ADR-011 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
-| [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45); the rest to be built by [#46](https://github.com/sashakm/jenny/issues/46) and [#47](https://github.com/sashakm/jenny/issues/47); free-form delegated policies later) | ADR-011, ADR-023, ADR-024 |
+| [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45), delegation through templates by [#46](https://github.com/sashakm/jenny/issues/46); merging scopes to be built by [#47](https://github.com/sashakm/jenny/issues/47); free-form delegated policies later) | ADR-011, ADR-023, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |
 | [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), and TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
 | **After day 2** | | |
