@@ -180,7 +180,8 @@ pub fn build(server: JennyServer) -> Result<JennyServer> {
     // attributes declared there; without, `authenticator` is used as it is. Attributes
     // with a `profile` source, and `user_editable` ones, are read from stored profiles,
     // which need a store first (and `mut server`); users then set theirs at
-    // /j/me/profile, once `server.with_authenticator` and `with_authorizer` are given:
+    // /j/me/profile, once `server.with_authenticator` is given and an authorizer
+    // (`security.policies` in config.yaml, or `server.with_authorizer`):
 {{#if persistence}}
     // if let Some(postgres) = server.postgres()? {
     //     server.with_profiles(jenny::port::StoreProfiles::new(
