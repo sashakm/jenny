@@ -539,6 +539,29 @@ async fn a_member_reads_through(server: &mut JennyServer) -> jenny_server::Serve
         .await
         .unwrap();
     assert_eq!(policies.link_ids(), [link.id().to_string()]);
+    // A merge, through the same stores: `old` (with a child and a member) into `new`.
+    let scope = |name: &str| jenny_core::domain::ScopeId::new(name).unwrap();
+    for created in [
+        Scope::new(scope("old")),
+        Scope::new(scope("new")),
+        Scope::new(scope("old.kid")).with_parent(scope("old")),
+    ] {
+        admin.create(created, &cx).await.unwrap();
+    }
+    admin
+        .add_member(&scope("old"), jenny_core::domain::Member::user("u-5"), &cx)
+        .await
+        .unwrap();
+    let merged = admin
+        .merge(&scope("old"), &scope("new"), &cx)
+        .await
+        .unwrap();
+    assert_eq!(merged.moved_children, [scope("old.kid")]);
+    assert!(admin.read(&scope("old"), &cx).await.is_err());
+    assert_eq!(
+        admin.read(&scope("new"), &cx).await.unwrap().members,
+        [jenny_core::domain::Member::user("u-5")]
+    );
     parts
 }
 
@@ -590,8 +613,9 @@ async fn postgres_configured_scopes_live_in_their_tables() {
             .unwrap()
         }
     };
-    assert_eq!(count("jenny_scopes").await, 1);
-    assert_eq!(count("jenny_scope_memberships").await, 1);
+    // `acme`, `new` and `new`'s child `old.kid`; `old` was merged away.
+    assert_eq!(count("jenny_scopes").await, 3);
+    assert_eq!(count("jenny_scope_memberships").await, 2);
     assert_eq!(count("jenny_policy_links").await, 1);
     drop(parts);
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -825,6 +849,128 @@ async fn the_link_endpoints_delegate_within_a_scope() {
         .0,
         400
     );
+
+    handle.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), serving)
+        .await
+        .expect("the server stops")
+        .unwrap()
+        .unwrap();
+}
+
+/// Merging over HTTP (ADR-025, #47): `POST /j/scopes/{a}/merge` moves A's children and
+/// members to B and removes A, refused while a link or a policy names A.
+#[tokio::test]
+async fn the_merge_endpoint_moves_a_scope_into_another_or_says_why_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = server(dir.path(), POLICIES, SCOPES).unwrap();
+    server.with_authenticator(Arc::new(Keys));
+    let authorizer = server.authorizer().unwrap().clone();
+    let parts = server.bind().await.unwrap();
+    let addr = parts.local_addr().unwrap();
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+
+    // `acme` ⊃ `sales` ⊃ `east`, `u-1` in `sales`; `team` beside them.
+    for scope in [
+        json!({ "id": "acme" }),
+        json!({ "id": "sales", "parents": ["acme"] }),
+        json!({ "id": "east", "parents": ["sales"] }),
+        json!({ "id": "team" }),
+    ] {
+        let (status, _, body) =
+            request(addr, "POST", "/j/scopes", Some("admin"), Some(scope)).await;
+        assert_eq!(status, 201, "{body}");
+    }
+    let (status, _, _) = request(
+        addr,
+        "PUT",
+        "/j/scopes/sales/members/u-1",
+        Some("admin"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 204);
+    assert!(reads(authorizer.as_ref(), "u-1", "acme").await);
+
+    let merge = |from: &str| format!("/j/scopes/{from}/merge");
+    for (caller, from, body, expected) in [
+        (Some("admin"), "sales", json!({ "into": "sales" }), 409),
+        (Some("admin"), "sales", json!({ "into": "east" }), 409),
+        // The policies name `Scope::"acme"`.
+        (Some("admin"), "acme", json!({ "into": "team" }), 409),
+        (Some("admin"), "sales", json!({ "into": "nowhere" }), 404),
+        (Some("admin"), "sales", json!({ "into": "a b" }), 400),
+        (Some("admin"), "sales", json!({ "to": "team" }), 400),
+        (Some("u-1"), "sales", json!({ "into": "team" }), 403),
+        (None, "sales", json!({ "into": "team" }), 401),
+    ] {
+        let (status, _, answer) =
+            request(addr, "POST", &merge(from), caller, Some(body.clone())).await;
+        assert_eq!(status, expected, "{from} {body}: {answer}");
+    }
+    let (_, _, answer) = request(
+        addr,
+        "POST",
+        &merge("acme"),
+        Some("admin"),
+        Some(json!({ "into": "team" })),
+    )
+    .await;
+    assert!(
+        answer.to_string().contains("Scope::\\\"acme\\\""),
+        "{answer}"
+    );
+
+    let (status, _, merged) = request(
+        addr,
+        "POST",
+        &merge("sales"),
+        Some("admin"),
+        Some(json!({ "into": "team" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{merged}");
+    assert_eq!(
+        merged,
+        json!({
+            "from": "sales", "into": "team", "moved_children": ["east"],
+            "moved_members": [{ "kind": "user", "id": "u-1" }]
+        })
+    );
+    assert_eq!(
+        request(addr, "GET", "/j/scopes/sales", Some("admin"), None)
+            .await
+            .0,
+        404
+    );
+    let (_, _, team) = request(addr, "GET", "/j/scopes/team", Some("admin"), None).await;
+    assert_eq!(team["members"], json!([{ "kind": "user", "id": "u-1" }]));
+    let (_, _, east) = request(addr, "GET", "/j/scopes/east", Some("admin"), None).await;
+    assert_eq!(east["parents"], json!(["team"]));
+    // At once: `u-1` left `acme` with `sales`, whose parents did not move to `team`.
+    assert!(!reads(authorizer.as_ref(), "u-1", "acme").await);
+
+    // A link naming the scope blocks its merge.
+    let (status, _, _) = request(
+        addr,
+        "POST",
+        "/j/scopes/team/links",
+        Some("delegate"),
+        Some(json!({ "template": "reader", "principal": { "kind": "user", "id": "u-1" } })),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let (status, _, answer) = request(
+        addr,
+        "POST",
+        &merge("team"),
+        Some("admin"),
+        Some(json!({ "into": "acme" })),
+    )
+    .await;
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.to_string().contains("link-"), "{answer}");
 
     handle.shutdown();
     tokio::time::timeout(Duration::from_secs(10), serving)
