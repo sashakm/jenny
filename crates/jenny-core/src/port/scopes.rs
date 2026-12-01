@@ -27,6 +27,7 @@
 //! # Ok(()) }
 //! ```
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -75,6 +76,36 @@ pub trait Scopes: Store<Scope> + Store<Membership> {
             .map(|membership| membership.member().clone())
             .collect())
     }
+}
+
+/// A policy, template or linked policy in force that names a scope as an entity
+/// literal (`Scope::"<id>"`), as [`ScopePolicies`] reports it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PolicyReference {
+    /// The id of the policy, template or link.
+    pub policy: String,
+    /// The scope it names.
+    pub scope: ScopeId,
+    /// Whether it is a `forbid`.
+    pub forbid: bool,
+}
+
+/// Which policies in force name which scopes. Cedar's authorizer implements it
+/// (jenny-security's `CedarAuthorizer`), from the policy set it evaluates. Merging a scope
+/// asks it ([`ScopeAdmin::merge`](crate::scopes::ScopeAdmin::merge)), so that no policy
+/// silently stops matching.
+#[async_trait]
+pub trait ScopePolicies: Send + Sync + 'static {
+    /// Every static policy, template and linked policy that names one of `scopes` as an
+    /// entity literal, anywhere in its head or conditions, or as a link's slot value.
+    ///
+    /// Fails when a policy's literals cannot be read, so a merge is refused rather than
+    /// run as if that policy named nothing. The answer is this replica's policy set: a
+    /// newer set another replica has loaded is not seen.
+    async fn policies_naming(
+        &self,
+        scopes: &BTreeSet<ScopeId>,
+    ) -> DomainResult<Vec<PolicyReference>>;
 }
 
 /// Told after every write the [scope use cases](crate::scopes::ScopeAdmin) made, so that

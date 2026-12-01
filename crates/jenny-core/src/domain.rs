@@ -59,6 +59,6 @@ pub use query::{
     Check, Criteria, DEFAULT_PAGE_SIZE, Filter, MAX_PAGE_SIZE, Ordering, Page, Sort, ValueKind,
 };
 #[doc(inline)]
-pub use scope::{Member, MemberKind, Membership, Scope, ScopeId};
+pub use scope::{Member, MemberKind, Membership, Scope, ScopeId, ScopesMerged};
 #[doc(inline)]
 pub use validation::{Validate, ValidationErrors, ValidationIssue};

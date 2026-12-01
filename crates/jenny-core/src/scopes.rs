@@ -12,6 +12,7 @@
 //! | [`delete`](ScopeAdmin::delete) | `"delete-scope"` | the scope |
 //! | [`add_member`](ScopeAdmin::add_member) | `"add-member"` | the scope |
 //! | [`remove_member`](ScopeAdmin::remove_member) | `"remove-member"` | the scope |
+//! | [`merge`](ScopeAdmin::merge) | `"merge-scope"` | the scope merged, and the scope it is merged into |
 //!
 //! Re-parenting asks about the parent as well as the scope, because it moves the
 //! scope's members and resources into or out of the parent: whoever administers only
@@ -32,7 +33,7 @@
 //!
 //! - Every write is versioned (ADR-012), and raises its event with it (ADR-016):
 //!   `scope.created`, `scope.parent_added`, `scope.parent_removed`, `scope.deleted`,
-//!   `scope.member_added`, `scope.member_removed`.
+//!   `scope.member_added`, `scope.member_removed`, `scope.merged`.
 //! - A parent must exist. Adding one that would close a cycle, the scope itself
 //!   included, is a [`Conflict`](DomainError::Conflict), and nothing is written. Two
 //!   replicas adding the two halves of a cycle at once can still store one; the
@@ -48,6 +49,50 @@
 //!   deleted and created again adopts whatever still names it. Do not reuse ids.
 //! - A change that changes nothing (joining a scope twice) writes and raises nothing.
 //!
+//! ### Merging
+//!
+//! [`merge`](ScopeAdmin::merge) moves scope A's child scopes and members to scope B and
+//! removes A. Everything that was in A is then in B, as far as jenny's stores go. A merge
+//! never rewrites a policy or a link: re-pointing one from A to B could grant A's
+//! grantees B's resources, and "the union of A's and B's policies" is never what a merge
+//! means (ADR-025). So it is refused, with a [`Conflict`](DomainError::Conflict) and
+//! before anything is written, while
+//!
+//! - A and B are the same scope, or B is nested in A;
+//! - a policy link names A, as its scope, its `?resource` or its `?principal`
+//!   ([`with_policy_links`](ScopeAdmin::with_policy_links));
+//! - a policy or template in force names `Scope::"A"` (the error lists their ids);
+//! - a `forbid` names an ancestor P of A that is neither B nor an ancestor of B. A's
+//!   subtree leaves P with the merge, and that `forbid` would silently stop covering it.
+//!   A `permit` on P does not block a merge: losing it only takes access away.
+//!
+//! To prepare a merge: unlink the links that name A; edit the policy files that name
+//! `Scope::"A"`; and nest B under the ancestors of A whose `forbid`s A relies on (or
+//! change those policies). A's own parents are not carried over to B.
+//!
+//! Resources name their scope themselves ([`Resource::within`]), so jenny cannot move
+//! them: a resource that still names A is in no scope once A is gone, and outside B. It
+//! is the service's to migrate, for example on the `scope.merged` event. Until then, the
+//! refusal above keeps every `forbid` that covered it through A's ancestors in force,
+//! since B is under all of them.
+//!
+//! `Store` has no transaction across aggregates, so the writes are ordered to be safe to
+//! run again: each child is re-parented, then each membership moved (each a versioned
+//! save raising its own `scope.parent_*` or `scope.member_*` event), then A is removed with
+//! `scope.merged`, which stands in for `scope.deleted` for A. A merge interrupted midway is
+//! completed by running it again, with nothing it moved lost or duplicated. A concurrent
+//! write to anything it moves, or to A, fails it with a
+//! [`Conflict`](DomainError::Conflict); run it again. Just before removing A it checks
+//! again for children, members, links and the refusals above; like
+//! [`delete`](ScopeAdmin::delete), a member or child added to A between that check and
+//! the removal is left in a scope that no longer exists.
+//!
+//! The policies checked are those in force in this replica's authorizer. The rule reads
+//! which scopes a policy names, not how: a policy that names an ancestor of A or B only
+//! negated (`unless { resource in Scope::"P" }`) is treated like any other. A `permit …
+//! unless { resource in Scope::"P" }` with P above A can therefore grant A's subtree once
+//! it leaves P, so review such policies before a merge.
+//!
 //! After every write, the [`ScopeListener`]s given to
 //! [`with_listener`](ScopeAdmin::with_listener) are told, which is how this replica's
 //! authorizer sees the change at once rather than at its next refresh.
@@ -58,14 +103,15 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::domain::scope::{
-    Member, Membership, SCOPE_KIND, Scope, ScopeDeleted, ScopeId, ScopeParentAdded,
-    ScopeParentRemoved,
+    Member, MemberAdded, MemberRemoved, Membership, SCOPE_KIND, Scope, ScopeDeleted, ScopeId,
+    ScopeParentAdded, ScopeParentRemoved, ScopesMerged,
 };
 use crate::domain::{DomainError, DomainResult};
 use crate::port::events::Raised;
 use crate::port::outbound::{AccessRequest, EventEnvelope, PublishError, Resource};
 use crate::port::{
-    Context, Events, Loaded, PolicyLinks, ScopeListener, Scopes, Store, StoreExt, Version,
+    Context, Events, Loaded, PolicyLinks, ScopeListener, ScopePolicies, Scopes, Store, StoreExt,
+    Version,
 };
 
 /// The action [`ScopeAdmin::create`] asks about.
@@ -80,6 +126,8 @@ pub const DELETE_ACTION: &str = "delete-scope";
 pub const ADD_MEMBER_ACTION: &str = "add-member";
 /// The action [`ScopeAdmin::remove_member`] asks about.
 pub const REMOVE_MEMBER_ACTION: &str = "remove-member";
+/// The action [`ScopeAdmin::merge`] asks about, on both scopes.
+pub const MERGE_ACTION: &str = "merge-scope";
 
 /// A scope and its direct members, as [`ScopeAdmin::read`] answers.
 #[derive(Clone, Debug, Serialize)]
@@ -100,6 +148,7 @@ pub struct ScopeAdmin {
     events: Events,
     listeners: Vec<Arc<dyn ScopeListener>>,
     links: Option<Arc<dyn PolicyLinks>>,
+    policies: Option<Arc<dyn ScopePolicies>>,
 }
 
 impl std::fmt::Debug for ScopeAdmin {
@@ -130,6 +179,32 @@ struct ParentChanges {
     removed: Vec<ScopeParentRemoved>,
 }
 
+/// What moving one membership from one scope to another raised.
+struct MemberMove {
+    removed: Option<MemberRemoved>,
+    added: Option<MemberAdded>,
+}
+
+impl Raised for MemberMove {
+    fn envelopes(&self, cx: &Context) -> Result<Vec<EventEnvelope>, PublishError> {
+        let mut all = self.removed.envelopes(cx)?;
+        all.extend(self.added.envelopes(cx)?);
+        Ok(all)
+    }
+}
+
+/// A write that lost a race in a merge is a conflict: run the merge again.
+fn raced(error: DomainError) -> DomainError {
+    match error {
+        DomainError::Stale { detail } | DomainError::Conflict { detail } => {
+            DomainError::conflict(format!(
+                "a concurrent write changed what the merge was moving ({detail}); run it again"
+            ))
+        }
+        other => other,
+    }
+}
+
 impl Raised for ParentChanges {
     fn envelopes(&self, cx: &Context) -> Result<Vec<EventEnvelope>, PublishError> {
         let mut all = self.added.envelopes(cx)?;
@@ -146,6 +221,7 @@ impl ScopeAdmin {
             events,
             listeners: Vec::new(),
             links: None,
+            policies: None,
         }
     }
 
@@ -153,6 +229,13 @@ impl ScopeAdmin {
     /// store the [delegation use cases](crate::delegation::Delegation) write to.
     pub fn with_policy_links(mut self, links: Arc<dyn PolicyLinks>) -> Self {
         self.links = Some(links);
+        self
+    }
+
+    /// Ask `policies` which policies in force name a scope before merging it: Cedar's
+    /// authorizer. Without, [`merge`](Self::merge) refuses to run.
+    pub fn with_scope_policies(mut self, policies: Arc<dyn ScopePolicies>) -> Self {
+        self.policies = Some(policies);
         self
     }
 
@@ -407,6 +490,219 @@ impl ScopeAdmin {
         self.events.deliver(unsent, cx).await;
         self.written().await;
         Ok(())
+    }
+
+    /// `start` and every scope above it in the store, each once.
+    async fn ancestors(
+        &self,
+        start: impl IntoIterator<Item = ScopeId>,
+    ) -> DomainResult<BTreeSet<ScopeId>> {
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<ScopeId> = start.into_iter().collect();
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            if let Some(found) = Store::<Scope>::find(self.scopes.as_ref(), &next).await? {
+                pending.extend(found.parents().iter().cloned());
+            }
+        }
+        Ok(seen)
+    }
+
+    /// Fails with a [`Conflict`](DomainError::Conflict) when merging `from` (whose
+    /// parents are `parents`) into `into` is refused. See [Merging](self#merging).
+    async fn refuse_merge(
+        &self,
+        from: &ScopeId,
+        into: &ScopeId,
+        parents: &BTreeSet<ScopeId>,
+        policies: &dyn ScopePolicies,
+    ) -> DomainResult<()> {
+        let above_into = self.ancestors([into.clone()]).await?;
+        if above_into.contains(from) {
+            return Err(DomainError::conflict(format!(
+                "scope {into} is nested in {from}, so {from} cannot be merged into it"
+            )));
+        }
+
+        if let Some(links) = &self.links {
+            let naming = links.links_naming_scope(from).await?;
+            if !naming.is_empty() {
+                let ids: Vec<String> = naming.iter().map(|link| link.id().to_string()).collect();
+                return Err(DomainError::conflict(format!(
+                    "scope {from} is still named by policy links {}: unlink them before merging",
+                    ids.join(", ")
+                )));
+            }
+        }
+
+        let above_from = self.ancestors(parents.iter().cloned()).await?;
+        let mut asked = above_from.clone();
+        asked.insert(from.clone());
+        let references = policies.policies_naming(&asked).await?;
+        let naming: BTreeSet<&str> = references
+            .iter()
+            .filter(|reference| &reference.scope == from)
+            .map(|reference| reference.policy.as_str())
+            .collect();
+        if !naming.is_empty() {
+            return Err(DomainError::conflict(format!(
+                "Scope::\"{from}\" is named by the policies {}: change them before merging \
+                 (a merge never rewrites a policy)",
+                naming.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        let uncovered: BTreeSet<String> = references
+            .iter()
+            .filter(|reference| {
+                reference.forbid
+                    && above_from.contains(&reference.scope)
+                    && !above_into.contains(&reference.scope)
+            })
+            .map(|reference| format!("{} on Scope::\"{}\"", reference.policy, reference.scope))
+            .collect();
+        if !uncovered.is_empty() {
+            return Err(DomainError::conflict(format!(
+                "merging {from} into {into} would take {from}'s subtree out from under the \
+                 forbid policies {}, as {into} is not nested in those scopes: nest {into} \
+                 under them, or change the policies, first",
+                uncovered.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        Ok(())
+    }
+
+    /// Merge the scope `from` into `into`: move its child scopes and members to `into`,
+    /// then remove it. See [Merging](self#merging) for when it is refused and how to
+    /// prepare one.
+    ///
+    /// Asks Cedar for `"merge-scope"` on both scopes; both must exist
+    /// ([`NotFound`](DomainError::NotFound)). Each child gets `into` in place of `from`
+    /// among its parents, and each membership of `from` becomes one of `into`, each a
+    /// versioned save raising its `scope.parent_*` or `scope.member_*` event. `from` is
+    /// removed last, with `scope.merged`, which is returned.
+    pub async fn merge(
+        &self,
+        from: &ScopeId,
+        into: &ScopeId,
+        cx: &Context,
+    ) -> DomainResult<ScopesMerged> {
+        cx.authorize(&request(MERGE_ACTION, from)).await?;
+        cx.authorize(&request(MERGE_ACTION, into)).await?;
+        let Some(policies) = &self.policies else {
+            return Err(DomainError::internal(
+                "merging scopes needs to know which policies name them: \
+                 ScopeAdmin::with_scope_policies",
+            ));
+        };
+        if from == into {
+            return Err(DomainError::conflict(format!(
+                "scope {from} cannot be merged into itself"
+            )));
+        }
+        let merged = StoreExt::<Scope>::load(self.scopes.as_ref(), from).await?;
+        StoreExt::<Scope>::load(self.scopes.as_ref(), into).await?;
+        self.refuse_merge(from, into, merged.parents(), policies.as_ref())
+            .await?;
+
+        // Children first, then members, then the removal: a rerun finds nothing left to
+        // move and only removes `from`. What was written is told to the listeners even
+        // when a later step fails, so this replica sees the state the store is in.
+        let mut wrote = false;
+        let result = self
+            .move_and_remove(
+                from,
+                into,
+                merged.version(),
+                policies.as_ref(),
+                &mut wrote,
+                cx,
+            )
+            .await;
+        if wrote {
+            self.written().await;
+        }
+        result
+    }
+
+    /// The writes of [`merge`](Self::merge), once it is allowed. Sets `wrote` once
+    /// anything was written.
+    async fn move_and_remove(
+        &self,
+        from: &ScopeId,
+        into: &ScopeId,
+        version: Version,
+        policies: &dyn ScopePolicies,
+        wrote: &mut bool,
+        cx: &Context,
+    ) -> DomainResult<ScopesMerged> {
+        let mut moved_children = Vec::new();
+        for child in self.scopes.children(from).await? {
+            let id = child.id().clone();
+            self.refuse_cycles(&id, [into]).await?;
+            StoreExt::<Scope>::change(self.scopes.as_ref(), &id, |scope| {
+                let mut changes = ParentChanges {
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                };
+                changes.removed.extend(scope.remove_parent(from));
+                changes.added.extend(scope.add_parent(into.clone())?);
+                Ok(changes)
+            })
+            .raising(&self.events, cx)
+            .await
+            .map_err(raced)?;
+            *wrote = true;
+            moved_children.push(id);
+        }
+        let mut moved_members = Vec::new();
+        for member in self.scopes.members(from).await? {
+            let changed =
+                StoreExt::<Membership>::change(self.scopes.as_ref(), &member, |membership| {
+                    Ok(MemberMove {
+                        removed: membership.leave(from),
+                        added: membership.join(into.clone()),
+                    })
+                })
+                .raising(&self.events, cx)
+                .await
+                .map_err(raced)?;
+            if !changed.changes.is_empty() {
+                *wrote = true;
+                moved_members.push(member);
+            }
+        }
+        // Whatever joined `from` meanwhile would be left behind by the removal, and the
+        // refusals are checked again against what may have changed while it ran (a link
+        // made, a parent of `into` removed). This narrows the window to that of `delete`;
+        // a write landing between here and the removal can still be missed.
+        if !self.scopes.children(from).await?.is_empty()
+            || !self.scopes.members(from).await?.is_empty()
+        {
+            return Err(DomainError::conflict(format!(
+                "scope {from} gained children or members during the merge; run it again"
+            )));
+        }
+        let current = StoreExt::<Scope>::load(self.scopes.as_ref(), from).await?;
+        self.refuse_merge(from, into, current.parents(), policies)
+            .await?;
+
+        let event = ScopesMerged {
+            from: from.clone(),
+            into: into.clone(),
+            moved_children,
+            moved_members,
+        };
+        let mut envelopes = event.envelopes(cx).map_err(encoding)?;
+        self.events.enrich(&mut envelopes, cx);
+        let (_, unsent) =
+            Store::<Scope>::remove_raising(self.scopes.as_ref(), from, Some(version), envelopes)
+                .await
+                .map_err(raced)?;
+        *wrote = true;
+        self.events.deliver(unsent, cx).await;
+        Ok(event)
     }
 
     /// Make `member` a direct member of `scope`, which must exist. Asks Cedar for
@@ -971,5 +1267,484 @@ mod tests {
             "{refused:?}"
         );
         assert!(f.events.names().is_empty());
+    }
+
+    // Merging (ADR-025, #47).
+
+    mod merging {
+        use std::sync::atomic::AtomicBool;
+
+        use super::*;
+        use crate::domain::Aggregate;
+        use crate::domain::policy_link::{PolicyLink, PolicyLinkId};
+        use crate::domain::query::Criteria;
+        use crate::port::{PolicyReference, ScopePolicies, StorePolicyLinks};
+
+        /// Scopes in memory whose `fail_at`-th write fails, and whose first child
+        /// re-parenting loses a race to a concurrent write when `race` is set.
+        struct Flaky {
+            inner: StoreScopes,
+            writes: AtomicUsize,
+            fail_at: AtomicUsize,
+            race: AtomicBool,
+        }
+
+        impl Flaky {
+            fn new() -> Self {
+                Self {
+                    inner: StoreScopes::new(Memory::<Scope>::new(), Memory::<Membership>::new()),
+                    writes: AtomicUsize::new(0),
+                    fail_at: AtomicUsize::new(0),
+                    race: AtomicBool::new(false),
+                }
+            }
+
+            fn write(&self) -> DomainResult<()> {
+                let n = self.writes.fetch_add(1, Ordering::SeqCst) + 1;
+                if self.fail_at.load(Ordering::SeqCst) == n {
+                    return Err(DomainError::internal("the store failed this write"));
+                }
+                Ok(())
+            }
+        }
+
+        macro_rules! flaky {
+            ($aggregate:ty) => {
+                #[async_trait]
+                impl Store<$aggregate> for Flaky {
+                    async fn find(
+                        &self,
+                        id: &<$aggregate as Aggregate>::Id,
+                    ) -> DomainResult<Option<Loaded<$aggregate>>> {
+                        Store::<$aggregate>::find(&self.inner, id).await
+                    }
+                    async fn insert(&self, a: $aggregate) -> DomainResult<Loaded<$aggregate>> {
+                        Store::<$aggregate>::insert(&self.inner, a).await
+                    }
+                    async fn save(
+                        &self,
+                        a: Loaded<$aggregate>,
+                    ) -> DomainResult<Loaded<$aggregate>> {
+                        self.write()?;
+                        Store::<$aggregate>::save(&self.inner, a).await
+                    }
+                    async fn remove(
+                        &self,
+                        id: &<$aggregate as Aggregate>::Id,
+                        expected: Option<Version>,
+                    ) -> DomainResult<$aggregate> {
+                        self.write()?;
+                        Store::<$aggregate>::remove(&self.inner, id, expected).await
+                    }
+                    async fn list(&self, criteria: &Criteria) -> DomainResult<Vec<$aggregate>> {
+                        Store::<$aggregate>::list(&self.inner, criteria).await
+                    }
+                    async fn save_raising(
+                        &self,
+                        a: Loaded<$aggregate>,
+                        events: Vec<EventEnvelope>,
+                    ) -> DomainResult<(Loaded<$aggregate>, Vec<EventEnvelope>)> {
+                        self.write()?;
+                        if self.race.swap(false, Ordering::SeqCst) {
+                            // Another replica saves the same aggregate first.
+                            let current = Store::<$aggregate>::find(&self.inner, &a.id())
+                                .await?
+                                .unwrap();
+                            Store::<$aggregate>::save(&self.inner, current).await?;
+                        }
+                        Store::<$aggregate>::save_raising(&self.inner, a, events).await
+                    }
+                    async fn remove_raising(
+                        &self,
+                        id: &<$aggregate as Aggregate>::Id,
+                        expected: Option<Version>,
+                        events: Vec<EventEnvelope>,
+                    ) -> DomainResult<($aggregate, Vec<EventEnvelope>)> {
+                        self.write()?;
+                        Store::<$aggregate>::remove_raising(&self.inner, id, expected, events).await
+                    }
+                }
+            };
+        }
+        flaky!(Scope);
+        flaky!(Membership);
+        impl Scopes for Flaky {}
+
+        struct Named(Vec<PolicyReference>);
+
+        #[async_trait]
+        impl ScopePolicies for Named {
+            async fn policies_naming(
+                &self,
+                scopes: &BTreeSet<ScopeId>,
+            ) -> DomainResult<Vec<PolicyReference>> {
+                Ok(self
+                    .0
+                    .iter()
+                    .filter(|reference| scopes.contains(&reference.scope))
+                    .cloned()
+                    .collect())
+            }
+        }
+
+        /// Cannot read the policies.
+        struct Unreadable;
+
+        #[async_trait]
+        impl ScopePolicies for Unreadable {
+            async fn policies_naming(
+                &self,
+                _: &BTreeSet<ScopeId>,
+            ) -> DomainResult<Vec<PolicyReference>> {
+                Err(DomainError::internal(
+                    "a template's literals could not be read",
+                ))
+            }
+        }
+
+        fn reference(policy: &str, scope: &str, forbid: bool) -> PolicyReference {
+            PolicyReference {
+                policy: policy.to_string(),
+                scope: id(scope),
+                forbid,
+            }
+        }
+
+        struct Merging {
+            admin: ScopeAdmin,
+            store: Arc<Flaky>,
+            authorizer: Arc<Recording>,
+            events: Arc<RecordedEvents>,
+            written: Arc<Counting>,
+            cx: Context,
+        }
+
+        /// `acme` ⊃ `sales` ⊃ `emea`, and `partners` beside `acme`; `u-1` and `u-2` in
+        /// `sales`, `u-2` in `partners` too.
+        async fn merging(references: Vec<PolicyReference>) -> Merging {
+            let store = Arc::new(Flaky::new());
+            for scope in [
+                Scope::new(id("acme")),
+                Scope::new(id("partners")),
+                Scope::new(id("sales")).with_parent(id("acme")),
+                Scope::new(id("emea")).with_parent(id("sales")),
+            ] {
+                Store::<Scope>::insert(store.as_ref(), scope).await.unwrap();
+            }
+            for (who, scopes) in [("u-1", &["sales"][..]), ("u-2", &["sales", "partners"][..])] {
+                let mut membership = Membership::new(Member::user(who));
+                for scope in scopes {
+                    membership.join(id(scope));
+                }
+                Store::<Membership>::insert(store.as_ref(), membership)
+                    .await
+                    .unwrap();
+            }
+            let authorizer = Arc::new(Recording::default());
+            let events = Arc::new(RecordedEvents::default());
+            let written = Arc::new(Counting::default());
+            Merging {
+                admin: ScopeAdmin::new(store.clone(), Events::new(events.clone()))
+                    .with_listener(written.clone())
+                    .with_scope_policies(Arc::new(Named(references))),
+                cx: Context::new()
+                    .with_principal(Principal::builder("admin").build())
+                    .with_authorizer(authorizer.clone()),
+                store,
+                authorizer,
+                events,
+                written,
+            }
+        }
+
+        impl Merging {
+            async fn parents(&self, scope: &str) -> Vec<String> {
+                Store::<Scope>::find(self.store.as_ref(), &id(scope))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .parents()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            }
+
+            async fn scopes_of(&self, who: &str) -> Vec<String> {
+                Store::<Membership>::find(self.store.as_ref(), &Member::user(who))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .scopes()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            }
+
+            /// `sales` is merged into `partners`: what that leaves.
+            async fn assert_merged(&self) {
+                assert!(
+                    Store::<Scope>::find(self.store.as_ref(), &id("sales"))
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(self.parents("emea").await, ["partners"]);
+                assert_eq!(self.scopes_of("u-1").await, ["partners"]);
+                assert_eq!(self.scopes_of("u-2").await, ["partners"]);
+                // A's own parents are not carried over.
+                assert!(self.parents("partners").await.is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_merge_moves_children_and_members_removes_the_scope_and_raises_merged() {
+            let m = merging(vec![]).await;
+            let merged = m
+                .admin
+                .merge(&id("sales"), &id("partners"), &m.cx)
+                .await
+                .unwrap();
+            assert_eq!(
+                m.authorizer.take(),
+                ["merge-scope sales", "merge-scope partners"]
+            );
+            m.assert_merged().await;
+            assert_eq!(merged.moved_children, [id("emea")]);
+            assert_eq!(
+                merged.moved_members,
+                [Member::user("u-1"), Member::user("u-2")]
+            );
+            assert_eq!(
+                m.events.names(),
+                [
+                    "scope.parent_added",
+                    "scope.parent_removed",
+                    "scope.member_removed",
+                    "scope.member_added",
+                    // u-2 was in `partners` already: it only leaves `sales`.
+                    "scope.member_removed",
+                    "scope.merged",
+                ]
+            );
+            assert_eq!(
+                m.events.payloads("scope.merged"),
+                [serde_json::json!({
+                    "from": "sales", "into": "partners", "moved_children": ["emea"],
+                    "moved_members": [{ "kind": "user", "id": "u-1" }, { "kind": "user", "id": "u-2" }]
+                })]
+            );
+            assert!(m.written.0.load(Ordering::SeqCst) >= 1);
+            // Gone, it cannot be merged again.
+            let again = m.admin.merge(&id("sales"), &id("partners"), &m.cx).await;
+            assert!(matches!(again, Err(DomainError::NotFound)), "{again:?}");
+        }
+
+        #[tokio::test]
+        async fn each_refusal_writes_and_raises_nothing() {
+            let conflict = |result: DomainResult<ScopesMerged>, contains: &str| {
+                let Err(DomainError::Conflict { detail }) = result else {
+                    panic!("{result:?}");
+                };
+                assert!(detail.contains(contains), "{detail}");
+            };
+
+            let m = merging(vec![]).await;
+            conflict(
+                m.admin.merge(&id("sales"), &id("sales"), &m.cx).await,
+                "itself",
+            );
+            conflict(
+                m.admin.merge(&id("acme"), &id("emea"), &m.cx).await,
+                "nested in acme",
+            );
+            conflict(
+                m.admin.merge(&id("sales"), &id("emea"), &m.cx).await,
+                "nested in sales",
+            );
+
+            // A link naming A.
+            let links = Arc::new(StorePolicyLinks::new(Memory::<PolicyLink>::new()));
+            links
+                .insert(
+                    PolicyLink::new(
+                        PolicyLinkId::new("link-1").unwrap(),
+                        "reader",
+                        id("acme"),
+                        id("sales"),
+                        None,
+                        Member::user("delegate"),
+                    )
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let linked = ScopeAdmin::new(m.store.clone(), Events::new(m.events.clone()))
+                .with_policy_links(links)
+                .with_scope_policies(Arc::new(Named(vec![])));
+            conflict(
+                linked.merge(&id("sales"), &id("partners"), &m.cx).await,
+                "link-1",
+            );
+
+            // Policies naming A, listed.
+            let named = merging(vec![
+                reference("sales-readers", "sales", false),
+                reference("sales-guard", "sales", true),
+            ])
+            .await;
+            conflict(
+                named
+                    .admin
+                    .merge(&id("sales"), &id("partners"), &named.cx)
+                    .await,
+                "sales-guard, sales-readers",
+            );
+
+            // Policies it cannot read refuse the merge rather than count as naming nothing.
+            let unreadable = ScopeAdmin::new(m.store.clone(), Events::new(m.events.clone()))
+                .with_scope_policies(Arc::new(Unreadable));
+            let refused = unreadable.merge(&id("sales"), &id("partners"), &m.cx).await;
+            assert!(
+                matches!(refused, Err(DomainError::Internal { .. })),
+                "{refused:?}"
+            );
+
+            // Without knowing the policies, it does not run.
+            let blind = ScopeAdmin::new(m.store.clone(), Events::new(m.events.clone()));
+            let refused = blind.merge(&id("sales"), &id("partners"), &m.cx).await;
+            assert!(
+                matches!(refused, Err(DomainError::Internal { .. })),
+                "{refused:?}"
+            );
+
+            // Cedar says no on either scope.
+            m.authorizer.deny(MERGE_ACTION, "partners");
+            let denied = m.admin.merge(&id("sales"), &id("partners"), &m.cx).await;
+            assert!(
+                matches!(denied, Err(DomainError::Forbidden { .. })),
+                "{denied:?}"
+            );
+
+            for f in [&m, &named] {
+                assert!(f.events.names().is_empty());
+                assert_eq!(f.store.writes.load(Ordering::SeqCst), 0);
+                assert_eq!(f.parents("emea").await, ["sales"]);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_forbid_on_an_ancestor_b_is_not_under_refuses_until_b_is_nested_there() {
+            // `guard` forbids on `acme`, which `sales` is in; `partners` is not.
+            let m = merging(vec![
+                reference("guard", "acme", true),
+                reference("acme-readers", "acme", false),
+            ])
+            .await;
+            let refused = m.admin.merge(&id("sales"), &id("partners"), &m.cx).await;
+            let Err(DomainError::Conflict { detail }) = refused else {
+                panic!("{refused:?}");
+            };
+            assert!(
+                detail.contains("guard on Scope::\"acme\"") && !detail.contains("acme-readers"),
+                "a permit does not block: {detail}"
+            );
+            assert_eq!(m.store.writes.load(Ordering::SeqCst), 0);
+
+            // Nested under `acme` too, `partners` keeps the forbid over what moves.
+            m.admin
+                .add_parent(&id("partners"), id("acme"), None, &m.cx)
+                .await
+                .unwrap();
+            m.admin
+                .merge(&id("sales"), &id("partners"), &m.cx)
+                .await
+                .unwrap();
+            assert_eq!(m.parents("emea").await, ["partners"]);
+        }
+
+        #[tokio::test]
+        async fn a_child_already_in_b_keeps_b_once_and_only_loses_a() {
+            let m = merging(vec![]).await;
+            m.admin
+                .add_parent(&id("emea"), id("partners"), None, &m.cx)
+                .await
+                .unwrap();
+            m.events.take();
+            let merged = m
+                .admin
+                .merge(&id("sales"), &id("partners"), &m.cx)
+                .await
+                .unwrap();
+            assert_eq!(m.parents("emea").await, ["partners"]);
+            assert_eq!(merged.moved_children, [id("emea")]);
+            assert_eq!(
+                m.events
+                    .names()
+                    .iter()
+                    .filter(|name| name.starts_with("scope.parent_"))
+                    .collect::<Vec<_>>(),
+                ["scope.parent_removed"]
+            );
+        }
+
+        #[tokio::test]
+        async fn a_merge_interrupted_at_any_write_completes_when_run_again() {
+            // Re-parent `emea`, move u-1, move u-2, remove `sales`.
+            for step in 1..=4 {
+                let m = merging(vec![]).await;
+                m.store.fail_at.store(step, Ordering::SeqCst);
+                let failed = m.admin.merge(&id("sales"), &id("partners"), &m.cx).await;
+                assert!(failed.is_err(), "step {step}");
+                m.store.fail_at.store(0, Ordering::SeqCst);
+                let completed = m.admin.merge(&id("sales"), &id("partners"), &m.cx).await;
+                assert!(completed.is_ok(), "step {step}: {completed:?}");
+                m.assert_merged().await;
+                assert_eq!(
+                    m.events
+                        .names()
+                        .iter()
+                        .filter(|name| *name == "scope.merged")
+                        .count(),
+                    1,
+                    "step {step}"
+                );
+                // Each move is raised once, by the run that made it.
+                assert_eq!(
+                    m.events
+                        .names()
+                        .iter()
+                        .filter(|name| *name == "scope.parent_added")
+                        .count(),
+                    1,
+                    "step {step}"
+                );
+                assert_eq!(
+                    m.events
+                        .names()
+                        .iter()
+                        .filter(|name| *name == "scope.member_removed")
+                        .count(),
+                    2,
+                    "step {step}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_concurrent_write_fails_the_merge_with_a_conflict_and_overwrites_nothing() {
+            let m = merging(vec![]).await;
+            m.store.race.store(true, Ordering::SeqCst);
+            let raced = m.admin.merge(&id("sales"), &id("partners"), &m.cx).await;
+            assert!(
+                matches!(&raced, Err(DomainError::Conflict { detail }) if detail.contains("run it again")),
+                "{raced:?}"
+            );
+            assert_eq!(m.parents("emea").await, ["sales"], "nothing overwritten");
+            m.admin
+                .merge(&id("sales"), &id("partners"), &m.cx)
+                .await
+                .unwrap();
+            m.assert_merged().await;
+        }
     }
 }

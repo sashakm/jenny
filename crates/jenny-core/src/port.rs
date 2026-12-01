@@ -67,7 +67,7 @@ pub use policy_links::{DelegableTemplates, PolicyLinks, StorePolicyLinks};
 #[doc(inline)]
 pub use profiles::{Profiles, StoreProfiles};
 #[doc(inline)]
-pub use scopes::{ScopeListener, Scopes, StoreScopes};
+pub use scopes::{PolicyReference, ScopeListener, ScopePolicies, Scopes, StoreScopes};
 #[doc(inline)]
 pub use store::{
     Add, Change, Changed, Loaded, RaisingAdd, RaisingChange, Store, StoreExt, Updated, Version,
