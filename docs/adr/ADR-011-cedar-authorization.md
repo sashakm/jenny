@@ -99,14 +99,15 @@ this" has no useful answer, and the client's remedy is to authenticate.
 | `context` | the request's context |
 
 `in_namespace("Shop")` qualifies all of them (`Shop::User`). Static entities (a role
-hierarchy, action groups) are loaded once in Cedar's JSON format and win over a
+hierarchy, action groups) are loaded with the policies in Cedar's JSON format (once for a
+static authorizer, on every reload from a `PolicySource`) and win over a
 request-contributed entity with the same uid, which is what replaces `inheritedRoles`:
 `Role::"CustomerSupport"` declared in `Role::"Dispatch"` keeps that membership whoever
 holds it.
 
 ### A schema is optional but changes three things
 
-`with_schema` validates every policy in strict mode at startup, so a misspelled entity
+`with_schema` validates every policy in strict mode at startup, and on every reload, so a misspelled entity
 type or attribute fails the deployment instead of silently never matching. From then on
 requests, contexts and entities are checked against it, and the principal carries only
 the claims the schema declares for `User`. Copying every claim would make each request
@@ -132,7 +133,19 @@ Anything that keeps a request from being evaluated (an unrepresentable id, a req
 the schema rejects) denies and logs at `error`. Cedar skips a policy whose evaluation
 errors. For a `permit` that only withholds a grant, but a skipped `forbid` grants more
 than the policies say, so `CedarAuthorizer` denies whenever a `forbid` errored. Policy
-templates are rejected at load, because nothing in jenny links them.
+templates are accepted and validated like policies, and match nothing until something
+links them (ADR-025).
+
+### Policies reload without a restart
+
+Since ADR-025 (#44), everything one evaluation needs (the policy set with its templates,
+the schema, the static entities, the namespace) is one immutable snapshot that
+`CedarAuthorizer` swaps atomically, so a request sees the old set or the new one, never
+a mix. Built from a `PolicySource` (`PolicyFiles`, or jenny-server's
+`security.policies`), it loads at startup, where a failure stops the service, and then
+polls: a changed set that parses and validates replaces the snapshot, one that does not
+is logged at `error` and the last good one stays. The builders (`new`, `from_path`,
+`with_schema`, `with_entities`) still make a static authorizer that never reloads.
 
 ### The service itself is `System`, not a `User`
 
@@ -151,11 +164,11 @@ declared for them to be authorized.
 - A service needs to know Cedar. The reference schema and `docs/data/cedar/shop.cedar`
   are the starting point, and `jenny-rest/tests/cedar_test.rs` runs them end to end.
 - `jenny-security` depends on `cedar-policy` (MSRV 1.89, below the workspace's 1.94).
-- Static entities are loaded once. Changing the role hierarchy means a restart.
+- Static entities and policies reload with the files they come from (`security.policies`);
+  an authorizer built without a source loads them once.
 
 ## Not built yet
 
-- Reloading policies and entities without a restart.
 - Entity references as resource attributes (`resource.owner == principal`), which would
   need a way to mark an attribute as a reference in the engine-neutral `Resource`.
 - Anonymous principals, so a policy could grant an endpoint to unauthenticated callers;

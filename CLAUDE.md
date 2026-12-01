@@ -234,7 +234,7 @@ check publishability. Details: `RELEASING.md`.
 
 Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 028 to
 030); ADR-027 and ADR-034 are Accepted and built by #31–#36 (ADR-027's platform chart is deferred);
-ADR-024 is Accepted and implemented (#38–#42); ADR-025 is Accepted, to be built by #44–#47; all are indexed in the README's Roadmap with the order agreed. Gaps in what is built:
+ADR-024 is Accepted and implemented (#38–#42); ADR-025 is Accepted, its policy reload built by #44 and the rest to be built by #45–#47; all are indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in
 the OpenAPI document (ADR-014), events raised with a `remove` and `LISTEN/NOTIFY` for relays (ADR-016), a `migrations/`
