@@ -897,6 +897,7 @@ security:
     files: [policies/]                  # *.cedar files, or directories of them
     schema: policies/schema.cedarschema # optional: strict validation
     entities: policies/entities.json    # optional: a role hierarchy, scopes, …
+    namespace: Shop                     # optional: `Shop::User`, `Shop::Role`, …
     reload: { interval: 10s }           # polled; `enabled: false` loads once
 ```
 

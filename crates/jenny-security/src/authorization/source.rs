@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -246,6 +247,7 @@ fn io_error(path: &Path, source: std::io::Error) -> PolicyError {
 ///     files: [policies/]                     # .cedar files, or directories of them
 ///     schema: policies/schema.cedarschema    # optional: strict validation
 ///     entities: policies/entities.json       # optional: a role hierarchy, …
+///     namespace: Shop                        # optional: `Shop::User`, `Shop::Role`, …
 ///     reload: { enabled: true, interval: 10s }
 /// ```
 ///
@@ -262,11 +264,31 @@ pub struct PoliciesConfig {
     /// Static entities, in Cedar's JSON entity format.
     #[serde(default)]
     pub entities: Option<PathBuf>,
+    /// The Cedar namespace of jenny's entity types: `Shop` makes `User` `Shop::User`.
+    /// See [`CedarAuthorizer::in_namespace`](super::CedarAuthorizer::in_namespace).
+    #[serde(default)]
+    pub namespace: Option<String>,
     #[serde(default)]
     pub reload: ReloadConfig,
 }
 
 impl PoliciesConfig {
+    /// An authorizer [built from](super::CedarAuthorizer::from_source) these files, in
+    /// the namespace, not loaded yet. Fails when the namespace is not a Cedar name.
+    pub fn authorizer(&self) -> Result<super::CedarAuthorizer, PolicyError> {
+        let authorizer = super::CedarAuthorizer::from_source(self.source());
+        let Some(namespace) = &self.namespace else {
+            return Ok(authorizer);
+        };
+        cedar_policy::EntityTypeName::from_str(&format!("{namespace}::User")).map_err(|e| {
+            PolicyError::Policies {
+                origin: "security.policies.namespace".to_string(),
+                detail: format!("`{namespace}` is not a Cedar namespace: {e}"),
+            }
+        })?;
+        Ok(authorizer.in_namespace(namespace))
+    }
+
     /// The files this configures.
     pub fn source(&self) -> PolicyFiles {
         let mut files = PolicyFiles::new(self.files.iter().cloned());
@@ -392,11 +414,52 @@ mod tests {
                 .with_entities("e")
         );
 
+        assert_eq!(config.namespace, None);
+
         let off: ReloadConfig =
             serde_json::from_value(serde_json::json!({ "enabled": false })).unwrap();
         assert_eq!(off.interval(), None);
         assert!(
             serde_json::from_value::<PoliciesConfig>(serde_json::json!({ "file": [] })).is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn the_namespace_qualifies_what_the_files_name_and_must_be_a_cedar_name() {
+        use jenny_core::domain::Principal;
+        use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("p.cedar");
+        std::fs::write(
+            &file,
+            r#"permit (principal in Shop::Role::"Staff", action == Shop::Action::"GET", resource);"#,
+        )
+        .unwrap();
+        let config = |namespace: Option<&str>| PoliciesConfig {
+            files: vec![file.clone()],
+            namespace: namespace.map(Into::into),
+            ..PoliciesConfig::default()
+        };
+        let staff = Principal::builder("u-1")
+            .with_attribute("roles", ["Staff"])
+            .build();
+        let request = AccessRequest::new("GET", Resource::new("Note", 1));
+
+        let namespaced = config(Some("Shop")).authorizer().unwrap();
+        namespaced.refresh().await.unwrap();
+        assert!(namespaced.authorize(&staff, &request).await.is_ok());
+
+        let plain = config(None).authorizer().unwrap();
+        plain.refresh().await.unwrap();
+        assert!(plain.authorize(&staff, &request).await.is_err());
+
+        for bad in ["1Shop", "Shop::", "a b"] {
+            let err = config(Some(bad)).authorizer().unwrap_err();
+            assert!(
+                err.to_string().contains("security.policies.namespace"),
+                "{bad}: {err}"
+            );
+        }
     }
 }

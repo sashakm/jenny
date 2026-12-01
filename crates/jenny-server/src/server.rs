@@ -548,7 +548,9 @@ impl JennyServer {
                 if policies.files.is_empty() {
                     anyhow::bail!("`security.policies.files` names no policy file or directory");
                 }
-                let mut cedar = jenny_security::CedarAuthorizer::from_source(policies.source());
+                let mut cedar = policies
+                    .authorizer()
+                    .map_err(|e| anyhow::anyhow!("invalid `security.policies`: {e}"))?;
                 if let Some(identity) = &identity_schema {
                     cedar = cedar.with_identity_schema(identity)?;
                 }
@@ -657,7 +659,8 @@ impl JennyServer {
     /// [authorizer](Self::authorizer) unless [`with_authorizer`](Self::with_authorizer)
     /// replaced it. Hand it to the REST adapters' `Authorization` layers.
     ///
-    /// It is built from the files with the [identity schema](Self::identity_schema), and
+    /// It is built from the files, in `security.policies.namespace` if set, with the
+    /// [identity schema](Self::identity_schema), and
     /// loads nothing until [`bind`](Self::bind): a set that does not load, parse or
     /// validate then stops the service. From then on it reloads every
     /// `security.policies.reload.interval` (10 s by default) until shutdown; a set that

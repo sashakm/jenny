@@ -212,3 +212,31 @@ async fn a_service_can_still_bring_its_own_authorizer() {
     assert!(cedar.is_loaded());
     drop(parts);
 }
+
+#[tokio::test]
+async fn the_namespace_qualifies_jenny_types_and_must_be_a_cedar_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.cedar");
+    std::fs::write(
+        &file,
+        r#"permit (principal, action == Shop::Action::"GET", resource);"#,
+    )
+    .unwrap();
+    let shop = server(
+        dir.path(),
+        &format!("files: [{}]\nnamespace: Shop", file.display()),
+    )
+    .unwrap();
+    let cedar = shop.policies().unwrap().clone();
+    let _parts = shop.bind().await.unwrap();
+    assert!(allows(cedar.as_ref(), "GET").await);
+
+    let err = server(
+        dir.path(),
+        &format!("files: [{}]\nnamespace: \"1 Shop\"", file.display()),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(err.contains("security.policies.namespace"), "{err}");
+}
