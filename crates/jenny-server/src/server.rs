@@ -640,16 +640,17 @@ impl JennyServer {
     /// An authenticator left unwrapped hands the authorizer raw claims under the declared
     /// names, which it cannot tell from resolved ones.
     ///
-    /// A key minted over `POST <framework_path>/keys` carries the caller's resolved
-    /// attributes, and is resolved again when used. So an attribute keeps its value in
-    /// such a key only if it lists `{ claim: <its own name> }` among its sources (as the
-    /// scaffold's `roles` does); a condition such as `if: email_verified` names a claim the
-    /// key no longer has. Per-attribute `on_api_key` is to come (ADR-024, #42).
+    /// A key minted over `POST <framework_path>/keys` by a caller resolved here carries a
+    /// snapshot of the caller's resolved attributes, with claimed values kept apart. Per
+    /// attribute, `on_api_key` decides whether that snapshot stands (`snapshot`, the
+    /// default) or the owner's stored profile is read at use (`reread`); see
+    /// [`jenny_security::identity`]'s *API keys*.
     ///
     /// With [`with_profiles`](Self::with_profiles), which must come first, `profile`
     /// sources and `user_editable` attributes read each principal's stored profile,
-    /// through the `security.identity.profiles` cache. That includes a signed key's
-    /// owner, whose profile is read again whenever the key is used.
+    /// through the `security.identity.profiles` cache. For a signed key's owner it is
+    /// read only for `on_api_key: reread` attributes; otherwise the key's snapshot stands
+    /// and no store is asked.
     ///
     /// With `security.identity.userinfo`, `userinfo` sources read the identity
     /// provider's `userinfo` answer for the request's bearer token (see

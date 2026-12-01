@@ -232,6 +232,13 @@ persistence:
 # principal under `profiles`.
 # A `{ userinfo: <path> }` source reads the identity provider's userinfo answer for the
 # request's bearer token (never for API keys or certificates); it needs `userinfo`.
+# A `{ certificate: <field> }` source reads the client certificate the request
+# authenticated with (subject, issuer, serial, san_dns, san_email, san_uri, not_before,
+# not_after); a SAN list fills a `set` attribute, or a `string` one with its first entry.
+# For an API key, `on_api_key: snapshot` (the default) keeps what the key carries: a
+# signed key's snapshot from minting, where claimed values stay claimed; `reread` reads
+# the owner's stored profile at use instead, so withdrawing a value there reaches keys
+# already minted.
 # `introspection` authenticates opaque bearer tokens (RFC 7662): give
 # `server.introspection()` to `AuthenticationConfig::with_introspection_enabled` (with
 # an identity provider, `build` does), and the provider's answer is the token's claims.
@@ -256,6 +263,10 @@ persistence:
 #       department:                     # the token's, else what an admin stored
 #         type: string
 #         from: [{ claim: department }, { profile: department }]
+#         on_api_key: reread              # an API key reads the stored one at use
+#       cert_emails:                      # from a client certificate (server.tls)
+#         type: { set: string }
+#         from: [{ certificate: san_email }]
 #       display_name:
 #         type: string
 #         user_editable: true

@@ -1,6 +1,6 @@
 # ADR-024: Identity Attributes and Where They Come From
 
-**Status:** Accepted — partly implemented: the attribute schema over claims, the `claimed` namespace and the generated `User` type (#39); stored profiles, their cache and the profile use cases and endpoint (#40); `userinfo`, token introspection and their caches (#41); certificates and API keys are built by #42
+**Status:** Accepted — implemented
 **Date:** 2026-11-20 (accepted 2026-11-30)
 
 ## Context
@@ -285,14 +285,51 @@ attributes as sources, and leave delegation to ADR-025.
 - The scaffold's commented configuration shows both sections, and with `--idp` its
   `build` enables introspection when it is configured.
 
+## As built for certificates and API keys (#42)
+
+- `{ certificate: <field> }` names one of the fields #28 reads from a verified client
+  certificate: `subject`, `issuer`, `serial`, `san_dns`, `san_email`, `san_uri`,
+  `not_before`, `not_after` (`identity::CERTIFICATE_FIELDS`); another is refused when the
+  schema loads, as is an `if`. It applies only to a principal whose credential's kind is
+  `certificate`, so a token's claim of the same name is never read as one. A list field
+  fills a `set` attribute whole, and any other type with its first entry; an empty list
+  is absent.
+- `on_api_key: snapshot | reread` (default `snapshot`) applies to principals whose
+  credential's kind is `api_key` or `signed_key` (#26's descriptor's kind, plus the
+  `resolved` flag below; nothing marks where a single attribute came from):
+  - A **signed key** minted over HTTP by a caller the schema resolved holds the
+    caller's *resolved* attributes, not its raw claims, and says so:
+    `IdentityAuthenticator` marks the principals it resolves
+    (`CredentialDescriptor::with_resolved_attributes`, a flag in jenny-core, the only
+    change there), `mint_for` then writes the claim `resolved: true`, and verification
+    restores the flag. A caller that was not resolved (no schema, an unwrapped
+    authenticator) mints raw values, unmarked. Under `snapshot`, the value such a snapshot
+    carries under the attribute's own name stands; failing that, `claim` sources read
+    the snapshot. A key of raw values, an operator's `keys mint --attr`, is not marked,
+    and only its `claim` sources read it, `if` included, so `--attr email=…` with
+    `email_verified: false` does not make an `email`.
+    No `profile`, `userinfo` or `certificate` source is read, and the profile is loaded
+    for a signed key only when the schema has a `reread` attribute
+    (`IdentitySchema::rereads`), so a key whose attributes are all snapshots still
+    verifies without any store.
+  - A **hashed key**'s stored record acts as a token's claims do, as *Resolution per
+    request* says: under `snapshot` every source but `userinfo` is read, in order, as
+    for a token (`userinfo` and `certificate` aside), and its record carries no claimed
+    values.
+  - `reread` ignores what the key carries for that attribute and reads its `profile`
+    sources only, for the key's owner at use (a `user_editable` one: the profile's
+    claimed value). A profile that cannot be loaded leaves it absent. `reread` on an
+    attribute with no `profile` source that is not `user_editable` is refused when the
+    schema loads, since no key could ever carry it.
+  - `userinfo` is never asked for an API key.
+- Minting keeps provenance: `SignedKeys::mint_for` copies the caller's claimed values
+  into `attrs.claimed`, and `SignedKeyClaims::into_principal` restores an `attrs.claimed`
+  object as `Principal::claimed`, never as attributes, the same shape `Principal`'s serde
+  uses. A caller's attribute named `claimed` is not copied. A `claimed` that is not an
+  object stays an attribute, as it always was.
+
 ## Not built yet
 
-- The `certificate` source (#42) parses and is refused at startup as not supported yet.
-- `on_api_key` (#42). Until #42 a signed key minted over HTTP
-  carries the caller's *resolved* attributes and is resolved again when used, so an
-  attribute survives in it only through a `{ claim: <its own name> }` source, and an
-  `if` names a claim the key does not carry. Its owner's stored profile is read again
-  each time the key is used, as `reread` would, for every attribute.
 - Invalidating the profile cache across replicas: a write is seen at once by the
   replica that made it, and by the others within `cache_ttl`.
 - Profiles are loaded once per principal and request while their entry is missing or

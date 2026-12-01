@@ -30,7 +30,9 @@
 //! ### Minting over HTTP
 //!
 //! `POST <framework_path>/keys` (the `keys` group) mints a key for the caller, owned by
-//! the caller and carrying the caller's attributes:
+//! the caller and carrying the caller's attributes, and its claimed values apart
+//! (`attrs.claimed`); what stands when the key is used is the identity schema's
+//! `on_api_key` (ADR-024):
 //!
 //! ```json
 //! { "scopes": ["project-1"], "actions": ["GET"], "expires_in": "7d" }

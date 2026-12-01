@@ -23,7 +23,14 @@
 //! | `nbf` | optional; honoured when present |
 //! | `scopes` | optional: the ids of the `Scope` entities it is good for |
 //! | `actions` | optional: the action names it is good for |
-//! | `attrs` | the owner's [`Principal`] attributes when it was minted |
+//! | `attrs` | the owner's [`Principal`] attributes when it was minted, and its claimed values apart, as the object `attrs.claimed` |
+//! | `resolved` | `true` when `attrs` is a caller's principal as the identity schema resolved it ([`SignedKeys::mint_for`] for a caller [marked resolved](CredentialDescriptor::has_resolved_attributes)); absent for raw values, such as an operator's |
+//!
+//! Verifying restores `attrs.claimed` as the principal's
+//! [claimed values](Principal::claimed), never as attributes, so minting never turns
+//! what the user said about themselves into a trusted value (ADR-024). What the
+//! snapshot stands for, attribute by attribute, is the identity schema's
+//! [`on_api_key`](crate::identity#api-keys).
 //!
 //! `exp` and `nbf` are checked with [`LEEWAY_SECONDS`] (a minute) of clock skew.
 //!
@@ -119,6 +126,9 @@ pub const KEY_TYPE: &str = "jenny-key+jwt";
 
 /// The clock skew `exp` and `nbf` are checked with, in seconds.
 pub const LEEWAY_SECONDS: u64 = 60;
+
+/// The `attrs` member that keeps the owner's claimed values apart from its attributes.
+const CLAIMED: &str = "claimed";
 
 /// The longest a key may live unless `max_ttl` says otherwise: 30 days.
 pub const DEFAULT_MAX_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -359,6 +369,7 @@ impl SignedKeys {
             scopes: request.scopes.clone(),
             actions: request.actions.clone(),
             attrs: request.attributes.clone(),
+            resolved: request.resolved,
         };
         let mut header = Header::new(self.signer.algorithm);
         header.typ = Some(KEY_TYPE.to_string());
@@ -374,7 +385,9 @@ impl SignedKeys {
     }
 
     /// The use case behind the mint endpoint: a key owned by `caller`, carrying its
-    /// attributes as they are now.
+    /// attributes as they are now, and its claimed values apart from them
+    /// (`attrs.claimed`). A caller's attribute named `claimed` is not copied: the name
+    /// is the claimed values'.
     ///
     /// Refused for a caller that authenticated with a signed key, so a leaked key cannot
     /// multiply itself (ADR-023, Decisions 3), for any caller whose credential is
@@ -396,8 +409,25 @@ impl SignedKeys {
         }) {
             return Err(MintError::SignedKeyCaller);
         }
-        let mut request =
-            MintRequest::new(caller.id(), expires_in).with_attributes(caller.attributes().clone());
+        let mut attributes: Map<String, Value> = caller
+            .attributes()
+            .iter()
+            .filter(|(name, _)| name.as_str() != CLAIMED)
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        if !caller.claimed().is_empty() {
+            let claimed = caller.claimed().clone().into_iter().collect();
+            attributes.insert(CLAIMED.to_string(), Value::Object(claimed));
+        }
+        let mut request = MintRequest::new(caller.id(), expires_in).with_attributes(attributes);
+        // Only a caller the identity schema resolved has resolved attributes to snapshot;
+        // anyone else's are raw claims, and stay subject to the sources' `if`s.
+        if caller
+            .credential()
+            .is_some_and(CredentialDescriptor::has_resolved_attributes)
+        {
+            request = request.with_resolved_attributes();
+        }
         request.scopes = scopes;
         request.actions = actions;
         self.mint(&request)
@@ -665,13 +695,19 @@ pub struct SignedKeyClaims {
     pub actions: Option<Vec<String>>,
     #[serde(default)]
     pub attrs: Map<String, Value>,
+    /// Whether `attrs` is the owner's principal as the identity schema resolved it when
+    /// the key was minted, rather than raw values: what [`SignedKeys::mint_for`] writes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolved: bool,
 }
 
 impl SignedKeyClaims {
     /// The owner, with the attributes the key carries and a
     /// [`SignedKey`](CredentialKind::SignedKey) credential: its `jti`, scopes and
-    /// actions.
-    pub fn into_principal(self) -> Principal {
+    /// actions. An `attrs.claimed` object becomes the principal's
+    /// [claimed values](Principal::claimed), never attributes; a `claimed` that is not
+    /// an object stays an attribute, as [`Principal`]'s own serde reads it.
+    pub fn into_principal(mut self) -> Principal {
         let mut credential = CredentialDescriptor::new(CredentialKind::SignedKey).with_id(self.jti);
         if let Some(scopes) = self.scopes {
             credential = credential.with_scopes(scopes);
@@ -679,10 +715,22 @@ impl SignedKeyClaims {
         if let Some(actions) = self.actions {
             credential = credential.with_actions(actions);
         }
-        Principal::builder(self.sub)
-            .with_attributes(self.attrs)
-            .build()
-            .with_credential(credential)
+        if self.resolved {
+            credential = credential.with_resolved_attributes();
+        }
+        let claimed = match self.attrs.remove(CLAIMED) {
+            Some(Value::Object(claimed)) => claimed,
+            Some(other) => {
+                self.attrs.insert(CLAIMED.to_string(), other);
+                Map::new()
+            }
+            None => Map::new(),
+        };
+        let mut principal = Principal::builder(self.sub).with_attributes(self.attrs);
+        for (name, value) in claimed {
+            principal = principal.with_claimed(name, value);
+        }
+        principal.build().with_credential(credential)
     }
 }
 
@@ -694,6 +742,7 @@ pub struct MintRequest {
     scopes: Option<Vec<String>>,
     actions: Option<Vec<String>>,
     attributes: Map<String, Value>,
+    resolved: bool,
 }
 
 impl MintRequest {
@@ -706,7 +755,18 @@ impl MintRequest {
             scopes: None,
             actions: None,
             attributes: Map::new(),
+            resolved: false,
         }
+    }
+
+    /// The attributes are the owner's principal as the identity schema resolved it, so
+    /// each stands under its declared name when the key is used (`on_api_key:
+    /// snapshot`). [`SignedKeys::mint_for`] sets it for a caller the identity schema
+    /// resolved; raw values, such as an operator's `keys mint --attr`, go through the
+    /// attribute's sources instead.
+    pub fn with_resolved_attributes(mut self) -> Self {
+        self.resolved = true;
+        self
     }
 
     /// Good for resources in these `Scope` entities only.
@@ -1268,6 +1328,83 @@ mod tests {
                 .build(),
             Err(SignedKeyError::MaxTtl)
         ));
+    }
+
+    #[test]
+    fn minting_keeps_claimed_values_apart_and_verifying_restores_them_as_claimed() {
+        let keys = keys();
+        let caller = Principal::builder("u-1")
+            .with_attribute("department", "Ops")
+            // A trusted attribute under the reserved name is not copied.
+            .with_attribute("claimed", json!({ "department": "smuggled" }))
+            .with_claimed("display_name", "Ada")
+            .with_claimed("department", "Sales")
+            .build()
+            // Resolved through an identity schema, as `IdentityAuthenticator` marks it.
+            .with_credential(
+                CredentialDescriptor::new(CredentialKind::JsonWebToken).with_resolved_attributes(),
+            );
+        let minted = keys.mint_for(&caller, None, None, hour()).unwrap();
+        let claims = keys.verify(minted.key()).unwrap();
+        assert!(claims.resolved);
+        assert_eq!(
+            claims.attrs,
+            json!({
+                "department": "Ops",
+                "claimed": { "display_name": "Ada", "department": "Sales" },
+            })
+            .as_object()
+            .unwrap()
+            .clone()
+        );
+        let principal = claims.into_principal();
+        assert!(principal.credential().unwrap().has_resolved_attributes());
+        assert_eq!(
+            principal.attribute::<String>("department").as_deref(),
+            Some("Ops")
+        );
+        assert!(!principal.has_attribute("display_name"));
+        assert!(!principal.has_attribute("claimed"));
+        assert_eq!(principal.claimed().get("display_name"), Some(&json!("Ada")));
+        assert_eq!(principal.claimed().get("department"), Some(&json!("Sales")));
+
+        // Without claimed values there is no `attrs.claimed`; one that is not an object
+        // (an operator's `--attr claimed=x`) stays the attribute it was.
+        let plain = Principal::builder("u-2").build();
+        let minted = keys.mint_for(&plain, None, None, hour()).unwrap();
+        assert!(keys.verify(minted.key()).unwrap().attrs.is_empty());
+        let odd = keys
+            .mint(&MintRequest::new("u-3", hour()).with_attributes([("claimed", json!("x"))]))
+            .unwrap();
+        let claims = keys.verify(odd.key()).unwrap();
+        // Raw values, as an operator's: not marked resolved.
+        assert!(!claims.resolved);
+        let principal = claims.into_principal();
+        assert!(!principal.credential().unwrap().has_resolved_attributes());
+        assert_eq!(principal.raw_attribute("claimed"), Some(&json!("x")));
+        assert!(principal.claimed().is_empty());
+    }
+
+    #[test]
+    fn a_caller_no_schema_resolved_mints_raw_values_that_still_pass_their_ifs() {
+        let keys = keys();
+        // Raw JWT claims: no identity schema resolved this caller.
+        let caller = Principal::builder("u-1")
+            .with_attribute("email", "a@x")
+            .with_attribute("email_verified", false)
+            .build()
+            .with_credential(CredentialDescriptor::new(CredentialKind::JsonWebToken));
+        let minted = keys.mint_for(&caller, None, None, hour()).unwrap();
+        let claims = keys.verify(minted.key()).unwrap();
+        assert!(!claims.resolved);
+        let principal = claims.into_principal();
+        assert!(!principal.credential().unwrap().has_resolved_attributes());
+        // A schema added later still applies its `if` to the key's raw values.
+        let schema: crate::identity::IdentitySchema = serde_json::from_value(json!({
+            "email": { "type": "string", "from": [{ "claim": "email", "if": "email_verified" }] },
+        }))
+        .unwrap();
+        assert!(!schema.resolve(principal).has_attribute("email"));
     }
 
     #[test]

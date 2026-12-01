@@ -15,7 +15,9 @@
 //! `User` type from it. Attributes a credential does not carry come from a principal's
 //! stored [profile](profiles), cached per principal, which users and admins write
 //! through the [`UserProfiles`] use cases, and from the identity provider's
-//! [`userinfo`] endpoint. Opaque bearer tokens authenticate through the provider's
+//! [`userinfo`] endpoint. A client certificate's fields are sources too, and
+//! `on_api_key` decides per attribute whether an API key's snapshot stands or its
+//! owner's profile is read again. Opaque bearer tokens authenticate through the provider's
 //! [token introspection](authentication::introspection); both calls have a timeout, a
 //! per-token cache and failure caching ([`remote`]).
 //!

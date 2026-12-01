@@ -292,6 +292,7 @@ pub struct CredentialDescriptor {
     id: Option<String>,
     scopes: Option<Vec<String>>,
     actions: Option<Vec<String>>,
+    resolved_attributes: bool,
 }
 
 impl CredentialDescriptor {
@@ -302,7 +303,22 @@ impl CredentialDescriptor {
             id: None,
             scopes: None,
             actions: None,
+            resolved_attributes: false,
         }
+    }
+
+    /// Mark the attributes it carries as already resolved through the service's
+    /// identity attribute schema, each under its declared name: a signed key minted
+    /// for an authenticated caller, whose snapshot is that caller's resolved attributes
+    /// (ADR-024). Without it, what a credential carries is raw claims.
+    pub fn with_resolved_attributes(mut self) -> Self {
+        self.resolved_attributes = true;
+        self
+    }
+
+    /// Whether the attributes it carries were [already resolved](Self::with_resolved_attributes).
+    pub fn has_resolved_attributes(&self) -> bool {
+        self.resolved_attributes
     }
 
     /// The credential's own id, such as a `jti`.
