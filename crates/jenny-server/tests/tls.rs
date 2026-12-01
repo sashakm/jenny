@@ -778,6 +778,72 @@ mod authentication {
     }
 
     #[tokio::test]
+    async fn certificate_fields_are_identity_attribute_sources() {
+        use jenny_security::identity::{IdentityAuthenticator, IdentitySchema};
+
+        let schema: IdentitySchema = serde_json::from_value(serde_json::json!({
+            "email": { "type": "string", "from": [{ "certificate": "san_email" }] },
+            "emails": { "type": { "set": "string" }, "from": [{ "certificate": "san_email" }] },
+            "dn": { "type": "string", "from": [{ "certificate": "subject" }] },
+            "valid_until": { "type": "long", "from": [{ "certificate": "not_after" }] },
+        }))
+        .unwrap();
+        let resolving = IdentityAuthenticator::new(
+            Arc::new(
+                AuthenticationConfig::default()
+                    .with_certificates_enabled(CertificateAuthConfig::default()),
+            ),
+            schema,
+        );
+        let routes = Routes::new("whoami")
+            .get("/whoami", |cx: Ctx| async move {
+                let principal = cx.principal().unwrap();
+                serde_json::json!({
+                    "id": principal.id(),
+                    "attributes": principal.attributes(),
+                })
+                .to_string()
+            })
+            .layer(Authentication::required(Arc::new(resolving)));
+
+        let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+        let files = Files::new(&server_ca, Some(&client_ca));
+        let parts = bind(
+            &files.yaml(&format!("{}\nclient_auth: required", files.client_ca())),
+            routes,
+        )
+        .await;
+        let addr = parts.local_addr().unwrap();
+        tokio::spawn(parts.serve());
+
+        let mut params = CertificateParams::default();
+        params.distinguished_name = DistinguishedName::new();
+        params.distinguished_name.push(DnType::CommonName, "orders");
+        params.subject_alt_names = vec![
+            SanType::Rfc822Name("ops@shop.example".try_into().unwrap()),
+            SanType::Rfc822Name("oncall@shop.example".try_into().unwrap()),
+        ];
+        let client = client_ca.issue(params);
+        let answer = get(addr, "/api/whoami", &server_ca, Some(&client), &[])
+            .await
+            .unwrap();
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        let body: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(body["id"], "orders");
+        let attributes = &body["attributes"];
+        // A list field fills a set whole, and a string with its first entry.
+        assert_eq!(attributes["email"], "ops@shop.example");
+        assert_eq!(
+            attributes["emails"],
+            serde_json::json!(["ops@shop.example", "oncall@shop.example"])
+        );
+        assert_eq!(attributes["dn"], "CN=orders");
+        assert!(attributes["valid_until"].as_u64().unwrap() > 0);
+        // Only the declared attributes: the raw fields are gone.
+        assert_eq!(attributes.as_object().unwrap().len(), 4, "{attributes}");
+    }
+
+    #[tokio::test]
     async fn a_verified_certificate_that_names_no_one_is_answered_401_not_anonymously() {
         let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
         let files = Files::new(&server_ca, Some(&client_ca));

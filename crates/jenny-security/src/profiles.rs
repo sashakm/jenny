@@ -581,6 +581,76 @@ mod tests {
         ))
     }
 
+    #[tokio::test]
+    async fn a_signed_key_reads_profiles_only_for_reread_attributes() {
+        use jenny_core::domain::CredentialKind;
+
+        /// A signed key minted for `u-1` when its department was `Minted`.
+        struct Key;
+        #[async_trait]
+        impl Authenticator for Key {
+            async fn authenticate(
+                &self,
+                _: &Credentials,
+            ) -> Result<Principal, AuthenticationError> {
+                Ok(Principal::builder("u-1")
+                    .with_attribute("department", "Minted")
+                    .with_attribute("level", 3)
+                    .build()
+                    .with_credential(
+                        CredentialDescriptor::new(CredentialKind::SignedKey)
+                            .with_resolved_attributes(),
+                    ))
+            }
+        }
+        let schema = |department_on_api_key: &str| -> IdentitySchema {
+            serde_json::from_value(json!({
+                "department": {
+                    "type": "string",
+                    "from": [{ "profile": "department" }],
+                    "on_api_key": department_on_api_key,
+                },
+                "level": { "type": "long", "from": [{ "profile": "level" }] },
+                "display_name": { "type": "string", "user_editable": true },
+            }))
+            .unwrap()
+        };
+        let inner = Arc::new(Counting::default());
+        write(inner.as_ref(), "u-1", "Now").await;
+        let key = Credentials::ApiKey("k".into());
+        let written = inner.loads();
+
+        // Every attribute a snapshot: no store is asked.
+        let snapshot = IdentityAuthenticator::new(Arc::new(Key), schema("snapshot"))
+            .with_profiles(cache(&inner));
+        let principal = snapshot.authenticate(&key).await.unwrap();
+        assert_eq!(
+            principal.attribute::<String>("department").as_deref(),
+            Some("Minted")
+        );
+        assert_eq!(principal.attribute::<i64>("level"), Some(3));
+        assert_eq!(inner.loads(), written, "a snapshot needs no store");
+
+        // `reread`: the profile as it is now, while the rest of the snapshot stands.
+        let reread = IdentityAuthenticator::new(Arc::new(Key), schema("reread"))
+            .with_profiles(cache(&inner));
+        let principal = reread.authenticate(&key).await.unwrap();
+        assert_eq!(
+            principal.attribute::<String>("department").as_deref(),
+            Some("Now")
+        );
+        assert_eq!(principal.attribute::<i64>("level"), Some(3));
+        assert_eq!(inner.loads(), written + 1);
+
+        // A profile that does not load leaves a reread attribute absent.
+        inner.failing.store(true, Ordering::SeqCst);
+        let failing = IdentityAuthenticator::new(Arc::new(Key), schema("reread"))
+            .with_profiles(cache(&inner));
+        let principal = listened(failing.authenticate(&key)).await.unwrap();
+        assert!(!principal.has_attribute("department"));
+        assert_eq!(principal.attribute::<i64>("level"), Some(3));
+    }
+
     fn department(profile: Option<Arc<Profile>>) -> Option<Value> {
         profile.and_then(|profile| profile.attribute("department").cloned())
     }

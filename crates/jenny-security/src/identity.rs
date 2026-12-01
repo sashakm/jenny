@@ -35,7 +35,8 @@
 //!
 //! ### Precedence
 //!
-//! An attribute's sources are tried in the order written. The first one that applies
+//! An attribute's sources are tried in the order written (for a principal that
+//! authenticated with an API key, see [API keys](#api-keys)). The first one that applies
 //! supplies the value, and the rest are not looked at. A `claim` source applies when:
 //!
 //! 1. its dotted path names a value in the inner principal's attributes
@@ -91,10 +92,61 @@
 //! merges into the service's schema. Types are Cedar's, so `{ set: string }` is
 //! `Set<String>` and `{ entity: Team }` is `Team`, in the authorizer's namespace.
 //!
-//! ### Not supported yet
+//! ### Certificates
 //!
-//! The `certificate` source of ADR-024 is recognised, and refused when the schema
-//! loads.
+//! A `certificate` source (`{ certificate: san_email }`) applies when the principal
+//! authenticated with a client certificate (its credential's kind is
+//! [`Certificate`](jenny_core::domain::CredentialKind::Certificate)) and the
+//! [field](crate::authentication::certificate) it names has a value that matches the
+//! declared type. The fields are `subject`, `issuer`, `serial` (strings), `san_dns`,
+//! `san_email`, `san_uri` (lists) and `not_before`, `not_after` (`long`s, seconds
+//! since the Unix epoch). A list fills a `set` attribute whole, and any other type with
+//! its first entry; an empty list is absent. A token's claim of the same name is never
+//! read as a certificate field. A `certificate` source takes no `if`.
+//!
+//! ### API keys
+//!
+//! A principal that authenticated with an API key carries what was recorded for the
+//! key, not a token's claims. Per attribute, `on_api_key` says what stands:
+//!
+//! ```yaml
+//! department:
+//!   type: string
+//!   from: [{ claim: dept }, { profile: department }]
+//!   on_api_key: reread     # the owner's stored profile at use; the default is snapshot
+//! ```
+//!
+//! - `snapshot`, the default. For a
+//!   [signed key](crate::authentication::signed_key) minted for an authenticated caller
+//!   ([`mint_for`](crate::authentication::signed_key::SignedKeys::mint_for), marked
+//!   [resolved](jenny_core::domain::CredentialDescriptor::has_resolved_attributes)), the
+//!   value its snapshot carries under the attribute's own name, which is what the
+//!   attribute resolved to for the owner when the key was minted; failing that, and for
+//!   a key of raw values (an operator's `keys mint --attr`), its `claim` sources read
+//!   the snapshot, `if` and all. No other source is read, so a signed key still
+//!   verifies without any store. A `user_editable` attribute's claimed value is the
+//!   snapshot's too: minting keeps claimed values apart (`attrs.claimed`), and they
+//!   come back only as claimed values. For a hashed key, its stored record acts as a
+//!   token's claims do, and every source but `userinfo` and `certificate` is read as for
+//!   a token.
+//! - `reread`: the snapshot or record is ignored for this attribute, and only its
+//!   `profile` sources are read, from the key owner's stored profile at use (for a
+//!   `user_editable` one, the profile's claimed value). A profile that cannot be loaded
+//!   leaves it absent. So withdrawing it from the profile reaches keys already minted,
+//!   within the profile cache's `cache_ttl`. It needs a `profile` source, or
+//!   `user_editable`.
+//!
+//! `userinfo` is never asked for an API key.
+//!
+//! A snapshot outlives changes to the schema too: an attribute that later gains an
+//! `if`, or other sources, keeps its minted value in keys already minted until they
+//! expire. Only `reread`, or revoking the key, reaches them.
+//!
+//! A principal this schema resolved has its credential
+//! [marked resolved](jenny_core::domain::CredentialDescriptor::with_resolved_attributes),
+//! and only such a caller's key is minted as a resolved snapshot; a key minted for a
+//! caller that was not resolved (no schema, or an unwrapped authenticator) holds raw
+//! values, which go through the `claim` sources like an operator's.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Display, Write};
@@ -107,7 +159,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use tracing::warn;
 
-use jenny_core::domain::{AuthenticationError, Credentials, Principal, Profile};
+use jenny_core::domain::{AuthenticationError, CredentialKind, Credentials, Principal, Profile};
 use jenny_core::port::outbound::Authenticator;
 
 use crate::profiles::CachedProfiles;
@@ -167,6 +219,8 @@ pub struct IdentitySchema {
     needs_profiles: bool,
     /// The same, for `userinfo` sources.
     needs_userinfo: bool,
+    /// The same, for `on_api_key: reread` attributes.
+    rereads: bool,
 }
 
 /// One declared attribute.
@@ -176,6 +230,7 @@ pub struct Attribute {
     from: Vec<Source>,
     user_editable: bool,
     cedar: bool,
+    on_api_key: OnApiKey,
 }
 
 impl Attribute {
@@ -198,6 +253,26 @@ impl Attribute {
     pub fn cedar(&self) -> bool {
         self.cedar
     }
+
+    /// What stands for a principal that authenticated with an API key.
+    pub fn on_api_key(&self) -> OnApiKey {
+        self.on_api_key
+    }
+}
+
+/// `on_api_key`: what an attribute is for a principal that authenticated with an API
+/// key. See [API keys](self#api-keys).
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum OnApiKey {
+    /// What the key carries stands: a signed key's snapshot from minting, a hashed
+    /// key's stored record.
+    #[default]
+    Snapshot,
+    /// The key owner's stored profile is read at use, and what the key carries is
+    /// ignored.
+    Reread,
 }
 
 /// An attribute's type: one of Cedar's.
@@ -356,28 +431,51 @@ pub enum Source {
     /// `{ userinfo: <path> }`: a value in the identity provider's `userinfo` answer for
     /// the presented bearer token.
     Userinfo { path: ClaimPath },
+    /// `{ certificate: <field> }`: a field of the client certificate the principal
+    /// authenticated with, one of [`CERTIFICATE_FIELDS`].
+    Certificate { field: String },
+}
+
+/// The fields a `certificate` source may name: what
+/// [`certificate`](crate::authentication::certificate) reads from a client certificate.
+pub const CERTIFICATE_FIELDS: [&str; 8] = [
+    "subject",
+    "san_dns",
+    "san_email",
+    "san_uri",
+    "issuer",
+    "serial",
+    "not_before",
+    "not_after",
+];
+
+/// Where the sources of one resolution read from.
+struct Inputs<'a> {
+    claims: &'a HashMap<String, Value>,
+    /// Whether the principal authenticated with a client certificate.
+    certificate: bool,
+    profile: Option<&'a Profile>,
+    userinfo: Option<&'a Map<String, Value>>,
 }
 
 impl Source {
-    /// The value this source supplies from `claims`, `profile` or `userinfo`, if it
-    /// applies at all; type aside.
-    fn lookup<'a>(
-        &self,
-        claims: &'a HashMap<String, Value>,
-        profile: Option<&'a Profile>,
-        userinfo: Option<&'a Map<String, Value>>,
-    ) -> Option<&'a Value> {
+    /// The value this source supplies from `inputs`, if it applies at all; type aside.
+    fn lookup<'a>(&self, inputs: &Inputs<'a>) -> Option<&'a Value> {
         match self {
             Source::Claim { path, condition } => {
                 if let Some(condition) = condition
-                    && condition.lookup(claims) != Some(&Value::Bool(true))
+                    && condition.lookup(inputs.claims) != Some(&Value::Bool(true))
                 {
                     return None;
                 }
-                path.lookup(claims)
+                path.lookup(inputs.claims)
             }
-            Source::Profile { name } => profile?.attribute(name),
-            Source::Userinfo { path } => path.lookup_in(userinfo?),
+            Source::Profile { name } => inputs.profile?.attribute(name),
+            Source::Userinfo { path } => path.lookup_in(inputs.userinfo?),
+            Source::Certificate { field } if inputs.certificate => {
+                inputs.claims.get(field).filter(|value| !value.is_null())
+            }
+            Source::Certificate { .. } => None,
         }
     }
 }
@@ -389,6 +487,7 @@ impl Display for Source {
             Source::Claim { path, .. } => write!(f, "claim:{path}"),
             Source::Profile { name } => write!(f, "profile:{name}"),
             Source::Userinfo { path } => write!(f, "userinfo:{path}"),
+            Source::Certificate { field } => write!(f, "certificate:{field}"),
         }
     }
 }
@@ -466,6 +565,12 @@ impl IdentitySchema {
         self.needs_userinfo
     }
 
+    /// Whether an attribute is `on_api_key: reread`, so that a signed key's principal
+    /// needs its owner's stored profile.
+    pub fn rereads(&self) -> bool {
+        self.rereads
+    }
+
     /// The names of the `user_editable` attributes: what a user may set.
     pub fn user_editable(&self) -> impl Iterator<Item = (&str, &Attribute)> {
         self.attributes().filter(|(_, a)| a.user_editable)
@@ -501,26 +606,86 @@ impl IdentitySchema {
         if principal.is_system() {
             return principal;
         }
-        let claims = principal.attributes();
+        let kind = principal.credential().map(|credential| credential.kind());
+        let api_key = matches!(
+            kind,
+            Some(CredentialKind::ApiKey | CredentialKind::SignedKey)
+        );
+        let signed_key = kind == Some(CredentialKind::SignedKey);
+        // A snapshot of a caller's resolved principal, not an operator's raw values.
+        let resolved_snapshot = signed_key
+            && principal
+                .credential()
+                .is_some_and(|credential| credential.has_resolved_attributes());
+        let inputs = Inputs {
+            claims: principal.attributes(),
+            certificate: kind == Some(CredentialKind::Certificate),
+            profile,
+            // Never for an API key, whatever the caller handed in.
+            userinfo: userinfo.filter(|_| !api_key),
+        };
         let mut resolved = Principal::builder(principal.id());
         for (name, attribute) in &self.attributes {
+            let reread = api_key && attribute.on_api_key == OnApiKey::Reread;
             if attribute.user_editable {
-                // No trusted value: only what the user set, as a claimed one.
-                if let Some(value) = profile.and_then(|profile| profile.claimed_value(name)) {
+                // No trusted value: only what the user set, as a claimed one. A signed
+                // key's snapshot kept the owner's apart when it was minted.
+                let claimed = if signed_key && !reread {
+                    principal.claimed().get(name)
+                } else {
+                    profile.and_then(|profile| profile.claimed_value(name))
+                };
+                if let Some(value) = claimed {
                     match attribute.kind.conform(value) {
                         Some(value) => resolved = resolved.with_claimed(name.clone(), value),
                         None => warn!(
                             attribute = %name,
-                            source = "profile:claimed",
+                            source = if signed_key && !reread { "snapshot:claimed" } else { "profile:claimed" },
                             "identity: the claimed value does not match the attribute's type; it is left out"
                         ),
                     }
                 }
                 continue;
             }
+            if resolved_snapshot && !reread {
+                // What the attribute resolved to for the owner at minting stands.
+                if let Some(value) = inputs.claims.get(name).filter(|value| !value.is_null()) {
+                    match attribute.kind.conform(value) {
+                        Some(value) => {
+                            resolved = resolved.with_attribute(name.clone(), value);
+                            continue;
+                        }
+                        None => warn!(
+                            attribute = %name,
+                            source = "snapshot",
+                            "identity: the snapshot's value does not match the attribute's type; trying its claim sources"
+                        ),
+                    }
+                }
+            }
             for source in &attribute.from {
-                let Some(value) = source.lookup(claims, profile, userinfo) else {
+                let applies = match source {
+                    Source::Profile { .. } => !signed_key || reread,
+                    Source::Claim { .. } => !reread,
+                    Source::Userinfo { .. } | Source::Certificate { .. } => !api_key,
+                };
+                if !applies {
                     continue;
+                }
+                let Some(value) = source.lookup(&inputs) else {
+                    continue;
+                };
+                let value = match (source, value, &attribute.kind) {
+                    // A list field fills a set whole, anything else with its first entry.
+                    (Source::Certificate { .. }, Value::Array(entries), kind)
+                        if !matches!(kind, AttributeType::Set(_)) =>
+                    {
+                        match entries.first() {
+                            Some(first) => first,
+                            None => continue,
+                        }
+                    }
+                    _ => value,
                 };
                 match attribute.kind.conform(value) {
                     Some(value) => {
@@ -537,7 +702,10 @@ impl IdentitySchema {
         }
         let resolved = resolved.build();
         match principal.credential() {
-            Some(credential) => resolved.with_credential(credential.clone()),
+            // What it carries now is resolved: a key minted for it is a resolved snapshot.
+            Some(credential) => {
+                resolved.with_credential(credential.clone().with_resolved_attributes())
+            }
             None => resolved,
         }
     }
@@ -635,6 +803,8 @@ pub struct RawAttribute {
     user_editable: bool,
     #[serde(default = "yes")]
     cedar: bool,
+    #[serde(default)]
+    on_api_key: OnApiKey,
 }
 
 fn yes() -> bool {
@@ -692,9 +862,17 @@ impl RawSource {
                 }
                 Ok(Source::Profile { name })
             }
-            [kind] => Err(refuse(format!(
-                "`{kind}` sources are not supported yet (ADR-024)"
-            ))),
+            ["certificate"] => {
+                let field = self.certificate.expect("checked");
+                if !CERTIFICATE_FIELDS.contains(&field.as_str()) {
+                    return Err(refuse(format!(
+                        "`{{ certificate: {field} }}` is not a certificate field: one of {}",
+                        CERTIFICATE_FIELDS.join(", ")
+                    )));
+                }
+                Ok(Source::Certificate { field })
+            }
+            [kind] => Err(refuse(format!("`{kind}` sources are not supported"))),
             [] => Err(refuse(
                 "a source needs one of claim, userinfo, profile or certificate".into(),
             )),
@@ -743,6 +921,18 @@ impl TryFrom<BTreeMap<String, RawAttribute>> for IdentitySchema {
                     "no sources (`from`), and not user_editable: nothing could supply it".into(),
                 ));
             }
+            if declared.on_api_key == OnApiKey::Reread
+                && !declared.user_editable
+                && !from
+                    .iter()
+                    .any(|source| matches!(source, Source::Profile { .. }))
+            {
+                return Err(refuse(
+                    "`on_api_key: reread` reads the key owner's stored profile, and it has no \
+                     profile source: an API key would never carry it"
+                        .into(),
+                ));
+            }
             attributes.insert(
                 name,
                 Attribute {
@@ -750,6 +940,7 @@ impl TryFrom<BTreeMap<String, RawAttribute>> for IdentitySchema {
                     from,
                     user_editable: declared.user_editable,
                     cedar: declared.cedar,
+                    on_api_key: declared.on_api_key,
                 },
             );
         }
@@ -766,10 +957,14 @@ impl TryFrom<BTreeMap<String, RawAttribute>> for IdentitySchema {
                 .iter()
                 .any(|source| matches!(source, Source::Userinfo { .. }))
         });
+        let rereads = attributes
+            .values()
+            .any(|attribute| attribute.on_api_key == OnApiKey::Reread);
         Ok(Self {
             attributes,
             needs_profiles,
             needs_userinfo,
+            rereads,
         })
     }
 }
@@ -849,6 +1044,9 @@ impl IdentityAuthenticator {
     /// only when the schema [needs profiles](IdentitySchema::needs_profiles), and never
     /// for a system principal.
     ///
+    /// For a signed key, only when an attribute is
+    /// [`on_api_key: reread`](IdentitySchema::rereads).
+    ///
     /// A principal whose profile cannot be loaded still authenticates, without the
     /// profile's values (see [`CachedProfiles::cached`]).
     pub fn with_profiles(mut self, profiles: Arc<CachedProfiles>) -> Self {
@@ -888,8 +1086,18 @@ impl Authenticator for IdentityAuthenticator {
         credentials: &Credentials,
     ) -> Result<Principal, AuthenticationError> {
         let principal = self.inner.authenticate(credentials).await?;
+        // A signed key's snapshot stands without any store, unless an attribute is
+        // re-read for it.
+        let signed_key = principal
+            .credential()
+            .is_some_and(|credential| credential.kind() == CredentialKind::SignedKey);
+        let needs_profile = if signed_key {
+            self.schema.rereads()
+        } else {
+            self.schema.needs_profiles()
+        };
         let profile = match &self.profiles {
-            Some(profiles) if !principal.is_system() && self.schema.needs_profiles() => {
+            Some(profiles) if !principal.is_system() && needs_profile => {
                 profiles.cached(principal.id()).await
             }
             _ => None,
@@ -1109,7 +1317,12 @@ mod tests {
             .with_credential(credential.clone());
         let resolved = schema.resolve(raw);
         assert_eq!(resolved.id(), "u-1");
-        assert_eq!(resolved.credential(), Some(&credential));
+        // The credential is kept, marked as now carrying resolved attributes.
+        assert!(!credential.has_resolved_attributes());
+        assert_eq!(
+            resolved.credential(),
+            Some(&credential.clone().with_resolved_attributes())
+        );
         assert_eq!(
             resolved.attributes().keys().collect::<Vec<_>>(),
             vec!["email"]
@@ -1244,9 +1457,19 @@ mod tests {
                 "`if` applies to a claim source",
             ),
             (
-                json!({ "dept": { "type": "string", "from": [{ "certificate": "san_email" }] } }),
+                json!({ "dept": { "type": "string", "from": [{ "certificate": "common_name" }] } }),
                 "`dept`",
-                "not supported yet",
+                "not a certificate field",
+            ),
+            (
+                json!({ "dept": { "type": "string", "from": [{ "certificate": "san_email", "if": "x" }] } }),
+                "`dept`",
+                "`if` applies to a claim source",
+            ),
+            (
+                json!({ "dept": { "type": "string", "from": [{ "claim": "d" }], "on_api_key": "reread" } }),
+                "`dept`",
+                "no profile source",
             ),
             (
                 json!({ "dept": { "type": "string", "from": [{ "claim": "a", "profile": "b" }] } }),
@@ -1296,6 +1519,13 @@ mod tests {
                 "{declared} → {error}"
             );
         }
+        // So is an unknown `on_api_key`.
+        assert!(
+            serde_json::from_value::<IdentitySchema>(
+                json!({ "dept": { "type": "string", "from": [{ "profile": "dept" }], "on_api_key": "always" } })
+            )
+            .is_err()
+        );
         // An unknown key is a serde error, before any attribute is looked at.
         assert!(
             serde_json::from_value::<IdentitySchema>(
@@ -1479,6 +1709,267 @@ mod tests {
         // The service itself is never resolved, profile or not.
         let system = Principal::system("svc", "tasks");
         assert_eq!(schema.resolve_with(system.clone(), Some(&profile)), system);
+    }
+
+    fn with_credential(principal: Principal, kind: CredentialKind) -> Principal {
+        principal.with_credential(CredentialDescriptor::new(kind))
+    }
+
+    #[test]
+    fn certificate_fields_fill_string_and_set_attributes() {
+        let schema = schema(json!({
+            "email": { "type": "string", "from": [{ "certificate": "san_email" }] },
+            "emails": { "type": { "set": "string" }, "from": [{ "certificate": "san_email" }] },
+            "spiffe": { "type": "string", "from": [{ "certificate": "san_uri" }] },
+            "dn": { "type": "string", "from": [{ "certificate": "subject" }] },
+            "valid_until": { "type": "long", "from": [{ "certificate": "not_after" }] },
+        }));
+        assert!(!schema.needs_profiles() && !schema.needs_userinfo());
+        let fields = json!({
+            "subject": "CN=orders,O=Shop",
+            "san_email": ["ops@shop.example", "oncall@shop.example"],
+            "san_uri": [],
+            "not_after": 1_900_000_000u64,
+        });
+        let resolved = schema.resolve(with_credential(
+            principal(fields.clone()),
+            CredentialKind::Certificate,
+        ));
+        assert_eq!(
+            resolved.attribute::<String>("email").as_deref(),
+            Some("ops@shop.example")
+        );
+        assert_eq!(
+            resolved.attribute::<Vec<String>>("emails").unwrap(),
+            ["ops@shop.example", "oncall@shop.example"]
+        );
+        // An empty list is absent.
+        assert!(!resolved.has_attribute("spiffe"));
+        assert_eq!(
+            resolved.attribute::<String>("dn").as_deref(),
+            Some("CN=orders,O=Shop")
+        );
+        assert_eq!(
+            resolved.attribute::<i64>("valid_until"),
+            Some(1_900_000_000)
+        );
+        assert_eq!(
+            schema.attribute("email").unwrap().sources()[0].to_string(),
+            "certificate:san_email"
+        );
+
+        // A token's claims of the same names are no certificate's fields.
+        for kind in [
+            Some(CredentialKind::JsonWebToken),
+            Some(CredentialKind::ApiKey),
+            Some(CredentialKind::SignedKey),
+            None,
+        ] {
+            let raw = principal(fields.clone());
+            let raw = match kind {
+                Some(kind) => with_credential(raw, kind),
+                None => raw,
+            };
+            let resolved = schema.resolve(raw);
+            assert!(resolved.attributes().is_empty(), "{kind:?}: {resolved:?}");
+        }
+    }
+
+    #[test]
+    fn certificate_and_profile_take_their_turn_in_the_order_written() {
+        let schema = schema(json!({
+            "email": { "type": "string", "from": [{ "certificate": "san_email" }, { "profile": "email" }] },
+            "team": { "type": "string", "from": [{ "profile": "team" }, { "certificate": "subject" }] },
+        }));
+        let profile = stored(json!({ "email": "stored@x", "team": "Ops" }), json!({}));
+        let certificate =
+            |fields: Value| with_credential(principal(fields), CredentialKind::Certificate);
+        let resolved = schema.resolve_with(
+            certificate(json!({ "san_email": ["cert@x"], "subject": "CN=a" })),
+            Some(&profile),
+        );
+        assert_eq!(
+            resolved.attribute::<String>("email").as_deref(),
+            Some("cert@x")
+        );
+        assert_eq!(resolved.attribute::<String>("team").as_deref(), Some("Ops"));
+        // No email SAN: the profile's. No profile: the certificate's subject.
+        let resolved = schema.resolve_with(
+            certificate(json!({ "san_email": [], "subject": "CN=a" })),
+            Some(&profile),
+        );
+        assert_eq!(
+            resolved.attribute::<String>("email").as_deref(),
+            Some("stored@x")
+        );
+        let resolved = schema.resolve_with(certificate(json!({ "subject": "CN=a" })), None);
+        assert!(!resolved.has_attribute("email"));
+        assert_eq!(
+            resolved.attribute::<String>("team").as_deref(),
+            Some("CN=a")
+        );
+    }
+
+    fn api_key_schema() -> IdentitySchema {
+        schema(json!({
+            "department": {
+                "type": "string",
+                "from": [{ "claim": "dept" }, { "profile": "department" }],
+                "on_api_key": "reread",
+            },
+            "level": {
+                "type": "long",
+                "from": [{ "claim": "lvl" }, { "profile": "level" }],
+            },
+            "roles": { "type": { "set": "string" }, "from": [{ "claim": "groups" }] },
+            "display_name": { "type": "string", "user_editable": true },
+            "nickname": { "type": "string", "user_editable": true, "on_api_key": "reread" },
+        }))
+    }
+
+    #[test]
+    fn a_signed_keys_snapshot_stands_unless_an_attribute_is_reread() {
+        let schema = api_key_schema();
+        assert!(schema.rereads());
+        assert_eq!(
+            schema.attribute("level").unwrap().on_api_key(),
+            OnApiKey::Snapshot
+        );
+        assert_eq!(
+            schema.attribute("department").unwrap().on_api_key(),
+            OnApiKey::Reread
+        );
+        // What minting over HTTP recorded: the owner's resolved attributes, and its
+        // claimed values apart.
+        let key = Principal::builder("u-1")
+            .with_attribute("department", "Minted")
+            .with_attribute("level", 3)
+            .with_attribute("groups", ["Writer"])
+            .with_claimed("display_name", "Ada at minting")
+            .with_claimed("nickname", "ada")
+            .build()
+            .with_credential(
+                CredentialDescriptor::new(CredentialKind::SignedKey).with_resolved_attributes(),
+            );
+        let profile = stored(
+            json!({ "department": "Now", "level": 9 }),
+            json!({ "display_name": "Ada now", "nickname": "countess" }),
+        );
+        let resolved = schema.resolve_with(key.clone(), Some(&profile));
+        // `snapshot`: the minted value under its own name, not the profile's.
+        assert_eq!(resolved.attribute::<i64>("level"), Some(3));
+        // ...and failing that, its claim sources over the snapshot.
+        assert_eq!(resolved.roles(), ["Writer"]);
+        // `reread`: the profile's now, whatever the snapshot says.
+        assert_eq!(
+            resolved.attribute::<String>("department").as_deref(),
+            Some("Now")
+        );
+        // Claimed values stay claimed: the snapshot's, or the profile's when reread.
+        assert_eq!(
+            resolved.claimed().get("display_name"),
+            Some(&json!("Ada at minting"))
+        );
+        assert_eq!(resolved.claimed().get("nickname"), Some(&json!("countess")));
+        assert!(!resolved.has_attribute("display_name"));
+        assert!(!resolved.has_attribute("nickname"));
+        // A reread attribute whose profile did not load is absent; the snapshot does
+        // not stand in for it.
+        let resolved = schema.resolve_with(key, None);
+        assert!(!resolved.has_attribute("department"));
+        assert!(!resolved.claimed().contains_key("nickname"));
+        assert_eq!(resolved.attribute::<i64>("level"), Some(3));
+
+        // An operator's `--attr` key holds raw values: the claim sources read them, and
+        // a value under the attribute's own name does not stand by itself.
+        let operator = with_credential(
+            principal(json!({ "lvl": 2, "dept": "Ignored", "groups": 1 })),
+            CredentialKind::SignedKey,
+        );
+        let resolved = listened(|| schema.resolve_with(operator, None));
+        assert_eq!(resolved.attribute::<i64>("level"), Some(2));
+        assert!(!resolved.has_attribute("department"));
+        assert!(resolved.roles().is_empty());
+        let verified = self::schema(json!({
+            "email": { "type": "string", "from": [{ "claim": "email", "if": "email_verified" }] },
+        }));
+        let raw = principal(json!({ "email": "a@x", "email_verified": false }));
+        let resolved = verified.resolve(with_credential(raw.clone(), CredentialKind::SignedKey));
+        assert!(
+            !resolved.has_attribute("email"),
+            "an operator's key passes `if` too"
+        );
+        // Minted for a caller, the snapshot's `email` was verified when it was resolved.
+        let minted = raw.with_credential(
+            CredentialDescriptor::new(CredentialKind::SignedKey).with_resolved_attributes(),
+        );
+        assert_eq!(
+            verified
+                .resolve(minted)
+                .attribute::<String>("email")
+                .as_deref(),
+            Some("a@x")
+        );
+    }
+
+    #[test]
+    fn a_hashed_keys_record_acts_as_claims_unless_an_attribute_is_reread() {
+        let schema = api_key_schema();
+        let key = with_credential(
+            principal(json!({ "dept": "Record", "groups": ["Reader"], "display_name": "x" })),
+            CredentialKind::ApiKey,
+        );
+        let profile = stored(
+            json!({ "department": "Now", "level": 9 }),
+            json!({ "display_name": "Ada now", "nickname": "countess" }),
+        );
+        let resolved = schema.resolve_with(key.clone(), Some(&profile));
+        // `snapshot`: the record, then the profile, as for a token.
+        assert_eq!(resolved.attribute::<i64>("level"), Some(9));
+        assert_eq!(resolved.roles(), ["Reader"]);
+        // `reread`: the record's `dept` is ignored.
+        assert_eq!(
+            resolved.attribute::<String>("department").as_deref(),
+            Some("Now")
+        );
+        assert_eq!(
+            resolved.claimed().get("display_name"),
+            Some(&json!("Ada now"))
+        );
+        assert!(!resolved.has_attribute("display_name"));
+        let resolved = schema.resolve_with(key, None);
+        assert!(!resolved.has_attribute("department"));
+        assert!(resolved.claimed().is_empty());
+
+        // A token is unaffected by on_api_key: its claim comes first.
+        let token = with_credential(
+            principal(json!({ "dept": "Token" })),
+            CredentialKind::JsonWebToken,
+        );
+        let resolved = schema.resolve_with(token, Some(&profile));
+        assert_eq!(
+            resolved.attribute::<String>("department").as_deref(),
+            Some("Token")
+        );
+    }
+
+    #[test]
+    fn userinfo_never_applies_to_an_api_key() {
+        let schema = schema(json!({
+            "email": { "type": "string", "from": [{ "userinfo": "email" }, { "claim": "email" }] },
+        }));
+        let answer = json!({ "sub": "u-1", "email": "info@x" });
+        for kind in [CredentialKind::ApiKey, CredentialKind::SignedKey] {
+            let resolved = schema.resolve_from(
+                with_credential(principal(json!({ "email": "key@x" })), kind),
+                None,
+                answer.as_object(),
+            );
+            assert_eq!(
+                resolved.attribute::<String>("email").as_deref(),
+                Some("key@x")
+            );
+        }
     }
 
     #[tokio::test]

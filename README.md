@@ -908,6 +908,10 @@ security:
       department:
         type: string
         from: [{ claim: dept }, { profile: department }]   # else what an admin stored
+        on_api_key: reread                             # an API key reads the stored one at use
+      cert_emails:
+        type: { set: string }
+        from: [{ certificate: san_email }]             # a client certificate's email SANs
       display_name:
         type: string
         user_editable: true                            # only principal.claimed.display_name
@@ -922,6 +926,15 @@ security:
       client_id: notes
       client_secret_path: /etc/jenny-idp/client-secret
 ```
+
+A `certificate` source reads a field of the client certificate the request
+authenticated with (`subject`, `issuer`, `serial`, `san_dns`, `san_email`, `san_uri`,
+`not_before`, `not_after`); a SAN list fills a `set`, or a `string` with its first
+entry. For an API key, each attribute's `on_api_key` decides what stands: `snapshot`
+(the default) keeps what the key carries, a signed key's snapshot from minting, which
+needs no store; `reread` reads the owner's stored profile when the key is used, so
+withdrawing a value reaches keys already minted. Minting keeps the owner's claimed
+values apart, so a key never turns them into trusted ones.
 
 Resolve principals through it with `server.identity_authenticator(authenticator)`, and
 give `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
@@ -964,7 +977,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | **Day 2** | | |
 | [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON | ADR-005, ADR-011 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
-| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys to be built by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
+| [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies | ADR-011, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |
 | [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), and TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |

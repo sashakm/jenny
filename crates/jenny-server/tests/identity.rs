@@ -129,8 +129,12 @@ fn an_invalid_declaration_stops_the_service_naming_the_attribute() {
             "`dept`",
         ),
         (
-            "dept:\n        type: string\n        from: [{ certificate: san_email }]",
-            "not supported yet",
+            "dept:\n        type: string\n        from: [{ certificate: common_name }]",
+            "not a certificate field",
+        ),
+        (
+            "dept:\n        type: string\n        from: [{ claim: d }]\n        on_api_key: reread",
+            "no profile source",
         ),
     ];
     for (declaration, expected) in cases {

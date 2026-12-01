@@ -105,6 +105,10 @@
 //!       department:
 //!         type: string
 //!         from: [{ claim: dept }, { profile: department }]   # stored: JennyServer::with_profiles
+//!         on_api_key: reread      # an API key reads the stored profile at use (default: snapshot)
+//!       cert_emails:
+//!         type: { set: string }
+//!         from: [{ certificate: san_email }]   # a client certificate's field
 //!       display_name:
 //!         type: string
 //!         user_editable: true     # only ever principal.claimed.display_name
