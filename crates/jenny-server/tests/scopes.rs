@@ -9,10 +9,12 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use jenny_core::domain::{AuthenticationError, Credentials, Membership, Principal, Scope};
+use jenny_core::domain::{
+    AuthenticationError, Credentials, Membership, PolicyLink, Principal, Scope,
+};
 use jenny_core::memory::Memory;
-use jenny_core::port::StoreScopes;
 use jenny_core::port::outbound::{AccessRequest, Authenticator, Authorizer, Resource};
+use jenny_core::port::{StorePolicyLinks, StoreScopes};
 use jenny_server::{ConfigSource, JennyServer, ServerArgs};
 
 /// A server with `policies` in a file of their own, and `extra` under `security`.
@@ -59,11 +61,30 @@ impl Authenticator for Keys {
     }
 }
 
-/// `admin` manages scopes; members of a scope read the notes in it.
+/// `admin` manages scopes; members of a scope read the notes in it; `reader` can be
+/// delegated, by `delegate` within `team`.
 const POLICIES: &str = r#"
 permit (principal == User::"admin", action, resource is Scope);
 permit (principal, action == Action::"read", resource)
   when { principal in Scope::"acme" && resource in Scope::"acme" };
+
+@id("reader")
+@delegable
+@description("Read the notes of a scope")
+permit (principal in ?principal, action == Action::"read", resource in ?resource);
+
+@id("not-delegable")
+permit (principal in ?principal, action, resource in ?resource);
+
+@id("delegates")
+permit (
+  principal == User::"delegate",
+  action in [Action::"link-policy", Action::"unlink-policy", Action::"read-policy-links"],
+  resource in Scope::"team"
+);
+
+@id("banned")
+forbid (principal == User::"banned", action, resource);
 "#;
 
 const SCOPES: &str =
@@ -342,6 +363,10 @@ async fn with_scopes_takes_the_services_stores_and_a_write_elsewhere_arrives_on_
         .with_scopes(StoreScopes::shared(scopes.clone(), memberships.clone()))
         .unwrap();
     let admin = server.scope_admin().unwrap().expect("configured");
+    assert!(
+        server.policy_delegation().unwrap().is_none(),
+        "nothing to delegate without policy links"
+    );
     let authorizer = server.authorizer().unwrap().clone();
     let parts = server.bind().await.unwrap();
     let handle = parts.handle();
@@ -413,6 +438,19 @@ async fn misconfigured_scopes_stop_the_service() {
         .err()
         .unwrap();
     assert!(error.to_string().contains("choose one"), "{error}");
+    // Links come with the configured store, and need scopes first.
+    let error = both
+        .with_policy_links(StorePolicyLinks::new(Memory::<PolicyLink>::new()))
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("with_scopes"), "{error}");
+    let mut configured = server(dir.path(), POLICIES, SCOPES).unwrap();
+    assert!(configured.policy_delegation().unwrap().is_some());
+    let error = configured
+        .with_policy_links(StorePolicyLinks::new(Memory::<PolicyLink>::new()))
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("configured already"), "{error}");
 
     // A schema that does not declare `Scope`.
     let schema = dir.path().join("schema.cedarschema");
@@ -472,6 +510,8 @@ fn backend_url(variable: &str) -> Option<String> {
 #[cfg(any(feature = "persistence", feature = "messaging"))]
 async fn a_member_reads_through(server: &mut JennyServer) -> jenny_server::ServerParts {
     let admin = server.scope_admin().unwrap().expect("configured");
+    let delegation = server.policy_delegation().unwrap().expect("configured");
+    let policies = server.policies().unwrap().clone();
     let authorizer = server.authorizer().unwrap().clone();
     let parts = std::mem::replace(server, placeholder())
         .bind()
@@ -488,6 +528,17 @@ async fn a_member_reads_through(server: &mut JennyServer) -> jenny_server::Serve
         .unwrap();
     assert!(reads(authorizer.as_ref(), "u-3", "acme").await);
     assert!(!reads(authorizer.as_ref(), "u-4", "acme").await);
+    // A link, through the store beside the scopes: applied at once.
+    let link = delegation
+        .link(
+            &acme,
+            jenny_core::delegation::NewLink::new("reader")
+                .to(jenny_core::domain::Grantee::user("u-3")),
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(policies.link_ids(), [link.id().to_string()]);
     parts
 }
 
@@ -498,8 +549,9 @@ fn placeholder() -> JennyServer {
     server(dir.path(), POLICIES, "").unwrap()
 }
 
-/// `security.scopes.store: postgres`: the tables `jenny_scopes` and
-/// `jenny_scope_memberships`, created by `bind`, in a schema of its own. Needs
+/// `security.scopes.store: postgres`: the tables `jenny_scopes`,
+/// `jenny_scope_memberships` and `jenny_policy_links`, created by `bind`, in a schema of
+/// its own. Needs
 /// `JENNY_TEST_POSTGRES_URL`.
 #[cfg(feature = "persistence")]
 #[tokio::test]
@@ -540,6 +592,7 @@ async fn postgres_configured_scopes_live_in_their_tables() {
     };
     assert_eq!(count("jenny_scopes").await, 1);
     assert_eq!(count("jenny_scope_memberships").await, 1);
+    assert_eq!(count("jenny_policy_links").await, 1);
     drop(parts);
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DROP SCHEMA \"{schema}\" CASCADE"
@@ -549,8 +602,9 @@ async fn postgres_configured_scopes_live_in_their_tables() {
     .unwrap();
 }
 
-/// `security.scopes.store: nats`: the buckets `<namespace>-scopes` and
-/// `<namespace>-scope-memberships`, in a namespace of its own. Needs `JENNY_TEST_NATS_URL`.
+/// `security.scopes.store: nats`: the buckets `<namespace>-scopes`,
+/// `<namespace>-scope-memberships` and `<namespace>-policy-links`, in a namespace of its
+/// own. Needs `JENNY_TEST_NATS_URL`.
 #[cfg(feature = "messaging")]
 #[tokio::test]
 async fn nats_configured_scopes_live_in_their_buckets() {
@@ -573,9 +627,209 @@ async fn nats_configured_scopes_live_in_their_buckets() {
     for bucket in [
         jenny_server::scopes::scopes_bucket(&namespace),
         jenny_server::scopes::memberships_bucket(&namespace),
+        jenny_server::scopes::policy_links_bucket(&namespace),
     ] {
         let store = jetstream.get_key_value(&bucket).await.unwrap();
         assert!(store.keys().await.is_ok(), "{bucket}");
         jetstream.delete_key_value(&bucket).await.unwrap();
     }
+}
+
+/// The link endpoints (ADR-025, #46): a delegate links a delegable template within the
+/// scope it may delegate in, the grant applies at once, and unlinking revokes it.
+#[tokio::test]
+async fn the_link_endpoints_delegate_within_a_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = server(
+        dir.path(),
+        POLICIES,
+        &format!("{SCOPES}    max_links_per_scope: 2\n"),
+    )
+    .unwrap();
+    server.with_authenticator(Arc::new(Keys));
+    let authorizer = server.authorizer().unwrap().clone();
+    let parts = server.bind().await.unwrap();
+    let addr = parts.local_addr().unwrap();
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+
+    // `team` ⊃ `team.a`, with `u-1` in `team.a`; `acme` beside it, with `u-2`.
+    for scope in [
+        json!({ "id": "team" }),
+        json!({ "id": "team.a", "parents": ["team"] }),
+        json!({ "id": "team.c", "parents": ["team"] }),
+        json!({ "id": "acme" }),
+    ] {
+        let (status, _, body) =
+            request(addr, "POST", "/j/scopes", Some("admin"), Some(scope)).await;
+        assert_eq!(status, 201, "{body}");
+    }
+    for (scope, member) in [("team.a", "u-1"), ("acme", "u-2")] {
+        let path = format!("/j/scopes/{scope}/members/{member}");
+        assert_eq!(
+            request(addr, "PUT", &path, Some("admin"), None).await.0,
+            204
+        );
+    }
+    assert!(!reads(authorizer.as_ref(), "u-1", "team").await);
+
+    // Refused: what is not delegable, outside the scope, or not the delegate's to do.
+    let reader_for =
+        |who: &str| json!({ "template": "reader", "principal": { "kind": "user", "id": who } });
+    for (caller, scope, link, expected) in [
+        (
+            Some("delegate"),
+            "team",
+            json!({ "template": "nowhere", "principal": { "kind": "user", "id": "u-1" } }),
+            400,
+        ),
+        (
+            Some("delegate"),
+            "team",
+            json!({ "template": "not-delegable", "principal": { "kind": "user", "id": "u-1" } }),
+            400,
+        ),
+        (Some("delegate"), "team", reader_for("u-2"), 400),
+        (
+            Some("delegate"),
+            "team",
+            json!({ "template": "reader", "resource": "acme", "principal": { "kind": "user", "id": "u-1" } }),
+            400,
+        ),
+        (
+            Some("delegate"),
+            "team",
+            json!({ "template": "reader" }),
+            400,
+        ),
+        (
+            Some("delegate"),
+            "team",
+            json!({ "template": "reader", "extra": 1 }),
+            400,
+        ),
+        (Some("delegate"), "acme", reader_for("u-2"), 403),
+        (Some("u-1"), "team", reader_for("u-1"), 403),
+        (None, "team", reader_for("u-1"), 401),
+        (Some("admin"), "nowhere", reader_for("u-1"), 404),
+    ] {
+        let path = format!("/j/scopes/{scope}/links");
+        let (status, _, body) = request(addr, "POST", &path, caller, Some(link.clone())).await;
+        assert_eq!(status, expected, "{caller:?} {scope} {link}: {body}");
+    }
+
+    // Linked for a member of the nested scope: it grants at once.
+    let (status, etag, body) = request(
+        addr,
+        "POST",
+        "/j/scopes/team/links",
+        Some("delegate"),
+        Some(reader_for("u-1")),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(etag.as_deref(), Some("\"1\""));
+    let link = body["id"].as_str().unwrap().to_string();
+    assert_eq!(body["template"], "reader");
+    assert_eq!(body["scope"], "team");
+    assert_eq!(body["resource"], "team");
+    assert_eq!(
+        body["created_by"],
+        json!({ "kind": "user", "id": "delegate" })
+    );
+    assert!(reads(authorizer.as_ref(), "u-1", "team").await, "at once");
+    assert!(reads(authorizer.as_ref(), "u-1", "team.a").await);
+    assert!(!reads(authorizer.as_ref(), "u-1", "acme").await);
+    assert!(!reads(authorizer.as_ref(), "u-3", "team").await);
+
+    // The listing: the scope's links and the delegable templates, nothing else.
+    let (status, _, list) =
+        request(addr, "GET", "/j/scopes/team/links", Some("delegate"), None).await;
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["links"].as_array().unwrap().len(), 1);
+    assert_eq!(list["links"][0]["id"], link.as_str());
+    let templates = list["templates"].as_array().unwrap();
+    assert_eq!(templates.len(), 1, "{list}");
+    assert_eq!(templates[0]["id"], "reader");
+    assert_eq!(templates[0]["description"], "Read the notes of a scope");
+    assert_eq!(templates[0]["principal_slot"], true);
+    let shown = list.to_string();
+    for hidden in ["banned", "forbid", "not-delegable", "delegates", "acme"] {
+        assert!(!shown.contains(hidden), "{hidden}: {shown}");
+    }
+    assert_eq!(
+        request(addr, "GET", "/j/scopes/team/links", Some("u-1"), None)
+            .await
+            .0,
+        403
+    );
+
+    // At most `max_links_per_scope` (2 here).
+    let (status, _, body) = request(
+        addr,
+        "POST",
+        "/j/scopes/team/links",
+        Some("delegate"),
+        Some(json!({ "template": "reader", "resource": "team.c", "principal": { "kind": "scope", "id": "team.a" } })),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    let second = body["id"].as_str().unwrap().to_string();
+    let (status, _, body) = request(
+        addr,
+        "POST",
+        "/j/scopes/team/links",
+        Some("delegate"),
+        Some(reader_for("u-1")),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+
+    // A scope a link names is not deleted, so its id can never revive the link.
+    let (status, _, body) = request(addr, "DELETE", "/j/scopes/team.c", Some("admin"), None).await;
+    assert_eq!(status, 409, "{body}");
+
+    // Unlinked, the grant goes at once; a second time, the link is not there.
+    for id in [&link, &second] {
+        let path = format!("/j/scopes/team/links/{id}");
+        assert_eq!(
+            request(addr, "DELETE", &path, Some("delegate"), None)
+                .await
+                .0,
+            204
+        );
+    }
+    assert!(!reads(authorizer.as_ref(), "u-1", "team").await, "revoked");
+    assert_eq!(
+        request(addr, "DELETE", "/j/scopes/team.c", Some("admin"), None)
+            .await
+            .0,
+        204
+    );
+    let path = format!("/j/scopes/team/links/{link}");
+    assert_eq!(
+        request(addr, "DELETE", &path, Some("delegate"), None)
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        request(
+            addr,
+            "DELETE",
+            "/j/scopes/team/links/a.b",
+            Some("delegate"),
+            None
+        )
+        .await
+        .0,
+        400
+    );
+
+    handle.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), serving)
+        .await
+        .expect("the server stops")
+        .unwrap()
+        .unwrap();
 }

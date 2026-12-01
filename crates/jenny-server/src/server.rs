@@ -111,6 +111,10 @@ pub struct JennyServer {
     /// `policies`; whether they came from `with_scopes`.
     #[cfg(feature = "security")]
     scopes: Option<(Arc<dyn jenny_core::port::Scopes>, bool)>,
+    /// Stored policy links, from `with_policy_links` or beside `security.scopes.store`,
+    /// once attached to `policies`.
+    #[cfg(feature = "security")]
+    policy_links: Option<Arc<dyn jenny_core::port::PolicyLinks>>,
 }
 
 /// Where the scope use cases' events go without a bus: the log, at `debug`.
@@ -629,6 +633,8 @@ impl JennyServer {
             policies,
             #[cfg(feature = "security")]
             scopes: None,
+            #[cfg(feature = "security")]
+            policy_links: None,
         })
     }
 
@@ -802,8 +808,152 @@ impl JennyServer {
             ScopeStore::Nats => self.nats_scopes()?,
         };
         self.attach_scopes(scopes.clone(), false)?;
-        info!(?store, "stored scopes configured");
+        let links: Arc<dyn jenny_core::port::PolicyLinks> = match store {
+            ScopeStore::Memory => Arc::new(jenny_core::port::StorePolicyLinks::new(
+                jenny_core::memory::Memory::<jenny_core::domain::PolicyLink>::new(),
+            )),
+            ScopeStore::Postgres => self.postgres_policy_links()?,
+            ScopeStore::Nats => self.nats_policy_links()?,
+        };
+        self.attach_policy_links(links)?;
+        info!(?store, "stored scopes and policy links configured");
         Ok(Some(scopes))
+    }
+
+    /// Where links of delegable Cedar templates live (ADR-025), beside the scopes given
+    /// to [`with_scopes`](Self::with_scopes), which must come first: a
+    /// [`StorePolicyLinks`](jenny_core::port::StorePolicyLinks) over a store the service
+    /// chose, or a [`PolicyLinks`](jenny_core::port::PolicyLinks) of its own.
+    ///
+    /// ```no_run
+    /// # use jenny_core::domain::{Membership, PolicyLink, Scope};
+    /// # use jenny_core::memory::Memory;
+    /// # use jenny_core::port::{StorePolicyLinks, StoreScopes};
+    /// # fn wire(mut server: jenny_server::JennyServer) -> anyhow::Result<()> {
+    /// server.with_scopes(StoreScopes::new(Memory::<Scope>::new(), Memory::<Membership>::new()))?;
+    /// // `postgres.documents::<PolicyLink>()` or `nats.kv::<PolicyLink>()` alike.
+    /// server.with_policy_links(StorePolicyLinks::new(Memory::<PolicyLink>::new()))?;
+    /// let delegation = server.policy_delegation()?.expect("just configured");
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// They are attached to the [`security.policies`](Self::policies) authorizer, read
+    /// with the scopes and as fresh as they are, and linked into its policy set (see
+    /// [`jenny_security::authorization`](jenny_security::authorization#delegation)).
+    /// [`policy_delegation`](Self::policy_delegation) hands out the use cases, and the
+    /// `scopes` endpoint group serves them under `<framework_path>/scopes/{id}/links`.
+    ///
+    /// With `security.scopes.store`, links live in the same backend unasked (`memory`,
+    /// the table [`jenny_policy_links`](crate::scopes::POLICY_LINKS_TABLE), or the bucket
+    /// `<namespace>-policy-links`), and this is an error. Without either, scopes work
+    /// and nothing can be delegated.
+    #[cfg(feature = "security")]
+    pub fn with_policy_links(
+        &mut self,
+        links: impl jenny_core::port::PolicyLinks,
+    ) -> anyhow::Result<&mut Self> {
+        if self.policy_links.is_some() {
+            anyhow::bail!("policy links are configured already");
+        }
+        match &self.scopes {
+            Some((_, true)) => {}
+            Some((_, false)) => anyhow::bail!(
+                "`security.scopes.store` keeps policy links beside the scopes; \
+                 `with_policy_links` is for scopes given to `with_scopes`"
+            ),
+            None => anyhow::bail!("policy links need stored scopes: call `with_scopes` first"),
+        }
+        self.attach_policy_links(Arc::new(links))?;
+        Ok(self)
+    }
+
+    /// Attach `links` to the `security.policies` authorizer, which has the scopes.
+    #[cfg(feature = "security")]
+    fn attach_policy_links(
+        &mut self,
+        links: Arc<dyn jenny_core::port::PolicyLinks>,
+    ) -> anyhow::Result<()> {
+        let Some(policies) = &self.policies else {
+            anyhow::bail!("policy links need `security.policies`");
+        };
+        policies
+            .use_policy_links(links.clone())
+            .map_err(|e| anyhow::anyhow!("could not attach the policy links: {e}"))?;
+        self.policy_links = Some(links);
+        Ok(())
+    }
+
+    #[cfg(all(feature = "security", feature = "persistence"))]
+    fn postgres_policy_links(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::PolicyLinks>> {
+        use jenny_core::domain::PolicyLink;
+        match self.postgres()? {
+            Some(postgres) => Ok(Arc::new(jenny_core::port::StorePolicyLinks::new(
+                postgres.documents_in::<PolicyLink>(crate::scopes::POLICY_LINKS_TABLE),
+            ))),
+            None => anyhow::bail!(
+                "`security.scopes.store: postgres` needs `persistence.postgres.url` \
+                 (JENNY__PERSISTENCE__POSTGRES__URL)"
+            ),
+        }
+    }
+
+    #[cfg(all(feature = "security", not(feature = "persistence")))]
+    fn postgres_policy_links(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::PolicyLinks>> {
+        anyhow::bail!("`security.scopes.store: postgres` needs jenny's `persistence` feature")
+    }
+
+    #[cfg(all(feature = "security", feature = "messaging"))]
+    fn nats_policy_links(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::PolicyLinks>> {
+        use jenny_core::domain::PolicyLink;
+        let namespace = self.namespace();
+        match self.nats() {
+            Some(nats) => Ok(Arc::new(jenny_core::port::StorePolicyLinks::new(
+                nats.kv_in::<PolicyLink>(&crate::scopes::policy_links_bucket(&namespace)),
+            ))),
+            None => anyhow::bail!(
+                "`security.scopes.store: nats` needs `messaging.nats.url` \
+                 (JENNY__MESSAGING__NATS__URL)"
+            ),
+        }
+    }
+
+    #[cfg(all(feature = "security", not(feature = "messaging")))]
+    fn nats_policy_links(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::PolicyLinks>> {
+        anyhow::bail!("`security.scopes.store: nats` needs jenny's `messaging` feature")
+    }
+
+    /// The delegation use cases over the stored scopes and policy links
+    /// ([`with_policy_links`](Self::with_policy_links), or `security.scopes.store`), for
+    /// routes, tasks and handlers of the service's own: each link is applied by this
+    /// replica's authorizer at once. They link what the `security.policies` authorizer
+    /// says is delegable, and hold each scope to `security.scopes.max_links_per_scope`
+    /// (100). Their events go where [`scope_admin`](Self::scope_admin)'s do. `None`
+    /// without policy links.
+    #[cfg(feature = "security")]
+    pub fn policy_delegation(
+        &mut self,
+    ) -> anyhow::Result<Option<jenny_core::delegation::Delegation>> {
+        let Some(scopes) = self.configured_scopes()? else {
+            return Ok(None);
+        };
+        let (Some(links), Some(policies)) = (self.policy_links.clone(), self.policies.clone())
+        else {
+            return Ok(None);
+        };
+        let max = self.config.security.scopes.as_ref().map_or(
+            jenny_core::delegation::DEFAULT_MAX_LINKS_PER_SCOPE,
+            |config| config.links_per_scope(),
+        );
+        Ok(Some(
+            jenny_core::delegation::Delegation::new(
+                scopes,
+                links,
+                policies.clone(),
+                self.scope_events()?,
+            )
+            .with_listener(policies)
+            .with_max_links_per_scope(max),
+        ))
     }
 
     #[cfg(all(feature = "security", feature = "persistence"))]
@@ -849,7 +999,9 @@ impl JennyServer {
 
     /// The scope use cases over the stored scopes ([`with_scopes`](Self::with_scopes) or
     /// `security.scopes.store`), for routes, tasks and handlers of the service's own:
-    /// each write is seen by this replica's authorizer at once. Their events go through
+    /// each write is seen by this replica's authorizer at once. With policy links, they
+    /// refuse to delete a scope a link names, so call
+    /// [`with_policy_links`](Self::with_policy_links) first. Their events go through
     /// [`events`](Self::events) with `messaging`, and are logged at `debug` without it
     /// (a Postgres store with an outbox commits them either way). `None` without scopes.
     #[cfg(feature = "security")]
@@ -860,6 +1012,10 @@ impl JennyServer {
         let mut admin = jenny_core::scopes::ScopeAdmin::new(scopes, self.scope_events()?);
         if let Some(policies) = &self.policies {
             admin = admin.with_listener(policies.clone());
+        }
+        // A scope a link names is not deleted, so its id can never revive the link.
+        if let Some(links) = &self.policy_links {
+            admin = admin.with_policy_links(links.clone());
         }
         Ok(Some(admin))
     }
@@ -1685,6 +1841,8 @@ impl JennyServer {
         // their schema declares `Scope`.
         #[cfg(feature = "security")]
         let scope_admin = self.scope_admin()?;
+        #[cfg(feature = "security")]
+        let delegation = self.policy_delegation()?;
         // The policies too: a set that does not load is a startup error.
         #[cfg(feature = "security")]
         if let Some(policies) = &self.policies {
@@ -1761,6 +1919,8 @@ impl JennyServer {
             policies,
             #[cfg(feature = "security")]
                 scopes: _,
+            #[cfg(feature = "security")]
+                policy_links: _,
         } = self;
         // The list `signed_keys` verifies against, with the store it is loaded from.
         #[cfg(feature = "security")]
@@ -1797,7 +1957,7 @@ impl JennyServer {
         #[cfg(feature = "security")]
         let scope_endpoints = match (scope_admin, &authenticator, &authorizer) {
             (Some(admin), Some(authenticator), Some(authorizer)) => {
-                Some((admin, authenticator.clone(), authorizer.clone()))
+                Some((admin, delegation, authenticator.clone(), authorizer.clone()))
             }
             (Some(_), _, _) => {
                 if config.server.endpoints.scopes.enabled {
@@ -2248,12 +2408,12 @@ impl JennyServer {
             );
         }
         #[cfg(feature = "security")]
-        if let (Some((admin, authenticator, authorizer)), Some(prefix)) =
+        if let (Some((admin, delegation, authenticator, authorizer)), Some(prefix)) =
             (scope_endpoints, path(Group::Scopes))
         {
             place(
                 Group::Scopes,
-                crate::scopes::router(admin, authenticator, authorizer, &prefix),
+                crate::scopes::router(admin, delegation, authenticator, authorizer, &prefix),
             );
         }
         drop(place);
