@@ -319,6 +319,27 @@ persistence:
 #     store: memory                     # memory | postgres | nats; or server.with_scopes(…)
 #     refresh_interval: 10s
 #     max_staleness: 5m
+#     max_links_per_scope: 100          # policy links a delegate may make in one scope
+#
+# Delegation (ADR-025): with `scopes.store`, links of delegable templates live beside the
+# scopes (with `server.with_scopes(…)`, call `server.with_policy_links(…)` too). An
+# admin writes a template in the policy files and marks it `@delegable`; a delegate
+# links it within a scope at `<framework_path>/scopes/{id}/links`, saying to whom and on
+# which scope, and can grant nothing the template does not. Only a `permit` whose head
+# says `resource in ?resource` may be delegable; anything else stops the policies from
+# loading. Who may delegate where is a policy of yours, on `link-policy`,
+# `unlink-policy` and `read-policy-links`. In policies/*.cedar, for example:
+#
+#   @id("scope-reader")
+#   @delegable
+#   @description("Read everything in a scope")
+#   permit (principal in ?principal, action == Action::"GET", resource in ?resource);
+#
+#   permit (
+#     principal in Role::"ScopeManager",
+#     action in [Action::"link-policy", Action::"unlink-policy", Action::"read-policy-links"],
+#     resource is Scope
+#   );
 {{/if}}
 
 applications:
