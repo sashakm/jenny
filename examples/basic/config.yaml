@@ -52,6 +52,11 @@ messaging:
 #         path: docs/data/test-keys/ed25519.pem
 #     revocation:               # revoke single keys by `jti`; postgres or nats across replicas
 #       store: memory
+#   policies:                   # ADR-025: Cedar, reloaded without a restart; needed with signed_keys
+#     files: [examples/basic/policies/]   # *.cedar files, or directories of them
+#     entities: examples/basic/policies/entities.json
+#     # schema: policies/schema.cedarschema   # illustrative: with one, strict validation
+#     reload: { interval: 10s } # polled (mounted ConfigMaps change by symlink swap); enabled: false loads once
 #   identity:                   # ADR-024: only these attributes reach a principal and Cedar
 #     attributes:
 #       roles:

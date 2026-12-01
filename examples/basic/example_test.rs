@@ -676,6 +676,13 @@ async fn an_archive_request_on_jetstream_archives_the_note() {
     let _ = std::fs::remove_file(&config);
 }
 
+/// `security.policies`: the example's own files, as `config.yaml` names them.
+#[cfg(feature = "security")]
+fn policies_section() -> String {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/basic/policies");
+    format!("  policies:\n    files: [{dir}/]\n    entities: {dir}/entities.json\n")
+}
+
 /// With `security.signed_keys` set, the notes API wants a key, and a key restricted to a
 /// scope reaches what is in that scope and nothing else (ADR-023). One key is minted
 /// offline, as `basic keys mint` would, the others over `POST /j/keys` by an operator
@@ -698,6 +705,7 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
         json!({ hashed: { "id": "operator", "roles": ["Admin", "Writer"] } }).to_string(),
     )
     .unwrap();
+    let policies = policies_section();
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
@@ -705,6 +713,7 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
             "service_name: basic-example\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              \x20   revocation: {{ store: memory }}\n\
+             {policies}\
              applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
             env!("CARGO_MANIFEST_DIR"),
             store.display()
@@ -859,12 +868,14 @@ async fn only_declared_and_verified_attributes_reach_the_policies() {
 
     let dir = std::env::temp_dir().join(format!("basic-example-identity-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
+    let policies = policies_section();
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
         format!(
             "service_name: basic-example\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             {policies}\
              \x20 identity:\n    attributes:\n\
              \x20     roles:\n        type: {{ set: string }}\n        from: [{{ claim: roles }}, {{ claim: groups }}]\n\
              \x20     email:\n        type: string\n        from: [{{ claim: email, if: email_verified }}]\n\
@@ -982,12 +993,14 @@ async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
         .to_string(),
     )
     .unwrap();
+    let policies = policies_section();
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
         format!(
             "service_name: basic-example\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             {policies}\
              \x20 identity:\n    attributes:\n\
              \x20     roles:\n        type: {{ set: string }}\n        from: [{{ claim: roles }}]\n\
              \x20     department:\n        type: string\n        from: [{{ profile: department }}]\n        on_api_key: reread\n\

@@ -1,0 +1,51 @@
+// Who may do what in the `basic` example, once keys are required. Loaded through
+// `security.policies` (see config.yaml) and reloaded while the service runs: edit this
+// file and the next look, within `security.policies.reload.interval`, applies it; a
+// version that does not parse or validate is logged and the previous one stays.
+//
+// A `Writer` may use the notes API, anyone with an `example.com` email may read it (a
+// verified one, with `security.identity` in config.yaml; without it, any `email` claim
+// counts), an `Admin` may mint keys (`POST /j/keys`) and revoke anyone's
+// (`DELETE /j/keys/{jti}`; an owner may always revoke their own).
+//
+// With `security.identity`: anyone who has given a display name may read, which is all
+// a value the user typed is good for; the `editorial` department, which only an admin
+// can write, may do everything; everyone reads and sets their own profile, and an
+// `Admin` writes anyone's: past the HTTP gate of the admin route (`profile-route`), and
+// past the use case's own `write-profile` (`profiles`).
+//
+// entities.json puts the notes resource in `Scope::"notes"`, so a key scoped to `notes`
+// reaches it and a key scoped to anything else does not. Declared there, it replaces the
+// entity the request would bring, so it names the adapter as a parent too.
+
+@id("writers")
+permit (principal in Role::"Writer", action, resource in Adapter::"urn:my-notes");
+
+@id("readers")
+permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
+when { principal has email && principal.email like "*@example.com" };
+
+// For the demonstration: what a user typed reaches a policy only as
+// `principal.claimed.<name>`. Grant on it only what anyone may claim for themselves.
+@id("named-readers")
+permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
+when { principal has claimed && principal.claimed has display_name };
+
+@id("editors")
+permit (principal, action, resource in Adapter::"urn:my-notes")
+when { principal has department && principal.department == "editorial" };
+
+@id("own-profile")
+permit (principal, action in [Action::"read-own-profile", Action::"write-own-profile"], resource);
+
+@id("profiles")
+permit (principal in Role::"Admin", action == Action::"write-profile", resource);
+
+@id("profile-route")
+permit (principal in Role::"Admin", action == Action::"PUT", resource in Resource::"urn:my-notes:profiles");
+
+@id("minting")
+permit (principal in Role::"Admin", action == Action::"mint-key", resource);
+
+@id("revoking")
+permit (principal in Role::"Admin", action == Action::"revoke-key", resource);
