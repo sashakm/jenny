@@ -947,6 +947,10 @@ async fn only_declared_and_verified_attributes_reach_the_policies() {
 /// process sees it at once; a sync job writing past the cache is seen once `cache_ttl`
 /// has passed. A stale `If-Match` is 412 (ADR-024).
 ///
+/// A key minted over HTTP keeps a snapshot of its owner: `department` is
+/// `on_api_key: reread`, so withdrawing it from the profile after minting reaches the
+/// key, while `email` (the default, `snapshot`) stays as the key's snapshot has it.
+///
 /// Under the default environment prefix, so `just test-postgres` and `just test-nats`
 /// keep these profiles in Postgres and NATS, as the notes.
 #[cfg(feature = "security")]
@@ -986,7 +990,8 @@ async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              \x20 identity:\n    attributes:\n\
              \x20     roles:\n        type: {{ set: string }}\n        from: [{{ claim: roles }}]\n\
-             \x20     department:\n        type: string\n        from: [{{ profile: department }}]\n\
+             \x20     department:\n        type: string\n        from: [{{ profile: department }}]\n        on_api_key: reread\n\
+             \x20     email:\n        type: string\n        from: [{{ claim: email, if: email_verified }}, {{ profile: email }}]\n\
              \x20     display_name:\n        type: string\n        user_editable: true\n\
              \x20   profiles:\n      cache_ttl: 2s\n\
              applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
@@ -1054,6 +1059,7 @@ async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
     let admin_write = |key: &str, body: Value| {
         as_(client.put(format!("{base}/api/profiles/{alice}")), key).json(&body)
     };
+    let admin = format!("admin-{run}");
 
     // Nobody granted alice anything yet.
     assert_eq!(status(list("alice-secret")).await, StatusCode::FORBIDDEN);
@@ -1113,17 +1119,50 @@ async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
     // Written through this process: the `editors` policy holds at once.
     assert_eq!(status(create("alice-secret")).await, StatusCode::CREATED);
 
-    // A sync job moves her out of editorial, past the cache: still an editor until
-    // `cache_ttl` (2 s) has passed, and not after.
-    let current = sync_job.load(&alice).await.unwrap().unwrap();
-    let version = current.version();
-    let mut profile = current.into_inner();
-    profile.set_attribute("department", Value::Null);
-    sync_job.save(profile, Some(version)).await.unwrap();
+    // The admin puts themselves in editorial with an example.com email (the `readers`
+    // policy), then mints a key over HTTP: a snapshot of the admin as they are now.
+    let response = as_(
+        client.put(format!("{base}/api/profiles/{admin}")),
+        "admin-secret",
+    )
+    .json(&json!({ "attributes": { "department": "editorial", "email": "ada@example.com" } }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = as_(client.post(format!("{base}/j/keys")), "admin-secret")
+        .json(&json!({ "expires_in": 600 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let minted = response.json::<Value>().await.unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(status(create(&minted)).await, StatusCode::CREATED);
+
+    // A sync job moves alice out of editorial, and takes the admin's department and
+    // email away, past the cache: alice is still an editor until `cache_ttl` (2 s) has
+    // passed, and not after.
+    for id in [&alice, &admin] {
+        let current = sync_job.load(id).await.unwrap().unwrap();
+        let version = current.version();
+        let mut profile = current.into_inner();
+        profile.set_attribute("department", Value::Null);
+        profile.set_attribute("email", Value::Null);
+        sync_job.save(profile, Some(version)).await.unwrap();
+    }
     assert_eq!(status(create("alice-secret")).await, StatusCode::CREATED);
     tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
     assert_eq!(status(create("alice-secret")).await, StatusCode::FORBIDDEN);
     assert_eq!(status(list("alice-secret")).await, StatusCode::OK);
+    // The admin's key followed the reread `department` out of editorial...
+    assert_eq!(status(create(&minted)).await, StatusCode::FORBIDDEN);
+    // ...while its snapshot's email stands, so `readers` still lets it read; the admin's
+    // hashed key reads the profile, which no longer has one.
+    assert_eq!(status(list(&minted)).await, StatusCode::OK);
+    assert_eq!(status(list("admin-secret")).await, StatusCode::FORBIDDEN);
 
     handle.shutdown();
     serving.await.unwrap().unwrap();

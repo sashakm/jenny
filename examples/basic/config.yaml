@@ -63,6 +63,7 @@ messaging:
 #       department:             # what an admin wrote in the stored profile (PUT /api/profiles/{id})
 #         type: string
 #         from: [{ profile: department }]
+#         on_api_key: reread    # a minted key reads it at use; the others keep the key's snapshot
 #       display_name:           # what the user says (PATCH /j/me/profile): only ever principal.claimed.display_name
 #         type: string
 #         user_editable: true

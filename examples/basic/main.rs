@@ -320,7 +320,10 @@ fn profiles(server: &mut JennyServer) -> anyhow::Result<()> {
 /// the attributes declared there: an `email` only when the key or token also says
 /// `email_verified: true`, so `readers` cannot be met with an unverified one. A stored
 /// profile supplies the rest: a `department` an admin wrote, and the `display_name` the
-/// user set, which policies see only as `principal.claimed.display_name`.
+/// user set, which policies see only as `principal.claimed.display_name`. A key minted
+/// over `POST /j/keys` carries a snapshot of its owner, claimed values kept apart;
+/// `department` is `on_api_key: reread`, so a key loses it once its owner does, within
+/// the profile cache's `cache_ttl`.
 ///
 /// The authenticator also gates `POST /j/keys`, and the authorizer reaches tasks and
 /// event handlers too, so this runs before any of them is registered.
