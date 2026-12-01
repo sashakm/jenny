@@ -237,7 +237,7 @@ Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 028 to
 ADR-024 is Accepted and implemented (#38–#42); ADR-025 is Accepted, its policy reload built by #44 and the rest to be built by #45–#47; all are indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in
-the OpenAPI document (ADR-014), events raised with a `remove` and `LISTEN/NOTIFY` for relays (ADR-016), a `migrations/`
+the OpenAPI document (ADR-014), a `StoreExt` builder for removals with events and `LISTEN/NOTIFY` for relays (ADR-016), a `migrations/`
 directory in the scaffold (ADR-015), MongoDB (deferred, ADR-013), graph writes committed with the outbox (ADR-019), Azure/GCS, streaming and multipart blobs, signed URLs with conditions, conditional blob writes jenny provides itself whatever the backend (ADR-018), watching a NATS bucket and per-key time-to-live (ADR-017), rotating NATS secrets set as values and files a `nats_options` hook reads (ADR-031), `cargo jenny new --manifest`,
 cursor pagination, metric exemplars (the OTel SDK has none yet), a pool's pending-connection count (sqlx 0.9 has none), push-based invalidation of the signed-key
 revocation list, re-verifying a forwarded client certificate's chain, OCSP stapling and

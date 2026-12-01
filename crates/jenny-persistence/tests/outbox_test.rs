@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use jenny_core::domain::{Aggregate, DomainError, DomainEvent, DomainResult};
 use jenny_core::port::outbound::{EventEnvelope, EventPublisher, PublishError};
-use jenny_core::port::{Context, Events, StoreExt, Version};
+use jenny_core::port::{Context, Events, Store, StoreExt, Version};
 use jenny_core::testing::RecordedEvents;
 use jenny_persistence::{PgDocuments, Postgres};
 use serde::{Deserialize, Serialize};
@@ -526,5 +526,95 @@ async fn the_relay_reports_its_lag_deliveries_and_failures_without_labels() {
     ] {
         assert!(statements.contains(name), "{statements:?}");
     }
+    db.drop_schema().await;
+}
+
+#[derive(Debug, Serialize)]
+struct NoteDeleted {
+    id: u32,
+}
+
+impl DomainEvent for NoteDeleted {
+    fn name(&self) -> &str {
+        "note.deleted"
+    }
+}
+
+/// A removal's events, recorded in the transaction that removes the row: both or neither.
+async fn removals_keep_their_events(notes: &dyn Store<Note>, db: &Fixture) {
+    let cx = Context::new();
+    let envelopes = |id| {
+        vec![
+            EventEnvelope::json("note.deleted", &NoteDeleted { id })
+                .unwrap()
+                .correlated_with(&cx),
+        ]
+    };
+    notes
+        .insert(Note {
+            id: 1,
+            archived: false,
+        })
+        .await
+        .unwrap();
+
+    // Read at a version that has moved on: nothing removed, nothing recorded.
+    notes
+        .save(
+            jenny_core::port::Loaded::written(
+                Note {
+                    id: 1,
+                    archived: true,
+                },
+                Version::FIRST,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let stale = notes
+        .remove_raising(&1, Some(Version::FIRST), envelopes(1))
+        .await;
+    assert!(matches!(stale, Err(DomainError::Stale { .. })), "{stale:?}");
+    let missing = notes.remove_raising(&2, None, envelopes(2)).await;
+    assert!(matches!(missing, Err(DomainError::NotFound)), "{missing:?}");
+    assert_eq!(db.waiting().await, 0);
+
+    let (removed, unsent) = notes
+        .remove_raising(&1, Some(Version::new(2)), envelopes(1))
+        .await
+        .unwrap();
+    assert!(removed.archived);
+    assert!(unsent.is_empty(), "kept in the outbox, not handed back");
+    assert!(notes.find(&1).await.unwrap().is_none());
+    assert_eq!(db.waiting().await, 1);
+}
+
+#[tokio::test]
+async fn a_removal_commits_its_events_with_it() {
+    let Some((db, relayed)) = Fixture::new().await else {
+        return;
+    };
+    removals_keep_their_events(&db.notes, &db).await;
+    let relay = db.postgres.relay().unwrap();
+    assert_eq!(relay.drain().await, 1);
+    assert_eq!(relayed.names(), ["note.deleted"]);
+    assert_eq!(
+        relayed.payloads("note.deleted"),
+        [serde_json::json!({ "id": 1 })]
+    );
+
+    // A table store does the same.
+    let table = "notes_table";
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE {table} (id integer PRIMARY KEY, version bigint NOT NULL, \
+         archived boolean NOT NULL)"
+    )))
+    .execute(db.postgres.pool())
+    .await
+    .unwrap();
+    let notes = db.postgres.table::<Note>(table);
+    db.postgres.prepare().await.unwrap();
+    removals_keep_their_events(&notes, &db).await;
     db.drop_schema().await;
 }

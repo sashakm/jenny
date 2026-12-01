@@ -251,6 +251,18 @@ pub trait Store<A: Aggregate>: Send + Sync + 'static {
     ) -> DomainResult<(Loaded<A>, Vec<EventEnvelope>)> {
         Ok((self.save(aggregate).await?, events))
     }
+
+    /// [`remove`](Self::remove), keeping `events` with the removal when this store can.
+    /// See [`insert_raising`](Self::insert_raising): the default keeps none, and the
+    /// caller publishes what comes back once the removal has succeeded.
+    async fn remove_raising(
+        &self,
+        id: &A::Id,
+        expected: Option<Version>,
+        events: Vec<EventEnvelope>,
+    ) -> DomainResult<(A, Vec<EventEnvelope>)> {
+        Ok((self.remove(id, expected).await?, events))
+    }
 }
 
 /// The load-change-save sequence every command repeats, written once.
