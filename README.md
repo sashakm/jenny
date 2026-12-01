@@ -451,7 +451,7 @@ They come in groups, each configured under `server.endpoints.<group>`:
 | `jwks` | `GET /j/jwks.json` | the public signing keys of signed API keys (`security`, with `security.signed_keys`) |
 | `keys` | `POST /j/keys`, `DELETE /j/keys/{jti}` | mint a signed API key (the same, with an authenticator and an authorizer); revoke one, with `security.signed_keys.revocation` |
 | `profile` | `GET`, `PATCH /j/me/profile` | the caller's own `user_editable` attributes (`security`, with `with_profiles`, an authenticator and an authorizer) |
-| `scopes` | `POST /j/scopes`, `GET`/`DELETE /j/scopes/{id}`, `PUT /j/scopes/{id}/parents`, `PUT`/`DELETE /j/scopes/{id}/members/{principal}`, `GET`/`POST /j/scopes/{id}/links`, `DELETE /j/scopes/{id}/links/{link}` | stored scopes, their members and the policy links delegated in them, each asking Cedar (`security`, with `with_scopes` or `security.scopes.store`, an authenticator and an authorizer; the links with `with_policy_links` or `security.scopes.store`) |
+| `scopes` | `POST /j/scopes`, `GET`/`DELETE /j/scopes/{id}`, `PUT /j/scopes/{id}/parents`, `PUT`/`DELETE /j/scopes/{id}/members/{principal}`, `POST /j/scopes/{id}/merge`, `GET`/`POST /j/scopes/{id}/links`, `DELETE /j/scopes/{id}/links/{link}` | stored scopes, their members and the policy links delegated in them, each asking Cedar (`security`, with `with_scopes` or `security.scopes.store`, an authenticator and an authorizer; the links with `with_policy_links` or `security.scopes.store`) |
 
 Every group has `enabled`, `listener` (`api` or `management`), `path` (replacing the
 default) and `log_requests`; probes, status, public status, metrics and jwks are not
@@ -639,7 +639,7 @@ reads every key to list; see above.)
 | Crate | Ring | Role |
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases, `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `Delegation` use cases, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
+| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `Delegation` use cases, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers (an `Authorization` header, else a client certificate a trusted proxy forwarded or the connection verified) |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
@@ -935,12 +935,25 @@ security:
 
 `JennyServer::scope_admin()` hands out the use cases, and the `scopes` endpoint group
 serves them under `<framework_path>/scopes` (`POST /scopes`, `GET`/`DELETE
-/scopes/{id}`, `PUT /scopes/{id}/parents`, `PUT`/`DELETE /scopes/{id}/members/{principal}`).
-Each asks Cedar about an action on `Scope::"<id>"` (`create-scope`, `read-scope`,
-`update-scope`, `delete-scope`, `add-member`, `remove-member`), refuses a cycle, and
-raises its event with the write. With a schema, declare `entity Scope in [Scope];` and
+/scopes/{id}`, `PUT /scopes/{id}/parents`, `PUT`/`DELETE /scopes/{id}/members/{principal}`,
+and `POST /scopes/{id}/merge`, below). Each asks Cedar about an action on
+`Scope::"<id>"` (`create-scope`, `read-scope`, `update-scope`, `delete-scope`,
+`add-member`, `remove-member`, `merge-scope`), refuses a cycle, and raises its event with
+the write. With a schema, declare `entity Scope in [Scope];` and
 the principals `in [Role, Scope]`. `POST /scopes` takes `"open_grants": true` for a scope
 whose delegates may grant to anyone, not only its members.
+
+`POST /scopes/{a}/merge` with `{"into": "<b>"}` merges scope A into B (`merge-scope` on
+both): A's child scopes and members move to B, and A is removed with a `scope.merged`
+event. A merge never rewrites a policy or a link, so it is refused (409) while a policy
+link or a policy names `Scope::"a"`, or while a `forbid` names an ancestor of A that B
+is not under, as A's subtree would leave it; also when B is A or nested in it, and when
+a concurrent write raced it (run it again). Unlink, edit the policy files or nest B
+under that ancestor first. The rule reads which scopes a policy names, not whether it
+negates them: review policies with `unless { … in Scope::"P" }` on A's ancestors
+before a merge. Resources that name A themselves (`Resource::within`) are the
+service's to migrate, for example on `scope.merged`. An interrupted merge completes
+when run again.
 
 ### Delegation
 
@@ -1072,7 +1085,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON | ADR-005, ADR-011 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
-| [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45), delegation through templates by [#46](https://github.com/sashakm/jenny/issues/46); merging scopes to be built by [#47](https://github.com/sashakm/jenny/issues/47); free-form delegated policies later) | ADR-011, ADR-023, ADR-024 |
+| [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45), delegation through templates by [#46](https://github.com/sashakm/jenny/issues/46), merging scopes by [#47](https://github.com/sashakm/jenny/issues/47); implemented, with free-form delegated policies deferred) | ADR-011, ADR-023, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |
 | [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), and TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
 | **After day 2** | | |

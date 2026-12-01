@@ -66,9 +66,10 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 // scope itself; `update-scope` on the scope and on each parent added or removed).
 // Past `security.scopes.max_staleness` without a successful refresh, every request is
 // denied and readiness reports the `scopes` check failing.
+// `merge-scope` is asked on both the scope merged and the scope it is merged into.
 // entity Scope in [Scope];
 // action "create-scope", "read-scope", "update-scope", "delete-scope", "add-member",
-//   "remove-member" appliesTo { principal: [User, System], resource: [Scope] };
+//   "remove-member", "merge-scope" appliesTo { principal: [User, System], resource: [Scope] };
 
 // Delegation through templates (ADR-025): an admin writes a template, a delegate links it
 // within a scope at `<framework_path>/scopes/{id}/links` (`Delegation` in jenny-core).
