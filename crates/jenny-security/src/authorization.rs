@@ -6,9 +6,9 @@
 //!
 //! | Cedar | Built from |
 //! |---|---|
-//! | `principal` | `User::"<Principal::id>"`, or `System::"<service>/<component>"` for a [system principal](Principal::system), a member of `Role::"<name>"` for each of [`Principal::roles`]. Its attributes are the principal's claims plus `id`, and its [claimed values](Principal::claimed) as the record `claimed`; with an [identity schema](self#identity-attributes), only the declared ones. |
+//! | `principal` | `User::"<Principal::id>"`, or `System::"<service>/<component>"` for a [system principal](Principal::system), a member of `Role::"<name>"` for each of [`Principal::roles`], and of its [stored scopes](self#scopes). Its attributes are the principal's claims plus `id`, and its [claimed values](Principal::claimed) as the record `claimed`; with an [identity schema](self#identity-attributes), only the declared ones. |
 //! | `action` | `Action::"<AccessRequest::action>"`: the HTTP method for the REST gate, a verb such as `"archive"` for a use case |
-//! | `resource` | `<Resource::kind>::"<Resource::id>"`, a member of each of its parents, with its attributes |
+//! | `resource` | `<Resource::kind>::"<Resource::id>"`, a member of each of its parents, with its attributes; a `Scope` among them completed with its [stored ancestors](self#scopes) |
 //! | `context` | [`AccessRequest::context`] |
 //!
 //! `jenny-rest`'s `Authorization` layer asks about `Route::"/api/orders/{id}"`, the
@@ -121,6 +121,67 @@
 //! `Scope` if its entities name one as a parent. Requests without a restricted
 //! credential (system principals, tasks, JWTs, hashed keys) are not affected.
 //!
+//! ### Scopes
+//!
+//! Scopes group resources and principals, and nest (ADR-025). They are stored as
+//! [`Scope`](jenny_core::domain::Scope) and [`Membership`](jenny_core::domain::Membership)
+//! aggregates behind the [`Scopes`] port, written by the
+//! [`ScopeAdmin`](jenny_core::scopes::ScopeAdmin) use cases, and attached with
+//! [`with_scopes`](CedarAuthorizer::with_scopes). The snapshot then holds every scope and
+//! membership, and every request gets, on top of what it brings:
+//!
+//! - each `Scope` among the resource's ancestors, whether the request or a
+//!   [static entity](CedarAuthorizer::with_entities) put it there, with its stored
+//!   parents as well as the request's, and every scope above those;
+//! - the principal (`User`, and `System` too) as a member of the scopes it is a direct
+//!   member of, and every scope above those.
+//!
+//! So `resource in Scope::"acme"` and `principal in Scope::"acme"` hold for everything
+//! nested under `acme`, though the request named only the nearest scope of the resource,
+//! and none of the principal's. A resource names its scope itself:
+//!
+//! ```
+//! # use jenny_core::port::outbound::Resource;
+//! let note = Resource::new("Note", 7).within(Resource::new("Scope", "editorial"));
+//! ```
+//!
+//! ```cedar
+//! permit (principal, action == Action::"read", resource)
+//! when { principal in Scope::"acme" && resource in Scope::"acme" };
+//! ```
+//!
+//! Scope ids are qualified by [`in_namespace`](CedarAuthorizer::in_namespace) like every
+//! other type, and a static entity still wins over a stored scope with the same uid. A
+//! schema has to declare `Scope` once scopes are attached, nested in itself, and the
+//! principals as its members; the `User` type generated from an identity schema is
+//! already:
+//!
+//! ```cedarschema
+//! entity Role;
+//! entity Scope in [Scope];
+//! entity User in [Role, Scope];
+//! entity System in [Role, Scope];
+//! ```
+//!
+//! #### Freshness
+//!
+//! [`refresh_scopes`](CedarAuthorizer::refresh_scopes) reads them all and swaps them into
+//! the snapshot. It runs every `refresh_interval` (10 s by default) while
+//! [`keep_scopes_fresh`](CedarAuthorizer::keep_scopes_fresh) does, and right after every
+//! write the use cases make in this process (the authorizer is a
+//! [`ScopeListener`]): this replica sees a write at once, another one within
+//! `refresh_interval`.
+//!
+//! Until the first refresh succeeds, and once none has for `max_staleness` (5 min by
+//! default), every request is denied, logged at `error`, and the [`ScopesCheck`]
+//! readiness check fails, until a refresh succeeds. Failing closed is not configurable
+//! (ADR-025, *Decisions* 8): without its scopes, a `forbid … resource in Scope::…` would
+//! stop matching. A refresh that finds a cycle in the stored data (written around the use
+//! cases, which refuse one) fails, logged at `error`, and the previous scopes stay. Once
+//! that has lasted `max_staleness`, the scopes endpoints are denied too, so a cycle left
+//! that long is fixed in the store itself. A read that takes longer than
+//! `refresh_interval` fails like one that errors.
+//!
 //! ### Denials fail closed
 //!
 //! Anything that keeps a request from being evaluated (an id Cedar cannot represent, a
@@ -148,6 +209,7 @@
 //! [`template_ids`](CedarAuthorizer::template_ids) lists them. An `@id` must be unique
 //! across every policy and template of every file, or the load fails.
 
+pub mod scopes;
 mod source;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -163,11 +225,18 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 use tracing::{debug, error, info, warn};
 
+use jenny_core::domain::scope::Member;
 use jenny_core::domain::{AuthorizationError, Principal, PrincipalKind};
 use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
+use jenny_core::port::{ScopeListener, Scopes};
 
 use crate::identity::{AttributeType, CedarValue, IdentitySchema};
+use scopes::ScopeIndex;
 
+pub use scopes::{
+    DEFAULT_SCOPE_MAX_STALENESS, DEFAULT_SCOPE_REFRESH_INTERVAL, ScopeSettings, ScopeStore,
+    ScopesCheck, ScopesConfig, ScopesConfigError, ScopesError,
+};
 pub use source::{
     DEFAULT_RELOAD_INTERVAL, PoliciesConfig, PolicyDocuments, PolicyFiles, PolicySource,
     PolicyText, ReloadConfig,
@@ -261,6 +330,39 @@ pub struct CedarAuthorizer {
     engine: cedar::Authorizer,
     /// [`CREDENTIAL_POLICIES`].
     credential_policies: cedar::PolicySet,
+    /// Where stored scopes are read from, once attached.
+    scopes: std::sync::OnceLock<ScopeSource>,
+    /// How fresh the scopes in the snapshot are.
+    scope_freshness: std::sync::Mutex<Freshness>,
+    /// Makes scope refreshes take turns, so an older read never replaces a newer one.
+    scope_refresh: tokio::sync::Mutex<()>,
+    /// Held while a snapshot is built from the one in force and swapped in, so that a
+    /// policy reload and a scope refresh never lose each other's change.
+    swap: std::sync::Mutex<()>,
+}
+
+/// A [`Scopes`] port and how fresh what it returned must be.
+struct ScopeSource {
+    port: Arc<dyn Scopes>,
+    settings: ScopeSettings,
+}
+
+impl std::fmt::Debug for ScopeSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScopeSource")
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+/// When the scopes last loaded, and whether this stale spell has been logged.
+#[derive(Debug, Default)]
+struct Freshness {
+    loaded_at: Option<tokio::time::Instant>,
+    /// The last failure logged, so a broken store is reported once.
+    failure: Option<String>,
+    /// Whether denying for staleness was logged in this stale spell.
+    stale_logged: bool,
 }
 
 /// Everything one evaluation needs. Immutable once built: a change builds a new one.
@@ -283,6 +385,11 @@ struct Snapshot {
     /// Whether there is anything to evaluate: false only for an authorizer built from a
     /// source, before its first load.
     loaded: bool,
+    /// Whether stored scopes are attached: `Scope` must then be declared by a schema, and
+    /// the generated `User` type is a member of it.
+    scoped: bool,
+    /// The stored scopes and memberships, once loaded.
+    scopes: Option<Arc<ScopeIndex>>,
 }
 
 #[derive(Clone, Debug)]
@@ -352,6 +459,10 @@ impl CedarAuthorizer {
             engine: cedar::Authorizer::new(),
             credential_policies: parse_policies(CREDENTIAL_POLICIES, "jenny")
                 .expect("jenny's credential policies parse"),
+            scopes: std::sync::OnceLock::new(),
+            scope_freshness: std::sync::Mutex::new(Freshness::default()),
+            scope_refresh: tokio::sync::Mutex::new(()),
+            swap: std::sync::Mutex::new(()),
         }
     }
 
@@ -557,21 +668,26 @@ impl CedarAuthorizer {
         failure: &mut Option<String>,
         loaded: Result<PolicyDocuments, PolicyError>,
     ) -> Result<Refresh, PolicyError> {
+        let swapping = self.swap.lock().unwrap_or_else(|e| e.into_inner());
         let current = self.current.load_full();
         let result = loaded.and_then(|documents| {
             let digest = documents.digest();
             if current.digest.as_deref() == Some(digest.as_str()) {
                 return Ok((Refresh::Unchanged, current.clone()));
             }
-            let snapshot = Arc::new(Snapshot::build(
+            let mut snapshot = Snapshot::build(
                 &documents,
                 digest.clone(),
                 current.namespace.clone(),
                 current.identity.clone(),
-            )?);
+                current.scoped,
+            )?;
+            snapshot.scopes = current.scopes.clone();
+            let snapshot = Arc::new(snapshot);
             self.current.store(snapshot.clone());
             Ok((Refresh::Applied { digest }, snapshot))
         });
+        drop(swapping);
         match result {
             Ok((refresh, snapshot)) => {
                 let recovered = failure.take().is_some();
@@ -610,6 +726,211 @@ impl CedarAuthorizer {
     }
 }
 
+/// Stored scopes. See [Scopes](self#scopes).
+impl CedarAuthorizer {
+    /// Add stored scopes and memberships to every request, read from `scopes` and kept
+    /// as fresh as `settings` say. See [Scopes](self#scopes).
+    ///
+    /// Call it before [`with_schema`](Self::with_schema), or, for an authorizer
+    /// [built from a source](Self::from_source), before its first refresh: the schema
+    /// must then declare `Scope`, and a generated `User` type is a member of it. Until
+    /// [`refresh_scopes`](Self::refresh_scopes) first succeeds, every request is denied.
+    pub fn with_scopes(
+        self,
+        scopes: Arc<dyn Scopes>,
+        settings: ScopeSettings,
+    ) -> Result<Self, PolicyError> {
+        self.use_scopes(scopes, settings)?;
+        Ok(self)
+    }
+
+    /// [`with_scopes`](Self::with_scopes), for an authorizer that is shared already.
+    /// Fails when scopes are attached already, or a schema is loaded.
+    pub fn use_scopes(
+        &self,
+        scopes: Arc<dyn Scopes>,
+        settings: ScopeSettings,
+    ) -> Result<(), PolicyError> {
+        let _swapping = self.swap.lock().unwrap_or_else(|e| e.into_inner());
+        let current = self.current.load_full();
+        if current.schema.is_some() {
+            return Err(PolicyError::Schema(
+                "stored scopes must be attached before the schema: call with_scopes before \
+                 with_schema, and before an authorizer built from a source first loads"
+                    .to_string(),
+            ));
+        }
+        self.scopes
+            .set(ScopeSource {
+                port: scopes,
+                settings,
+            })
+            .map_err(|_| PolicyError::Entities("stored scopes are attached already".to_string()))?;
+        let mut snapshot = Snapshot::clone(&current);
+        snapshot.scoped = true;
+        self.current.store(Arc::new(snapshot));
+        Ok(())
+    }
+
+    /// Whether stored scopes are attached.
+    pub fn has_scopes(&self) -> bool {
+        self.scopes.get().is_some()
+    }
+
+    /// How the attached scopes are kept fresh.
+    pub fn scope_settings(&self) -> Option<ScopeSettings> {
+        self.scopes.get().map(|source| source.settings)
+    }
+
+    /// How long ago the scopes last loaded; `None` before the first load, and without
+    /// scopes.
+    pub fn scopes_age(&self) -> Option<Duration> {
+        self.freshness()
+            .loaded_at
+            .map(|loaded| tokio::time::Instant::now().saturating_duration_since(loaded))
+    }
+
+    fn freshness(&self) -> std::sync::MutexGuard<'_, Freshness> {
+        self.scope_freshness
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `Ok` without scopes, or with scopes that loaded within `max_staleness`; why not
+    /// otherwise. What readiness reports.
+    pub(crate) fn scopes_freshness(&self) -> Result<(), String> {
+        let Some(source) = self.scopes.get() else {
+            return Ok(());
+        };
+        let max = source.settings.max_staleness();
+        match self.scopes_age() {
+            None => Err("the scopes have not loaded yet".to_string()),
+            Some(age) if age > max => Err(format!(
+                "stale: the scopes last loaded {}s ago, past `max_staleness` ({}s)",
+                age.as_secs(),
+                max.as_secs()
+            )),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Read every scope and membership now, and swap them into the snapshot when they
+    /// differ from what is in force.
+    ///
+    /// A store that cannot be read (within `refresh_interval`), or a stored hierarchy
+    /// with a cycle (written around the use cases), fails the refresh: the previous scopes stay in force, and they
+    /// age. A cycle is logged at `error`, a store that fails at `warn`, each once until a
+    /// refresh succeeds again. Refreshes take turns.
+    pub async fn refresh_scopes(&self) -> Result<(), ScopesError> {
+        let Some(source) = self.scopes.get() else {
+            return Err(ScopesError::NotConfigured);
+        };
+        let _turn = self.scope_refresh.lock().await;
+        // Taken before reading, so a slow read never makes the scopes look fresher.
+        let started = tokio::time::Instant::now();
+        // Bounded, so a store that hangs neither holds the next refresh up nor the write
+        // that asked for this one.
+        let interval = source.settings.refresh_interval();
+        let loaded = tokio::time::timeout(interval, ScopeIndex::load(source.port.as_ref()))
+            .await
+            .unwrap_or(Err(ScopesError::Timeout(interval)));
+        match loaded {
+            Ok(index) => {
+                let (scopes, members) = (index.parents.len(), index.memberships.len());
+                let swapped = {
+                    let _swapping = self.swap.lock().unwrap_or_else(|e| e.into_inner());
+                    let current = self.current.load_full();
+                    if current.scopes.as_deref() == Some(&index) {
+                        false
+                    } else {
+                        let mut snapshot = Snapshot::clone(&current);
+                        snapshot.scopes = Some(Arc::new(index));
+                        self.current.store(Arc::new(snapshot));
+                        true
+                    }
+                };
+                let mut freshness = self.freshness();
+                let first = freshness.loaded_at.is_none();
+                freshness.loaded_at = Some(started);
+                let recovered = freshness.failure.take().is_some();
+                let was_stale = std::mem::take(&mut freshness.stale_logged);
+                drop(freshness);
+                if first || recovered || was_stale {
+                    info!(scopes, members, "scopes loaded");
+                } else if swapped {
+                    debug!(scopes, members, "scopes changed");
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let reason = e.to_string();
+                let mut freshness = self.freshness();
+                if freshness.failure.as_deref() != Some(reason.as_str()) {
+                    match &e {
+                        ScopesError::Cycle(_) => {
+                            error!("{reason}; keeping the scopes in force until it is fixed")
+                        }
+                        _ => warn!("{reason}; keeping the scopes in force"),
+                    }
+                } else {
+                    debug!("{reason}; keeping the scopes in force");
+                }
+                freshness.failure = Some(reason);
+                Err(e)
+            }
+        }
+    }
+
+    /// [`refresh_scopes`](Self::refresh_scopes) every `refresh_interval` (at once when
+    /// they have not loaded yet) until `stop` completes. Returns at once without scopes.
+    pub async fn keep_scopes_fresh(&self, stop: impl Future<Output = ()>) {
+        let Some(source) = self.scopes.get() else {
+            return;
+        };
+        let interval = source.settings.refresh_interval();
+        let first = match self.scopes_age() {
+            Some(_) => tokio::time::Instant::now() + interval,
+            None => tokio::time::Instant::now(),
+        };
+        let mut every = tokio::time::interval_at(first, interval);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                () = &mut stop => return,
+                _ = every.tick() => {
+                    tokio::select! {
+                        biased;
+                        () = &mut stop => return,
+                        // Logged inside.
+                        _ = self.refresh_scopes() => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Why a request must be denied because of the scopes' freshness, logged at `error`
+    /// once per stale spell.
+    fn stale_scopes(&self) -> Option<String> {
+        let reason = self.scopes_freshness().err()?;
+        let mut freshness = self.freshness();
+        if !std::mem::replace(&mut freshness.stale_logged, true) {
+            error!("{reason}; every request is denied until the scopes load");
+        }
+        Some(reason)
+    }
+}
+
+/// The use cases tell the authorizer after each write, so this replica sees it at once.
+#[async_trait]
+impl ScopeListener for CedarAuthorizer {
+    async fn changed(&self) {
+        // A failure is logged inside, and the next refresh tries again.
+        let _ = self.refresh_scopes().await;
+    }
+}
+
 impl Snapshot {
     fn new(policies: cedar::PolicySet) -> Self {
         let actions = policies
@@ -637,6 +958,8 @@ impl Snapshot {
             identity: None,
             digest: None,
             loaded: true,
+            scoped: false,
+            scopes: None,
         }
     }
 
@@ -647,10 +970,12 @@ impl Snapshot {
         digest: String,
         namespace: Option<String>,
         identity: Option<IdentitySchema>,
+        scoped: bool,
     ) -> Result<Self, PolicyError> {
         let mut snapshot = Self::new(parse_documents(&documents.policies)?);
         snapshot.namespace = namespace;
         snapshot.identity = identity;
+        snapshot.scoped = scoped;
         if let Some(schema) = &documents.schema {
             snapshot.set_schema(schema)?;
         }
@@ -697,7 +1022,14 @@ impl Snapshot {
                             .unwrap_or_else(|_| PRINCIPAL_TYPE.to_string())
                     )));
                 }
-                let generated = identity.cedar_schema(self.namespace.as_deref());
+                let generated = identity.cedar_schema_with_parents(
+                    self.namespace.as_deref(),
+                    if self.scoped {
+                        &[ROLE_TYPE, SCOPE_TYPE]
+                    } else {
+                        &[ROLE_TYPE]
+                    },
+                );
                 let (generated, _) = cedar::SchemaFragment::from_cedarschema_str(&generated)
                     .map_err(|e| {
                         PolicyError::Schema(format!("the generated `User` type: {e}\n{generated}"))
@@ -711,6 +1043,9 @@ impl Snapshot {
                 declared_attributes(&described, namespace, PRINCIPAL_TYPE)
             }
         };
+        if self.scoped {
+            check_scope_types(&described, namespace, self.identity.is_none())?;
+        }
         let schema = cedar::Schema::from_schema_fragments(fragments)
             .map_err(|e| PolicyError::Schema(e.to_string()))?;
 
@@ -804,9 +1139,21 @@ impl Snapshot {
             .map(|role| self.uid(ROLE_TYPE, role))
             .collect::<Result<Vec<_>, _>>()?;
 
+        // Its roles, and with stored scopes the scopes it is a direct member of.
+        let memberships: Vec<&str> = self
+            .scopes
+            .as_ref()
+            .and_then(|index| index.memberships.get(&Member::of(principal)))
+            .map(|scopes| scopes.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let mut principal_parents = roles.clone();
+        for scope in &memberships {
+            principal_parents.push(self.uid(SCOPE_TYPE, scope)?);
+        }
+
         let principal_entity = match (&self.identity, principal.kind()) {
             (Some(identity), PrincipalKind::User) => {
-                self.identified_entity(identity, &principal_uid, principal, &roles)?
+                self.identified_entity(identity, &principal_uid, principal, &principal_parents)?
             }
             _ => {
                 let mut attributes: Map<String, Value> = principal
@@ -826,7 +1173,7 @@ impl Snapshot {
                     };
                     attributes.retain(|key, _| declared.contains(key));
                 }
-                self.entity(&principal_uid, attributes, &roles)?
+                self.entity(&principal_uid, attributes, &principal_parents)?
             }
         };
 
@@ -836,7 +1183,26 @@ impl Snapshot {
                 .iter()
                 .map(|role| cedar::Entity::new_no_attrs(role.clone(), HashSet::new())),
         );
-        let resource_uid = self.resource_entities(request.resource(), &mut contributed)?;
+        let mut requested_scopes = BTreeSet::new();
+        let resource_uid =
+            self.resource_entities(request.resource(), &mut contributed, &mut requested_scopes)?;
+        if self.scopes.is_some() {
+            // Scopes a static entity puts the resource, or the principal's roles, in.
+            let scope_type = self.type_name(SCOPE_TYPE)?;
+            let mut starts: Vec<String> = memberships.iter().map(|s| s.to_string()).collect();
+            for entity in &contributed {
+                let Some(ancestors) = self.entities.ancestors(&entity.uid()) else {
+                    continue;
+                };
+                starts.extend(
+                    ancestors
+                        .filter(|uid| uid.type_name() == &scope_type)
+                        .filter(|uid| self.entities.get(uid).is_none())
+                        .map(|uid| uid.id().unescaped().to_string()),
+                );
+            }
+            self.scope_entities(&starts, &requested_scopes, &mut contributed)?;
+        }
 
         // A static entity wins over a contributed one with the same uid, and a uid
         // contributed twice (a parent shared by two branches) is only added once.
@@ -872,20 +1238,67 @@ impl Snapshot {
         Ok((request, entities))
     }
 
-    /// Push `resource` and its ancestors onto `entities`, returning its uid.
+    /// Push `resource` and its ancestors onto `entities`, returning its uid. With stored
+    /// scopes, a `Scope` among them gets its stored parents as well as the request's, and
+    /// its id is added to `scopes`.
     fn resource_entities(
         &self,
         resource: &Resource,
         entities: &mut Vec<cedar::Entity>,
+        scopes: &mut BTreeSet<String>,
     ) -> Result<cedar::EntityUid, String> {
         let uid = self.uid(resource.kind(), resource.id())?;
-        let parents = resource
+        let mut parents = resource
             .parents()
             .iter()
-            .map(|parent| self.resource_entities(parent, entities))
+            .map(|parent| self.resource_entities(parent, entities, scopes))
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some(index) = &self.scopes
+            && uid.type_name() == &self.type_name(SCOPE_TYPE)?
+        {
+            scopes.insert(resource.id().to_string());
+            for parent in index.parents.get(resource.id()).into_iter().flatten() {
+                let parent = self.uid(SCOPE_TYPE, parent)?;
+                if !parents.contains(&parent) {
+                    parents.push(parent);
+                }
+            }
+        }
         entities.push(self.entity(&uid, resource.attributes().clone(), &parents)?);
         Ok(uid)
+    }
+
+    /// With stored scopes, push the `starts` (the principal's memberships, and scopes
+    /// static entities name), the `requested` scopes (which the request contributed
+    /// already), and every scope above them, each with its stored parents. A malformed
+    /// hierarchy cannot loop: each scope is visited once.
+    fn scope_entities(
+        &self,
+        starts: &[String],
+        requested: &BTreeSet<String>,
+        entities: &mut Vec<cedar::Entity>,
+    ) -> Result<(), String> {
+        let Some(index) = &self.scopes else {
+            return Ok(());
+        };
+        let start = starts
+            .iter()
+            .map(String::as_str)
+            .chain(requested.iter().map(String::as_str));
+        for scope in index.ancestors(start) {
+            if requested.contains(scope) {
+                continue;
+            }
+            let parents = index
+                .parents
+                .get(scope)
+                .into_iter()
+                .flatten()
+                .map(|parent| self.uid(SCOPE_TYPE, parent))
+                .collect::<Result<Vec<_>, _>>()?;
+            entities.push(self.entity(&self.uid(SCOPE_TYPE, scope)?, Map::new(), &parents)?);
+        }
+        Ok(())
     }
 
     /// With a schema, the attributes are parsed as the schema declares them, which is
@@ -1154,6 +1567,17 @@ impl Authorizer for CedarAuthorizer {
             ))
         };
 
+        if let Some(reason) = self.stale_scopes() {
+            debug!(
+                principal = principal.id(),
+                action = request.action(),
+                resource = %request.resource(),
+                "denied: {reason}"
+            );
+            snapshot.count_denial(STALE_SCOPES, request);
+            return Err(denied());
+        }
+
         let (query, entities) = snapshot.query(principal, request).map_err(|reason| {
             error!(
                 principal = principal.id(),
@@ -1234,6 +1658,10 @@ impl Authorizer for CedarAuthorizer {
 /// The `policy` label of a denial no policy determined: nothing permitted the request,
 /// or it could not be evaluated.
 pub const DEFAULT_DENY: &str = "default";
+
+/// The `policy` label of a denial because the stored scopes are stale (or have not
+/// loaded yet).
+pub const STALE_SCOPES: &str = "jenny::scopes-stale";
 
 static DENIALS: std::sync::LazyLock<jenny_core::metrics::Counter> =
     std::sync::LazyLock::new(|| {
@@ -1324,6 +1752,49 @@ fn parse_policies(source: &str, origin: &str) -> Result<cedar::PolicySet, Policy
             .map_err(|e| invalid(e.to_string()))?;
     }
     Ok(policies)
+}
+
+/// With stored scopes, a schema must declare `Scope` as a member of `Scope`, and the
+/// principals it declares (`User` unless jenny generates it, `System`) as members of
+/// `Scope`, or a request with a scope or a member would not conform and be denied.
+fn check_scope_types(schema: &Value, namespace: &str, check_user: bool) -> Result<(), PolicyError> {
+    let types = &schema[namespace]["entityTypes"];
+    let in_scope = |kind: &str| {
+        types[kind]["memberOfTypes"]
+            .as_array()
+            .is_some_and(|parents| {
+                parents.iter().filter_map(Value::as_str).any(|parent| {
+                    parent == SCOPE_TYPE || parent.ends_with(&format!("::{SCOPE_TYPE}"))
+                })
+            })
+    };
+    let qualified = |kind: &str| match namespace {
+        "" => kind.to_string(),
+        namespace => format!("{namespace}::{kind}"),
+    };
+    if types.get(SCOPE_TYPE).is_none() {
+        return Err(PolicyError::Schema(format!(
+            "stored scopes are configured, so the schema must declare `{}`: \
+             `entity {SCOPE_TYPE} in [{SCOPE_TYPE}];`",
+            qualified(SCOPE_TYPE)
+        )));
+    }
+    let mut kinds = vec![SCOPE_TYPE, SYSTEM_TYPE];
+    if check_user {
+        kinds.push(PRINCIPAL_TYPE);
+    }
+    for kind in kinds {
+        if types.get(kind).is_some() && !in_scope(kind) {
+            return Err(PolicyError::Schema(format!(
+                "stored scopes are configured, so `{}` must be declared a member of \
+                 `{SCOPE_TYPE}` (`entity {kind} in [{}{SCOPE_TYPE}]`): scopes nest, and \
+                 principals are members of them",
+                qualified(kind),
+                if kind == SCOPE_TYPE { "" } else { "Role, " }
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The attributes `namespace::type_name` declares, read from a schema's JSON form.
@@ -2862,5 +3333,570 @@ mod tests {
             declared_attributes(&json, "Shop", "User"),
             HashSet::from(["tenant".to_string()])
         );
+    }
+
+    // --- stored scopes -----------------------------------------------------------------
+
+    use jenny_core::domain::scope::{Membership, Scope, ScopeId};
+    use jenny_core::memory::Memory;
+    use jenny_core::port::outbound::HealthCheck;
+    use jenny_core::port::{Store, StoreScopes};
+
+    fn sid(id: &str) -> ScopeId {
+        ScopeId::new(id).unwrap()
+    }
+
+    /// `acme` ⊃ `sales` ⊃ `emea`, and `emea` in `partners` too; `u-emea` a member of
+    /// `emea`, `my-notes/tasks` of `sales`.
+    async fn stored_scopes() -> Arc<StoreScopes> {
+        let scopes = Arc::new(StoreScopes::new(
+            Memory::<Scope>::new(),
+            Memory::<Membership>::new(),
+        ));
+        for scope in [
+            Scope::new(sid("acme")),
+            Scope::new(sid("partners")),
+            Scope::new(sid("sales")).with_parent(sid("acme")),
+            Scope::new(sid("emea"))
+                .with_parent(sid("sales"))
+                .with_parent(sid("partners")),
+        ] {
+            Store::<Scope>::insert(scopes.as_ref(), scope)
+                .await
+                .unwrap();
+        }
+        for (member, scope) in [
+            (Member::user("u-emea"), "emea"),
+            (Member::system("my-notes", "tasks"), "sales"),
+        ] {
+            let mut membership = Membership::new(member);
+            membership.join(sid(scope));
+            Store::<Membership>::insert(scopes.as_ref(), membership)
+                .await
+                .unwrap();
+        }
+        scopes
+    }
+
+    /// Members of a scope may read what is in it.
+    const SCOPE_POLICIES: &str = r#"
+        @id("acme") permit (principal, action == Action::"read", resource)
+          when { principal in Scope::"acme" && resource in Scope::"acme" };
+        @id("partners") permit (principal, action == Action::"read", resource)
+          when { principal in Scope::"partners" && resource in Scope::"partners" };
+    "#;
+
+    async fn scoped_authorizer(policies: &str, scopes: Arc<StoreScopes>) -> CedarAuthorizer {
+        let authorizer = CedarAuthorizer::new(policies)
+            .unwrap()
+            .with_scopes(scopes, ScopeSettings::default())
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        authorizer
+    }
+
+    async fn reads(authorizer: &CedarAuthorizer, who: &Principal, scope: &str) -> bool {
+        allows(
+            authorizer,
+            who,
+            AccessRequest::new("read", note_in(1, scope)),
+        )
+        .await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn in_follows_stored_scopes_across_levels_and_parents_for_resources_and_principals() {
+        let (_log, _guard) = Captured::install();
+        let authorizer = scoped_authorizer(SCOPE_POLICIES, stored_scopes().await).await;
+        let member = principal("u-emea", &[]);
+        let outsider = principal("u-other", &[]);
+        // The request names only the note's nearest scope, and none of the principal's.
+        assert!(
+            reads(&authorizer, &member, "emea").await,
+            "emea ⊂ sales ⊂ acme"
+        );
+        assert!(
+            reads(&authorizer, &member, "acme").await,
+            "a member of emea is in acme"
+        );
+        assert!(
+            reads(&authorizer, &member, "partners").await,
+            "the second parent"
+        );
+        assert!(!reads(&authorizer, &outsider, "emea").await);
+        // Not every scope is above emea.
+        let tasks = Principal::system("my-notes", "tasks");
+        assert!(reads(&authorizer, &tasks, "sales").await, "a system member");
+        assert!(!reads(&authorizer, &tasks, "partners").await);
+        // A user whose id is the system principal's has none of its memberships.
+        assert!(!reads(&authorizer, &principal("my-notes/tasks", &[]), "sales").await);
+        // An unknown scope is only what the request says.
+        assert!(!reads(&authorizer, &member, "elsewhere").await);
+        let nested = Resource::new("Note", 1).within(
+            Resource::new(SCOPE_TYPE, "elsewhere").within(Resource::new(SCOPE_TYPE, "acme")),
+        );
+        assert!(
+            allows(&authorizer, &member, AccessRequest::new("read", nested)).await,
+            "the request's parents are kept beside the stored ones"
+        );
+
+        // Without stored scopes, the same request sees none of this.
+        let plain = CedarAuthorizer::new(SCOPE_POLICIES).unwrap();
+        assert!(!reads(&plain, &member, "emea").await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn with_a_schema_and_a_namespace_scopes_are_typed_and_qualified() {
+        let (_log, _guard) = Captured::install();
+        let schema = r#"
+            namespace Shop {
+                entity Role;
+                entity Scope in [Scope];
+                entity User in [Role, Scope] { id: String };
+                entity System in [Role, Scope] { id: String };
+                entity Note in [Scope];
+                action read appliesTo { principal: [User, System], resource: [Note] };
+            }
+        "#;
+        let policies = r#"permit (principal, action == Shop::Action::"read", resource)
+            when { principal in Shop::Scope::"acme" && resource in Shop::Scope::"acme" };"#;
+        let authorizer = CedarAuthorizer::new(policies)
+            .unwrap()
+            .in_namespace("Shop")
+            .with_scopes(stored_scopes().await, ScopeSettings::default())
+            .unwrap()
+            .with_schema(schema)
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        assert!(reads(&authorizer, &principal("u-emea", &[]), "emea").await);
+        assert!(
+            reads(
+                &authorizer,
+                &Principal::system("my-notes", "tasks"),
+                "sales"
+            )
+            .await
+        );
+        assert!(!reads(&authorizer, &principal("u-other", &[]), "emea").await);
+
+        // A schema that leaves `Scope` out, or does not nest it, or keeps `User` out.
+        for (schema, names) in [
+            (
+                "entity Role; entity User in [Role];",
+                "must declare `Scope`",
+            ),
+            (
+                "entity Role; entity Scope; entity User in [Role, Scope];",
+                "`Scope` must be declared a member of `Scope`",
+            ),
+            (
+                "entity Role; entity Scope in [Scope]; entity User in [Role];",
+                "`User` must be declared a member of `Scope`",
+            ),
+        ] {
+            let error = CedarAuthorizer::new("permit (principal, action, resource);")
+                .unwrap()
+                .with_scopes(stored_scopes().await, ScopeSettings::default())
+                .unwrap()
+                .with_schema(schema)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(names), "{error}");
+        }
+        // Attached after the schema: refused, so the schema is checked.
+        let late = CedarAuthorizer::new("permit (principal, action, resource);")
+            .unwrap()
+            .with_schema("entity Role; entity User in [Role];")
+            .unwrap()
+            .with_scopes(stored_scopes().await, ScopeSettings::default());
+        assert!(late.is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_generated_user_type_is_a_member_of_scopes() {
+        let (_log, _guard) = Captured::install();
+        let identity = identity();
+        let authorizer = CedarAuthorizer::new(SCOPE_POLICIES)
+            .unwrap()
+            .with_identity_schema(&identity)
+            .unwrap()
+            .with_scopes(stored_scopes().await, ScopeSettings::default())
+            .unwrap()
+            .with_schema(
+                r#"entity Role; entity Team; entity Scope in [Scope]; entity Note in [Scope];
+                   action read appliesTo { principal: [User], resource: [Note] };"#,
+            )
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        assert!(reads(&authorizer, &principal("u-emea", &[]), "emea").await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_static_entity_wins_over_a_stored_scope() {
+        let (_log, _guard) = Captured::install();
+        // Stored, sales is in acme; the static entity says it is in nothing.
+        let only_acme = r#"permit (principal, action == Action::"read", resource)
+            when { principal in Scope::"acme" && resource in Scope::"acme" };"#;
+        let authorizer = CedarAuthorizer::new(only_acme)
+            .unwrap()
+            .with_entities(
+                r#"[{ "uid": { "type": "Scope", "id": "sales" }, "attrs": {}, "parents": [] }]"#,
+            )
+            .unwrap()
+            .with_scopes(stored_scopes().await, ScopeSettings::default())
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        let member = principal("u-emea", &[]);
+        assert!(
+            !reads(&authorizer, &member, "emea").await,
+            "sales is no longer in acme"
+        );
+        assert!(!reads(&authorizer, &member, "acme").await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_scope_a_static_entity_names_gets_its_stored_ancestors() {
+        let (_log, _guard) = Captured::install();
+        // The notes resource is in `emea` by a static entity, as `entities.json` can say.
+        let authorizer = CedarAuthorizer::new(
+            r#"permit (principal, action == Action::"GET", resource)
+                 when { principal in Scope::"acme" && resource in Scope::"acme" };"#,
+        )
+        .unwrap()
+        .with_entities(
+            r#"[{ "uid": { "type": "Resource", "id": "urn:shop:orders" }, "attrs": {},
+                  "parents": [{ "type": "Adapter", "id": "urn:shop" }, { "type": "Scope", "id": "emea" }] }]"#,
+        )
+        .unwrap()
+        .with_scopes(stored_scopes().await, ScopeSettings::default())
+        .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        let get = || AccessRequest::new("GET", route("/api/orders"));
+        assert!(allows(&authorizer, &principal("u-emea", &[]), get()).await);
+        assert!(!allows(&authorizer, &principal("u-other", &[]), get()).await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_scoped_key_works_with_and_without_stored_scopes() {
+        let (_log, _guard) = Captured::install();
+        let policies = r#"permit (principal in Role::"Admin", action, resource);"#;
+        let key = scoped("u-key", Some(&["acme"]), None);
+        let plain = CedarAuthorizer::new(policies).unwrap();
+        let stored = scoped_authorizer(policies, stored_scopes().await).await;
+        // Named by the request: both.
+        let in_acme = || AccessRequest::new("archive", note_in(1, "acme"));
+        assert!(allows(&plain, &key, in_acme()).await);
+        assert!(allows(&stored, &key, in_acme()).await);
+        // Nested under acme only in the store: the store completes the request's parents.
+        let in_emea = || AccessRequest::new("archive", note_in(2, "emea"));
+        assert!(!allows(&plain, &key, in_emea()).await);
+        assert!(allows(&stored, &key, in_emea()).await);
+        assert!(
+            !allows(
+                &stored,
+                &key,
+                AccessRequest::new("archive", note_in(3, "partners"))
+            )
+            .await
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_write_here_applies_at_once_and_one_elsewhere_after_the_refresh() {
+        use jenny_core::port::{Context, Events};
+        use jenny_core::scopes::ScopeAdmin;
+        let (_log, _guard) = Captured::install();
+        let scopes = stored_scopes().await;
+        let authorizer = Arc::new(scoped_authorizer(SCOPE_POLICIES, scopes.clone()).await);
+        let admin = ScopeAdmin::new(
+            scopes.clone(),
+            Events::new(Arc::new(jenny_core::testing::RecordedEvents::default())),
+        )
+        .with_listener(authorizer.clone());
+        let cx = Context::new()
+            .with_principal(principal("admin", &[]))
+            .with_authorizer(Arc::new(
+                CedarAuthorizer::new("permit (principal, action, resource);").unwrap(),
+            ));
+        let newcomer = principal("u-new", &[]);
+        assert!(!reads(&authorizer, &newcomer, "sales").await);
+        admin
+            .add_member(&sid("sales"), Member::user("u-new"), &cx)
+            .await
+            .unwrap();
+        assert!(reads(&authorizer, &newcomer, "sales").await, "at once");
+
+        // Written by another replica, straight into the store.
+        let mut membership = Membership::new(Member::user("u-elsewhere"));
+        membership.join(sid("acme"));
+        Store::<Membership>::insert(scopes.as_ref(), membership)
+            .await
+            .unwrap();
+        let elsewhere = principal("u-elsewhere", &[]);
+        assert!(!reads(&authorizer, &elsewhere, "sales").await, "not yet");
+        authorizer.refresh_scopes().await.unwrap();
+        assert!(
+            reads(&authorizer, &elsewhere, "sales").await,
+            "after the refresh"
+        );
+    }
+
+    /// Scopes in memory that fail every read once told to.
+    #[derive(Default)]
+    struct Flaky {
+        inner: Option<StoreScopes>,
+        failing: std::sync::atomic::AtomicBool,
+        hanging: std::sync::atomic::AtomicBool,
+    }
+
+    impl Flaky {
+        fn over(inner: StoreScopes) -> Self {
+            Self {
+                inner: Some(inner),
+                failing: Default::default(),
+                hanging: Default::default(),
+            }
+        }
+
+        fn fail(&self, failing: bool) {
+            self.failing
+                .store(failing, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn check(&self) -> jenny_core::domain::DomainResult<&StoreScopes> {
+            if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(jenny_core::domain::DomainError::internal(
+                    "the store is down",
+                ));
+            }
+            Ok(self.inner.as_ref().unwrap())
+        }
+    }
+
+    macro_rules! flaky_store {
+        ($aggregate:ty) => {
+            #[async_trait]
+            impl Store<$aggregate> for Flaky {
+                async fn find(
+                    &self,
+                    id: &<$aggregate as jenny_core::domain::Aggregate>::Id,
+                ) -> jenny_core::domain::DomainResult<Option<jenny_core::port::Loaded<$aggregate>>>
+                {
+                    Store::<$aggregate>::find(self.check()?, id).await
+                }
+                async fn insert(
+                    &self,
+                    aggregate: $aggregate,
+                ) -> jenny_core::domain::DomainResult<jenny_core::port::Loaded<$aggregate>> {
+                    Store::<$aggregate>::insert(self.check()?, aggregate).await
+                }
+                async fn save(
+                    &self,
+                    aggregate: jenny_core::port::Loaded<$aggregate>,
+                ) -> jenny_core::domain::DomainResult<jenny_core::port::Loaded<$aggregate>> {
+                    Store::<$aggregate>::save(self.check()?, aggregate).await
+                }
+                async fn remove(
+                    &self,
+                    id: &<$aggregate as jenny_core::domain::Aggregate>::Id,
+                    expected: Option<jenny_core::port::Version>,
+                ) -> jenny_core::domain::DomainResult<$aggregate> {
+                    Store::<$aggregate>::remove(self.check()?, id, expected).await
+                }
+                async fn list(
+                    &self,
+                    criteria: &jenny_core::domain::Criteria,
+                ) -> jenny_core::domain::DomainResult<Vec<$aggregate>> {
+                    if self.hanging.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::future::pending::<()>().await;
+                    }
+                    Store::<$aggregate>::list(self.check()?, criteria).await
+                }
+            }
+        };
+    }
+    flaky_store!(Scope);
+    flaky_store!(Membership);
+    impl Scopes for Flaky {}
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn past_max_staleness_every_request_is_denied_and_readiness_fails_until_a_refresh() {
+        let (log, _guard) = Captured::install();
+        let recording = jenny_core::testing::metrics::recording();
+        let inner = Arc::try_unwrap(stored_scopes().await).unwrap();
+        let flaky = Arc::new(Flaky::over(inner));
+        let settings =
+            ScopeSettings::new(Duration::from_secs(10), Duration::from_secs(60)).unwrap();
+        let authorizer = Arc::new(
+            CedarAuthorizer::new(SCOPE_POLICIES)
+                .unwrap()
+                .with_scopes(flaky.clone(), settings)
+                .unwrap(),
+        );
+        let check = ScopesCheck::new(authorizer.clone());
+        let member = principal("u-scopes-stale", &[]);
+        let mut membership = Membership::new(Member::user("u-scopes-stale"));
+        membership.join(sid("emea"));
+        Store::<Membership>::insert(flaky.as_ref(), membership)
+            .await
+            .unwrap();
+
+        // Never loaded: denied, and not ready.
+        assert!(!reads(&authorizer, &member, "emea").await);
+        assert!(check.check().await.unwrap_err().contains("not loaded"));
+        authorizer.refresh_scopes().await.unwrap();
+        assert!(reads(&authorizer, &member, "emea").await);
+        assert!(check.check().await.is_ok());
+        log.take();
+
+        // The store goes down: the scopes in force serve until max_staleness.
+        flaky.fail(true);
+        assert!(authorizer.refresh_scopes().await.is_err());
+        assert!(authorizer.refresh_scopes().await.is_err());
+        let logged = log.take();
+        assert_eq!(
+            logged.matches("could not read the scopes").count(),
+            2,
+            "{logged}"
+        );
+        assert_eq!(logged.matches("WARN").count(), 1, "logged once: {logged}");
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(reads(&authorizer, &member, "emea").await);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!reads(&authorizer, &member, "emea").await, "stale: denied");
+        assert!(
+            !allows(
+                &authorizer,
+                &member,
+                AccessRequest::new("read", route("/x"))
+            )
+            .await,
+            "every request"
+        );
+        assert!(check.check().await.unwrap_err().contains("stale"));
+        let logged = log.take();
+        assert_eq!(logged.matches("ERROR").count(), 1, "logged once: {logged}");
+        assert!(logged.contains("every request is denied"), "{logged}");
+        assert!(
+            recording
+                .points("jenny.authz.denials")
+                .iter()
+                .any(|p| p.attribute("policy") == Some(STALE_SCOPES))
+        );
+
+        // Back: both recover.
+        flaky.fail(false);
+        authorizer.refresh_scopes().await.unwrap();
+        assert!(reads(&authorizer, &member, "emea").await);
+        assert!(check.check().await.is_ok());
+        assert!(log.take().contains("scopes loaded"));
+
+        // keep_scopes_fresh refreshes on its interval, and stops when asked.
+        let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
+        let keeping = tokio::spawn({
+            let authorizer = authorizer.clone();
+            async move {
+                authorizer
+                    .keep_scopes_fresh(async move {
+                        let _ = stopping.await;
+                    })
+                    .await;
+            }
+        });
+        for _ in 0..6 {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(Duration::from_secs(10)).await;
+        }
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            authorizer.scopes_age().unwrap() < Duration::from_secs(10),
+            "60 s on, refreshed within the last interval: {:?}",
+            authorizer.scopes_age()
+        );
+        assert!(check.check().await.is_ok());
+        stop.send(()).unwrap();
+        keeping.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_read_that_hangs_fails_the_refresh_after_the_interval() {
+        let (_log, _guard) = Captured::install();
+        let flaky = Arc::new(Flaky::over(Arc::try_unwrap(stored_scopes().await).unwrap()));
+        let settings =
+            ScopeSettings::new(Duration::from_secs(10), Duration::from_secs(60)).unwrap();
+        let authorizer = CedarAuthorizer::new(SCOPE_POLICIES)
+            .unwrap()
+            .with_scopes(flaky.clone(), settings)
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        flaky
+            .hanging
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let error = authorizer.refresh_scopes().await.unwrap_err();
+        assert!(matches!(error, ScopesError::Timeout(_)), "{error}");
+        // The scopes in force still serve.
+        assert!(reads(&authorizer, &principal("u-emea", &[]), "acme").await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stored_cycle_fails_the_refresh_and_keeps_the_scopes_in_force() {
+        let (log, _guard) = Captured::install();
+        let scopes = stored_scopes().await;
+        let authorizer = scoped_authorizer(SCOPE_POLICIES, scopes.clone()).await;
+        let member = principal("u-emea", &[]);
+        assert!(reads(&authorizer, &member, "acme").await);
+        log.take();
+
+        // Written around the use cases: acme in emea, which is in acme.
+        let mut acme = Store::<Scope>::find(scopes.as_ref(), &sid("acme"))
+            .await
+            .unwrap()
+            .unwrap();
+        acme.add_parent(sid("emea")).unwrap();
+        Store::<Scope>::save(scopes.as_ref(), acme).await.unwrap();
+        let error = authorizer.refresh_scopes().await.unwrap_err();
+        assert!(matches!(error, ScopesError::Cycle(_)), "{error}");
+        let logged = log.take();
+        assert!(
+            logged.contains("ERROR") && logged.contains("cycle"),
+            "{logged}"
+        );
+        // Still the old hierarchy, and still answering.
+        assert!(reads(&authorizer, &member, "acme").await);
+        assert!(!reads(&authorizer, &principal("u-other", &[]), "acme").await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_policy_reload_keeps_the_scopes_and_a_source_needs_scope_in_its_schema() {
+        let (_log, _guard) = Captured::install();
+        let source = Swappable::new(one(SCOPE_POLICIES));
+        let authorizer = CedarAuthorizer::from_source(source.clone());
+        authorizer
+            .use_scopes(stored_scopes().await, ScopeSettings::default())
+            .unwrap();
+        assert!(
+            authorizer
+                .use_scopes(stored_scopes().await, ScopeSettings::default())
+                .is_err()
+        );
+        authorizer.refresh().await.unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        let member = principal("u-emea", &[]);
+        assert!(reads(&authorizer, &member, "acme").await);
+        // A new policy set: the scopes stay.
+        source.set(one(&format!("{SCOPE_POLICIES}\n{GRANT_GET}")));
+        assert!(matches!(
+            authorizer.refresh().await.unwrap(),
+            Refresh::Applied { .. }
+        ));
+        assert!(reads(&authorizer, &member, "acme").await);
+        // A schema without `Scope` is not applied.
+        source.set(one(SCOPE_POLICIES).with_schema("entity User; entity Note;"));
+        assert!(authorizer.refresh().await.is_err());
+        assert!(reads(&authorizer, &member, "acme").await);
     }
 }

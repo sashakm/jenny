@@ -737,12 +737,22 @@ impl IdentitySchema {
     /// assert!(text.contains(r#""roles"?: Set<String>,"#));
     /// ```
     pub fn cedar_schema(&self, namespace: Option<&str>) -> String {
+        self.cedar_schema_with_parents(namespace, &["Role"])
+    }
+
+    /// [`cedar_schema`](Self::cedar_schema), with `User` a member of `parents`: `Role`,
+    /// and `Scope` too when stored scopes are configured.
+    pub(crate) fn cedar_schema_with_parents(
+        &self,
+        namespace: Option<&str>,
+        parents: &[&str],
+    ) -> String {
         let indent = if namespace.is_some() { "  " } else { "" };
         let mut out = String::new();
         if let Some(namespace) = namespace {
             let _ = writeln!(out, "namespace {namespace} {{");
         }
-        let _ = writeln!(out, "{indent}entity User in [Role] {{");
+        let _ = writeln!(out, "{indent}entity User in [{}] {{", parents.join(", "));
         let _ = writeln!(out, "{indent}  id: String,");
         let mut claimed = BTreeMap::new();
         for (name, attribute) in self.attributes.iter().filter(|(_, a)| a.cedar) {

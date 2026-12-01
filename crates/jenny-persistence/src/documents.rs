@@ -126,11 +126,6 @@ impl<A: Aggregate> PgDocuments<A> {
     }
 
     /// The version currently stored under `key`, if anything is.
-    async fn current_version(&self, key: &str) -> DomainResult<Option<Version>> {
-        let mut connection = self.pool.acquire().await.map_err(database)?;
-        self.current_version_on(&mut connection, key).await
-    }
-
     async fn current_version_on(
         &self,
         connection: &mut PgConnection,
@@ -218,6 +213,48 @@ impl<A: Aggregate> PgDocuments<A> {
             },
         }
     }
+
+    /// Remove the aggregate `id`, at `expected` if given, and return it.
+    async fn remove_on(
+        &self,
+        connection: &mut PgConnection,
+        id: &A::Id,
+        expected: Option<Version>,
+    ) -> DomainResult<A> {
+        let key = id.to_string();
+        let statement = format!(
+            "DELETE FROM {} WHERE id = $1 AND ($2::bigint IS NULL OR version = $2) \
+             RETURNING version, document",
+            self.table
+        );
+        let removed: Option<(i64, Value)> =
+            crate::metrics::statement("documents.remove", self.name(), async {
+                sqlx::query_as(AssertSqlSafe(statement))
+                    .bind(&key)
+                    .bind(expected.map(database_version))
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(database)
+            })
+            .await?;
+        match removed {
+            Some((version, document)) => {
+                Ok(Loaded::<A>::decode(document, stored_version(version))?.into_inner())
+            }
+            None => match self.current_version_on(connection, &key).await? {
+                None => Err(DomainError::not_found()),
+                Some(current) => {
+                    expect_version::<A>(id, expected, current)?;
+                    // Matched neither way, yet present at the expected version: it was
+                    // put back in between. Report what the caller can act on.
+                    Err(DomainError::conflict(format!(
+                        "{} {key} changed while it was being removed",
+                        A::KIND
+                    )))
+                }
+            },
+        }
+    }
 }
 
 #[async_trait]
@@ -301,39 +338,28 @@ impl<A: Aggregate> Store<A> for PgDocuments<A> {
 
     async fn remove(&self, id: &A::Id, expected: Option<Version>) -> DomainResult<A> {
         jenny_core::metrics::framework::store_operation(self.name(), "remove", async move {
-            let key = id.to_string();
-            let statement = format!(
-                "DELETE FROM {} WHERE id = $1 AND ($2::bigint IS NULL OR version = $2) \
-             RETURNING version, document",
-                self.table
-            );
-            let removed: Option<(i64, Value)> =
-                crate::metrics::statement("documents.remove", self.name(), async {
-                    sqlx::query_as(AssertSqlSafe(statement))
-                        .bind(&key)
-                        .bind(expected.map(database_version))
-                        .fetch_optional(&self.pool)
-                        .await
-                        .map_err(database)
-                })
-                .await?;
-            match removed {
-                Some((version, document)) => {
-                    Ok(Loaded::<A>::decode(document, stored_version(version))?.into_inner())
-                }
-                None => match self.current_version(&key).await? {
-                    None => Err(DomainError::not_found()),
-                    Some(current) => {
-                        expect_version::<A>(id, expected, current)?;
-                        // Matched neither way, yet present at the expected version: it was
-                        // put back in between. Report what the caller can act on.
-                        Err(DomainError::conflict(format!(
-                            "{} {key} changed while it was being removed",
-                            A::KIND
-                        )))
-                    }
-                },
-            }
+            let mut connection = self.pool.acquire().await.map_err(database)?;
+            self.remove_on(&mut connection, id, expected).await
+        })
+        .await
+    }
+
+    async fn remove_raising(
+        &self,
+        id: &A::Id,
+        expected: Option<Version>,
+        events: Vec<EventEnvelope>,
+    ) -> DomainResult<(A, Vec<EventEnvelope>)> {
+        let Some(outbox) = self.recording(&events) else {
+            return Ok((self.remove(id, expected).await?, events));
+        };
+        jenny_core::metrics::framework::store_operation(self.name(), "remove", async move {
+            let mut transaction = self.pool.begin().await.map_err(database)?;
+            let removed = self.remove_on(&mut transaction, id, expected).await?;
+            outbox::record(&mut transaction, &events).await?;
+            transaction.commit().await.map_err(database)?;
+            outbox.wake();
+            Ok((removed, Vec::new()))
         })
         .await
     }

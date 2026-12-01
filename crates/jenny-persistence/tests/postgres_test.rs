@@ -743,3 +743,34 @@ async fn a_table_store_is_measured_like_a_document_store() {
     assert_no_values(&statements);
     db.drop_table().await;
 }
+
+#[tokio::test]
+async fn scopes_and_memberships_round_trip_in_document_tables() {
+    use jenny_core::domain::scope::{Membership, Scope};
+    use jenny_core::port::StoreScopes;
+    let Some(url) = database_url() else {
+        return;
+    };
+    let postgres = Postgres::connect_lazy(&PostgresConfig {
+        url: Some(url),
+        ..Default::default()
+    })
+    .unwrap();
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tables = [
+        format!("scope_test_{suffix}"),
+        format!("membership_test_{suffix}"),
+    ];
+    let scopes = StoreScopes::new(
+        postgres.documents_in::<Scope>(&tables[0]),
+        postgres.documents_in::<Membership>(&tables[1]),
+    );
+    postgres.prepare().await.unwrap();
+    jenny_core::testing::scopes::round_trip(&scopes).await;
+    for table in tables {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE \"{table}\"")))
+            .execute(postgres.pool())
+            .await
+            .unwrap();
+    }
+}

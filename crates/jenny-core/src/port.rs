@@ -5,7 +5,7 @@
 //! - [`use_case`] — the **driving** side. The outside world calls in. A use case is a
 //!   method on a plain struct; a REST handler, a message consumer or a scheduled task
 //!   is a driving adapter that calls it.
-//! - [`store`], [`blobs`], [`events`], [`lease`], [`profiles`] and [`outbound`] — the **driven** side. The application
+//! - [`store`], [`blobs`], [`events`], [`lease`], [`profiles`], [`scopes`] and [`outbound`] — the **driven** side. The application
 //!   calls out. A store, an event publisher, a token verifier: the trait is owned by
 //!   the inside, the implementation lives in a driven adapter.
 //!
@@ -37,6 +37,7 @@ pub mod inbound;
 pub mod lease;
 pub mod outbound;
 pub mod profiles;
+pub mod scopes;
 pub mod store;
 pub mod use_case;
 
@@ -62,6 +63,8 @@ pub use outbound::{
 };
 #[doc(inline)]
 pub use profiles::{Profiles, StoreProfiles};
+#[doc(inline)]
+pub use scopes::{ScopeListener, Scopes, StoreScopes};
 #[doc(inline)]
 pub use store::{
     Add, Change, Changed, Loaded, RaisingAdd, RaisingChange, Store, StoreExt, Updated, Version,

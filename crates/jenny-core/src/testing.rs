@@ -51,6 +51,12 @@ impl RecordedEvents {
             .collect()
     }
 
+    /// Every envelope published so far, which are forgotten: what is published from
+    /// now on is all the next look sees.
+    pub fn take(&self) -> Vec<EventEnvelope> {
+        std::mem::take(&mut *self.lock())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<EventEnvelope>> {
         // A test that panicked mid-publish has failed already; keep reporting.
         self.0
@@ -284,5 +290,112 @@ pub mod lease {
         lease.release(taken).await.unwrap();
         lease.release(again_b).await.unwrap();
         lease.release(held_c).await.unwrap();
+    }
+}
+
+/// What every [`Scopes`](crate::port::Scopes) implementation must do, as one function
+/// each backend's tests call. Not API: it panics on the first broken rule.
+#[doc(hidden)]
+pub mod scopes {
+    use crate::domain::DomainError;
+    use crate::domain::scope::{Member, Membership, Scope, ScopeId};
+    use crate::port::{Loaded, Scopes, Store, Version};
+
+    /// Write and read back scopes and memberships through `scopes`, which must start
+    /// empty, and remove them again.
+    pub async fn round_trip(scopes: &dyn Scopes) {
+        let id = |id: &str| ScopeId::new(id).unwrap();
+        assert!(scopes.all_scopes().await.unwrap().is_empty());
+        assert!(scopes.all_memberships().await.unwrap().is_empty());
+
+        let acme = Scope::new(id("acme")).with_name("ACME");
+        Store::<Scope>::insert(scopes, acme.clone()).await.unwrap();
+        let sales = Scope::new(id("acme.sales"))
+            .with_parent(id("acme"))
+            .with_open_grants(true);
+        Store::<Scope>::insert(scopes, sales.clone()).await.unwrap();
+        let twice = Store::<Scope>::insert(scopes, acme.clone()).await;
+        assert!(
+            matches!(twice, Err(DomainError::Conflict { .. })),
+            "{twice:?}"
+        );
+
+        // Any principal id, a system principal's and one no store could key on as it is.
+        let mut user = Membership::new(Member::user("auth0|42 ü"));
+        user.join(id("acme"));
+        user.join(id("acme.sales"));
+        Store::<Membership>::insert(scopes, user.clone())
+            .await
+            .unwrap();
+        let mut system = Membership::new(Member::system("my-notes", "tasks"));
+        system.join(id("acme.sales"));
+        Store::<Membership>::insert(scopes, system.clone())
+            .await
+            .unwrap();
+        // A user whose id is the system principal's is someone else.
+        assert!(
+            Store::<Membership>::find(scopes, &Member::user("my-notes/tasks"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let found = Store::<Scope>::find(scopes, &id("acme.sales"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*found, sales);
+        assert_eq!(found.version(), Version::FIRST);
+        let mut all = scopes.all_scopes().await.unwrap();
+        all.sort_by(|a, b| a.id().cmp(b.id()));
+        assert_eq!(all, [acme, sales.clone()]);
+        assert_eq!(scopes.all_memberships().await.unwrap().len(), 2);
+        let children: Vec<_> = scopes.children(&id("acme")).await.unwrap();
+        assert_eq!(children, [sales]);
+        assert!(scopes.children(&id("acme.sales")).await.unwrap().is_empty());
+        let mut members = scopes.members(&id("acme.sales")).await.unwrap();
+        members.sort();
+        assert_eq!(
+            members,
+            [
+                Member::user("auth0|42 ü"),
+                Member::system("my-notes", "tasks")
+            ]
+        );
+        assert_eq!(
+            scopes.members(&id("acme")).await.unwrap(),
+            [Member::user("auth0|42 ü")]
+        );
+
+        // Versioned: saved at the version read, stale at an older one.
+        let mut left = user.clone();
+        left.leave(&id("acme"));
+        let saved = Store::<Membership>::save(
+            scopes,
+            Loaded::written(left.clone(), Version::FIRST).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.version().get(), 2);
+        let lost =
+            Store::<Membership>::save(scopes, Loaded::written(left, Version::FIRST).unwrap()).await;
+        assert!(lost.is_err(), "a save at an old version is refused");
+        assert!(scopes.members(&id("acme")).await.unwrap().is_empty());
+
+        for member in [
+            Member::user("auth0|42 ü"),
+            Member::system("my-notes", "tasks"),
+        ] {
+            Store::<Membership>::remove(scopes, &member, None)
+                .await
+                .unwrap();
+        }
+        for scope in ["acme.sales", "acme"] {
+            Store::<Scope>::remove(scopes, &id(scope), None)
+                .await
+                .unwrap();
+        }
+        assert!(scopes.all_scopes().await.unwrap().is_empty());
+        assert!(scopes.all_memberships().await.unwrap().is_empty());
     }
 }

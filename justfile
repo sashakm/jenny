@@ -877,6 +877,7 @@ test-postgres:
   cargo test -p jenny-server --features persistence,messaging --lib -- outbox
   cargo test -p jenny-server --features persistence,messaging,telemetry-otlp --test trace_context
   cargo test -p jenny-server --features security,persistence --test revocation -- postgres
+  cargo test -p jenny-server --features security,persistence --test scopes -- postgres
   # The example's end-to-end suite, with its notes in Postgres instead of memory, then
   # with their events going through the outbox to the bus.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
@@ -884,6 +885,12 @@ test-postgres:
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
       cargo test -p jenny --features server,persistence,messaging --example basic
+  # With `security` too: profiles and scopes in Postgres beside the notes. Only the
+  # security tests, which use ids of their own; the others list every note in the
+  # table, and these leave notes behind, so this goes last.
+  JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
+      cargo test -p jenny --features server,persistence,security --example basic -- \
+      a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members
 
 # The NATS tests read `JENNY_TEST_NATS_URL` and skip without it (fail, under CI). This
 # gives them one: a disposable NATS with JetStream on a free port, removed on exit. And
@@ -918,9 +925,15 @@ test-nats:
   cargo test -p jenny-server --features messaging --lib -- nats buckets handler
   cargo test -p jenny-server --features messaging,telemetry-otlp --test trace_context
   cargo test -p jenny-server --features security,messaging --test revocation -- nats
+  cargo test -p jenny-server --features security,messaging --test scopes -- nats
   # The example's end-to-end suite, with its notes in a NATS bucket.
   JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" JENNY__MESSAGING__NAMESPACE="example-$$" \
       cargo test -p jenny --features server,messaging --example basic
+  # With `security` too: profiles and scopes in buckets beside the notes (the security
+  # tests only, as for Postgres).
+  JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" JENNY__MESSAGING__NAMESPACE="example-sec-$$" \
+      cargo test -p jenny --features server,messaging,security --example basic -- \
+      a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members
 
 # The graph tests read `JENNY_TEST_AGE_URL` and skip without it (fail, under CI). This
 # gives them one, twice: Postgres 18 with Apache AGE preloaded, as the image ships it,

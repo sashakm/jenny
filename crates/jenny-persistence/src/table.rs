@@ -216,9 +216,43 @@ impl<A: Aggregate> PgTable<A> {
         Loaded::written(aggregate, stored_version(version))
     }
 
-    async fn current_version(&self, key: &str) -> DomainResult<Option<Version>> {
-        let mut connection = self.pool.acquire().await.map_err(database)?;
-        self.current_version_on(&mut connection, key).await
+    /// Remove the row of `id`, at `expected` if given, and return its aggregate.
+    async fn remove_on(
+        &self,
+        connection: &mut PgConnection,
+        id: &A::Id,
+        expected: Option<Version>,
+    ) -> DomainResult<A> {
+        let key = id.to_string();
+        let statement = format!(
+            "DELETE FROM {} t WHERE {} AND ($2::bigint IS NULL OR t.version = $2) \
+             RETURNING to_jsonb(t)",
+            self.table(),
+            self.id_matches("$1")
+        );
+        let removed: Option<Value> =
+            crate::metrics::statement("table.remove", self.name_of_table(), async {
+                sqlx::query_scalar(AssertSqlSafe(statement))
+                    .bind(&key)
+                    .bind(expected.map(database_version))
+                    .fetch_optional(&mut *connection)
+                    .await
+                    .map_err(database)
+            })
+            .await?;
+        match removed {
+            Some(row) => Ok(Self::decode(row)?.into_inner()),
+            None => match self.current_version_on(connection, &key).await? {
+                None => Err(DomainError::not_found()),
+                Some(current) => {
+                    expect_version::<A>(id, expected, current)?;
+                    Err(DomainError::conflict(format!(
+                        "{} {key} changed while it was being removed",
+                        A::KIND
+                    )))
+                }
+            },
+        }
     }
 
     async fn current_version_on(
@@ -425,36 +459,32 @@ impl<A: Aggregate> Store<A> for PgTable<A> {
             self.name_of_table(),
             "remove",
             async move {
-                let key = id.to_string();
-                let statement = format!(
-                    "DELETE FROM {} t WHERE {} AND ($2::bigint IS NULL OR t.version = $2) \
-             RETURNING to_jsonb(t)",
-                    self.table(),
-                    self.id_matches("$1")
-                );
-                let removed: Option<Value> =
-                    crate::metrics::statement("table.remove", self.name_of_table(), async {
-                        sqlx::query_scalar(AssertSqlSafe(statement))
-                            .bind(&key)
-                            .bind(expected.map(database_version))
-                            .fetch_optional(&self.pool)
-                            .await
-                            .map_err(database)
-                    })
-                    .await?;
-                match removed {
-                    Some(row) => Ok(Self::decode(row)?.into_inner()),
-                    None => match self.current_version(&key).await? {
-                        None => Err(DomainError::not_found()),
-                        Some(current) => {
-                            expect_version::<A>(id, expected, current)?;
-                            Err(DomainError::conflict(format!(
-                                "{} {key} changed while it was being removed",
-                                A::KIND
-                            )))
-                        }
-                    },
-                }
+                let mut connection = self.pool.acquire().await.map_err(database)?;
+                self.remove_on(&mut connection, id, expected).await
+            },
+        )
+        .await
+    }
+
+    async fn remove_raising(
+        &self,
+        id: &A::Id,
+        expected: Option<Version>,
+        events: Vec<EventEnvelope>,
+    ) -> DomainResult<(A, Vec<EventEnvelope>)> {
+        let Some(outbox) = self.recording(&events) else {
+            return Ok((self.remove(id, expected).await?, events));
+        };
+        jenny_core::metrics::framework::store_operation(
+            self.name_of_table(),
+            "remove",
+            async move {
+                let mut transaction = self.pool.begin().await.map_err(database)?;
+                let removed = self.remove_on(&mut transaction, id, expected).await?;
+                outbox::record(&mut transaction, &events).await?;
+                transaction.commit().await.map_err(database)?;
+                outbox.wake();
+                Ok((removed, Vec::new()))
             },
         )
         .await

@@ -304,6 +304,21 @@ persistence:
 #     reload:
 #       interval: 10s
 #       enabled: true                   # false: loaded once, at startup
+#
+# Stored scopes (ADR-025): groupings of resources and principals that nest, which the
+# authorizer above adds to every request as entity parents, so `resource in
+# Scope::"acme"` and `principal in Scope::"acme"` hold for everything nested under it.
+# A resource names its scope (`Resource::within(Resource::new("Scope", id))`).
+# `server.scope_admin()` hands out the use cases, and `<framework_path>/scopes` serves
+# them, each asking Cedar about `Scope::"<id>"`. Each replica re-reads them every
+# `refresh_interval`, and sees its own writes at once; past `max_staleness` without a
+# successful read, every request is denied and readiness fails. Needs `policies`; with
+# a schema, declare `entity Scope in [Scope];` and the principals `in [Role, Scope]`.
+# security:
+#   scopes:
+#     store: memory                     # memory | postgres | nats; or server.with_scopes(…)
+#     refresh_interval: 10s
+#     max_staleness: 5m
 {{/if}}
 
 applications:

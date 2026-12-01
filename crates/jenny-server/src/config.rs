@@ -94,6 +94,10 @@
 //!       refresh_interval: 30s
 //!       max_staleness: 5m
 //!       on_stale: closed          # or open
+//!   scopes:                       # stored scopes, Cedar entity parents (ADR-025)
+//!     store: postgres             # memory | postgres | nats; or JennyServer::with_scopes
+//!     refresh_interval: 10s
+//!     max_staleness: 5m           # then every request is denied, and readiness fails
 //!   identity:                     # opt-in (ADR-024); see jenny_security's identity
 //!     attributes:                 # only these reach the principal and Cedar, plus `id`
 //!       roles:
@@ -421,7 +425,7 @@ pub struct EndpointConfig {
     pub listener: Option<Listener>,
     /// Replaces the default path. The full path of the one route for `status`,
     /// `metrics`, `openapi`, `public_status`, `jwks`, `keys` and `profile`; a prefix for `probes` (`<path>/live`,
-    /// `<path>/ready`) and `swagger` (the UI under `<path>`).
+    /// `<path>/ready`), `swagger` (the UI under `<path>`) and `scopes`.
     pub path: Option<String>,
     /// Whether its requests produce a request span and an access-log line. They carry a
     /// request id either way.
@@ -464,9 +468,11 @@ pub struct MetricsEndpointConfig {
 /// | `jwks` | `<framework_path>/jwks.json` | with `security`, when `security.signed_keys` is set; on the API listener | no |
 /// | `keys` | `<framework_path>/keys` (`POST`; `DELETE …/{jti}` with `security.signed_keys.revocation`) | the same, and with an authenticator and an authorizer; on the API listener | yes |
 /// | `profile` | `<framework_path>/me/profile` (`GET`, `PATCH`) | with `security`, when `with_profiles` was called, with an authenticator and an authorizer; on the API listener | yes |
+/// | `scopes` | `<framework_path>/scopes`, a prefix (`POST /scopes`, `GET`/`DELETE /scopes/{id}`, `PUT /scopes/{id}/parents`, `PUT`/`DELETE /scopes/{id}/members/{principal}`) | with `security`, when scopes are configured (`with_scopes` or `security.scopes.store`), with an authenticator and an authorizer; on the API listener | yes |
 ///
-/// `jwks`, `keys` and `profile` stay on the API listener when `server.management` is
-/// set, unless given a `listener`: other services and end users call them.
+/// `jwks`, `keys`, `profile` and `scopes` stay on the API listener when
+/// `server.management` is set, unless given a `listener`: other services and end users
+/// call them, and Cedar gates them.
 ///
 /// Every group can be switched off and moved to either listener. `swagger` loads the
 /// document from the `openapi` group, so it follows it: not served while `openapi` is
@@ -491,6 +497,9 @@ pub struct EndpointsConfig {
     /// The caller's own stored profile (ADR-024).
     #[cfg(feature = "security")]
     pub profile: EndpointConfig,
+    /// Managing stored scopes and memberships (ADR-025).
+    #[cfg(feature = "security")]
+    pub scopes: EndpointConfig,
 }
 
 impl Default for EndpointsConfig {
@@ -515,6 +524,8 @@ struct RawEndpoints {
     keys: RawEndpoint,
     #[cfg(feature = "security")]
     profile: RawEndpoint,
+    #[cfg(feature = "security")]
+    scopes: RawEndpoint,
 }
 
 #[derive(Default, Deserialize)]
@@ -578,6 +589,8 @@ impl From<RawEndpoints> for EndpointsConfig {
             keys: raw.keys.or(EndpointConfig::new(true, true)),
             #[cfg(feature = "security")]
             profile: raw.profile.or(EndpointConfig::new(true, true)),
+            #[cfg(feature = "security")]
+            scopes: raw.scopes.or(EndpointConfig::new(true, true)),
         }
     }
 }
@@ -752,6 +765,12 @@ pub struct SecurityConfig {
     /// [authorizer](crate::JennyServer::policies); a set that does not load at startup
     /// stops the service. See [`jenny_security::PoliciesConfig`].
     pub policies: Option<jenny_security::PoliciesConfig>,
+    /// Stored scopes and memberships, which Cedar sees as entity parents (ADR-025):
+    /// where they live and how fresh each replica keeps them. Set, or with
+    /// [`JennyServer::with_scopes`](crate::JennyServer::with_scopes), they are attached
+    /// to the [`security.policies`](Self::policies) authorizer, and the `scopes`
+    /// endpoint group manages them. See [`jenny_security::ScopesConfig`].
+    pub scopes: Option<jenny_security::ScopesConfig>,
 }
 
 /// The `security.identity` section, with the `security` feature.

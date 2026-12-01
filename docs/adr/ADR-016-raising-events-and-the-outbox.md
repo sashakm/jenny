@@ -69,8 +69,9 @@ lose them silently. `Store::insert` stays for aggregates that raise nothing.
 
 ### The port lets a store take the events
 
-`Store` gains `insert_raising` and `save_raising`. Each takes the encoded events and
-returns the ones it did not keep, which the caller then publishes. The default keeps
+`Store` gains `insert_raising` and `save_raising`, and `remove_raising` (added by #45,
+so that a scope's `scope.deleted` goes with its deletion). Each takes the encoded events
+and returns the ones it did not keep, which the caller then publishes. The default keeps
 none, which is exactly the save-then-publish behaviour, so `Memory` and any hand-written
 store work unchanged. A store with an outbox overrides them.
 
@@ -79,7 +80,8 @@ store work unchanged. A store with an outbox overrides them.
 `Postgres::with_outbox(publisher)` turns it on for every store the handle hands out,
 whenever they were handed out. `insert_raising` and `save_raising` then run the
 aggregate's write and one `INSERT` per event into `jenny_outbox` in one transaction, and
-keep every event.
+keep every event. `remove_raising` does the same with the `DELETE`, in `PgDocuments` and
+`PgTable` alike.
 
 ```sql
 CREATE TABLE IF NOT EXISTS jenny_outbox (
@@ -147,7 +149,8 @@ The scaffold turns the outbox on when a project has both `persistence` and `mess
 
 ## Not built yet
 
-- `remove` raising events, for a "deleted" event committed with the deletion.
+- A `StoreExt` builder for a removal with its events, as `change` and `add` are for the
+  other writes; `Store::remove_raising` is called directly until one is needed.
 - An outbox for document stores other than Postgres. MongoDB (ADR-013) can do the same
   within a multi-document transaction.
 - `LISTEN/NOTIFY` to wake relays in other replicas.

@@ -332,8 +332,10 @@ The questions this ADR left open, as answered on acceptance:
    key, so a leaked key cannot multiply itself. Narrowing a key offline stays with
    Biscuit, and open.
 
-Until ADR-025 is built, a key's scopes are `Scope::"…"` entity references, enforced by
-the `forbid` above without a store of scopes. The attribute snapshot copies the owner's
+A key's scopes are `Scope::"…"` entity references, enforced by the `forbid` above. Without
+a store of scopes, a resource is in a scope only as the request or a static entity says;
+with stored scopes (ADR-025, `security.scopes`), its `Scope` parents are completed with
+their stored ancestors, so a key's scope also covers resources in scopes nested in it. The attribute snapshot copies the owner's
 `Principal` attributes as they are at minting, and its claimed values apart
 (`attrs.claimed`); ADR-024's `on_api_key` decides, per attribute, whether it stands.
 

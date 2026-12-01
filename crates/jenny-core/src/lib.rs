@@ -8,6 +8,7 @@
 //! |---|---|---|
 //! | [`domain`] | the hexagon itself | `domain/`, `application/`, adapters, composition root |
 //! | [`port`] | the boundary — ports are traits | `domain/`, `application/`, adapters, composition root |
+//! | [`scopes`] | the use cases that manage scopes and memberships (ADR-025) | adapters, composition root |
 //! | [`task`] | clock-driven inbound adapter | adapters, composition root |
 //! | [`metrics`] | counters, histograms and gauges, and the recorder hook | everywhere |
 //! | [`trace`] | the W3C trace-context propagation hook | adapters, composition root |
@@ -44,6 +45,7 @@ pub mod domain;
 pub mod memory;
 pub mod metrics;
 pub mod port;
+pub mod scopes;
 pub mod task;
 pub mod testing;
 pub mod trace;

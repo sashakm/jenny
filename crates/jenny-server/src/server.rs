@@ -107,6 +107,26 @@ pub struct JennyServer {
     /// From `security.policies`: loaded in `bind`, reloaded until shutdown.
     #[cfg(feature = "security")]
     policies: Option<Arc<jenny_security::CedarAuthorizer>>,
+    /// Stored scopes, from `with_scopes` or `security.scopes.store`, once attached to
+    /// `policies`; whether they came from `with_scopes`.
+    #[cfg(feature = "security")]
+    scopes: Option<(Arc<dyn jenny_core::port::Scopes>, bool)>,
+}
+
+/// Where the scope use cases' events go without a bus: the log, at `debug`.
+#[cfg(all(feature = "security", not(feature = "messaging")))]
+struct LoggedEvents;
+
+#[cfg(all(feature = "security", not(feature = "messaging")))]
+#[async_trait::async_trait]
+impl jenny_core::port::outbound::EventPublisher for LoggedEvents {
+    async fn publish(
+        &self,
+        event: jenny_core::port::outbound::EventEnvelope,
+    ) -> Result<(), jenny_core::port::outbound::PublishError> {
+        tracing::debug!(event = event.name(), "raised");
+        Ok(())
+    }
 }
 
 /// The revocation list's store.
@@ -607,6 +627,8 @@ impl JennyServer {
             revocation_store: None,
             #[cfg(feature = "security")]
             policies,
+            #[cfg(feature = "security")]
+            scopes: None,
         })
     }
 
@@ -669,6 +691,187 @@ impl JennyServer {
     #[cfg(feature = "security")]
     pub fn policies(&self) -> Option<&Arc<jenny_security::CedarAuthorizer>> {
         self.policies.as_ref()
+    }
+
+    /// Where scopes and memberships live (ADR-025): a
+    /// [`StoreScopes`](jenny_core::port::StoreScopes) over the stores the service
+    /// chose, or a [`Scopes`](jenny_core::port::Scopes) of its own.
+    ///
+    /// ```no_run
+    /// # use jenny_core::domain::{Membership, Scope};
+    /// # use jenny_core::memory::Memory;
+    /// # use jenny_core::port::StoreScopes;
+    /// # fn wire(mut server: jenny_server::JennyServer) -> anyhow::Result<()> {
+    /// // `postgres.documents::<Scope>()` or `nats.kv::<Scope>()` alike.
+    /// server.with_scopes(StoreScopes::new(Memory::<Scope>::new(), Memory::<Membership>::new()))?;
+    /// let scopes = server.scope_admin()?.expect("just configured");
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// They are attached to the [`security.policies`](Self::policies) authorizer, which
+    /// then adds them to every request (see
+    /// [`jenny_security::authorization`](jenny_security::authorization#scopes)), so
+    /// `security.policies` is required, and its schema, if any, must declare `Scope`.
+    /// `bind` loads them, and they are re-read every `security.scopes.refresh_interval`
+    /// (10 s) until shutdown, and right after each write through
+    /// [`scope_admin`](Self::scope_admin) or the `scopes` endpoint group. If none has
+    /// loaded for `security.scopes.max_staleness` (5 min), every request is denied and
+    /// readiness reports the `scopes` check failing, until one does.
+    ///
+    /// `security.scopes.store` configures the stores instead (`memory`, the tables
+    /// [`jenny_scopes`](crate::scopes::SCOPES_TABLE) and
+    /// [`jenny_scope_memberships`](crate::scopes::MEMBERSHIPS_TABLE), or the buckets
+    /// `<namespace>-scopes` and `<namespace>-scope-memberships`); setting both is an
+    /// error.
+    #[cfg(feature = "security")]
+    pub fn with_scopes(
+        &mut self,
+        scopes: impl jenny_core::port::Scopes,
+    ) -> anyhow::Result<&mut Self> {
+        if self.scopes.is_some() {
+            anyhow::bail!("stored scopes are configured already");
+        }
+        if self
+            .config
+            .security
+            .scopes
+            .as_ref()
+            .is_some_and(|config| config.store.is_some())
+        {
+            anyhow::bail!(
+                "`security.scopes.store` is set and `with_scopes` was called: choose one"
+            );
+        }
+        self.attach_scopes(Arc::new(scopes), true)?;
+        Ok(self)
+    }
+
+    /// Attach `scopes` to the `security.policies` authorizer, with the configured
+    /// freshness.
+    #[cfg(feature = "security")]
+    fn attach_scopes(
+        &mut self,
+        scopes: Arc<dyn jenny_core::port::Scopes>,
+        given: bool,
+    ) -> anyhow::Result<()> {
+        let Some(policies) = &self.policies else {
+            anyhow::bail!(
+                "stored scopes need `security.policies`: they are attached to the Cedar \
+                 authorizer the policies configure"
+            );
+        };
+        let settings = self
+            .config
+            .security
+            .scopes
+            .clone()
+            .unwrap_or_default()
+            .settings()
+            .map_err(|e| anyhow::anyhow!("invalid `security.scopes`: {e}"))?;
+        policies
+            .use_scopes(scopes.clone(), settings)
+            .map_err(|e| anyhow::anyhow!("could not attach the stored scopes: {e}"))?;
+        self.scopes = Some((scopes, given));
+        Ok(())
+    }
+
+    /// The stores `security.scopes.store` names, built and attached the first time.
+    #[cfg(feature = "security")]
+    fn configured_scopes(&mut self) -> anyhow::Result<Option<Arc<dyn jenny_core::port::Scopes>>> {
+        use jenny_core::domain::{Membership, Scope};
+        use jenny_security::ScopeStore;
+        if let Some((scopes, _)) = &self.scopes {
+            return Ok(Some(scopes.clone()));
+        }
+        let Some(config) = self.config.security.scopes.clone() else {
+            return Ok(None);
+        };
+        let Some(store) = config.store else {
+            anyhow::bail!(
+                "`security.scopes` names no `store`, and `with_scopes` was not called: set \
+                 `security.scopes.store` (memory, postgres or nats), or call \
+                 `JennyServer::with_scopes`"
+            );
+        };
+        let scopes: Arc<dyn jenny_core::port::Scopes> = match store {
+            ScopeStore::Memory => Arc::new(jenny_core::port::StoreScopes::new(
+                jenny_core::memory::Memory::<Scope>::new(),
+                jenny_core::memory::Memory::<Membership>::new(),
+            )),
+            ScopeStore::Postgres => self.postgres_scopes()?,
+            ScopeStore::Nats => self.nats_scopes()?,
+        };
+        self.attach_scopes(scopes.clone(), false)?;
+        info!(?store, "stored scopes configured");
+        Ok(Some(scopes))
+    }
+
+    #[cfg(all(feature = "security", feature = "persistence"))]
+    fn postgres_scopes(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::Scopes>> {
+        use jenny_core::domain::{Membership, Scope};
+        match self.postgres()? {
+            Some(postgres) => Ok(Arc::new(jenny_core::port::StoreScopes::new(
+                postgres.documents_in::<Scope>(crate::scopes::SCOPES_TABLE),
+                postgres.documents_in::<Membership>(crate::scopes::MEMBERSHIPS_TABLE),
+            ))),
+            None => anyhow::bail!(
+                "`security.scopes.store: postgres` needs `persistence.postgres.url` \
+                 (JENNY__PERSISTENCE__POSTGRES__URL)"
+            ),
+        }
+    }
+
+    #[cfg(all(feature = "security", not(feature = "persistence")))]
+    fn postgres_scopes(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::Scopes>> {
+        anyhow::bail!("`security.scopes.store: postgres` needs jenny's `persistence` feature")
+    }
+
+    #[cfg(all(feature = "security", feature = "messaging"))]
+    fn nats_scopes(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::Scopes>> {
+        use jenny_core::domain::{Membership, Scope};
+        let namespace = self.namespace();
+        match self.nats() {
+            Some(nats) => Ok(Arc::new(jenny_core::port::StoreScopes::new(
+                nats.kv_in::<Scope>(&crate::scopes::scopes_bucket(&namespace)),
+                nats.kv_in::<Membership>(&crate::scopes::memberships_bucket(&namespace)),
+            ))),
+            None => anyhow::bail!(
+                "`security.scopes.store: nats` needs `messaging.nats.url` \
+                 (JENNY__MESSAGING__NATS__URL)"
+            ),
+        }
+    }
+
+    #[cfg(all(feature = "security", not(feature = "messaging")))]
+    fn nats_scopes(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::Scopes>> {
+        anyhow::bail!("`security.scopes.store: nats` needs jenny's `messaging` feature")
+    }
+
+    /// The scope use cases over the stored scopes ([`with_scopes`](Self::with_scopes) or
+    /// `security.scopes.store`), for routes, tasks and handlers of the service's own:
+    /// each write is seen by this replica's authorizer at once. Their events go through
+    /// [`events`](Self::events) with `messaging`, and are logged at `debug` without it
+    /// (a Postgres store with an outbox commits them either way). `None` without scopes.
+    #[cfg(feature = "security")]
+    pub fn scope_admin(&mut self) -> anyhow::Result<Option<jenny_core::scopes::ScopeAdmin>> {
+        let Some(scopes) = self.configured_scopes()? else {
+            return Ok(None);
+        };
+        let mut admin = jenny_core::scopes::ScopeAdmin::new(scopes, self.scope_events()?);
+        if let Some(policies) = &self.policies {
+            admin = admin.with_listener(policies.clone());
+        }
+        Ok(Some(admin))
+    }
+
+    #[cfg(all(feature = "security", feature = "messaging"))]
+    fn scope_events(&mut self) -> anyhow::Result<jenny_core::port::Events> {
+        self.events()
+    }
+
+    #[cfg(all(feature = "security", not(feature = "messaging")))]
+    fn scope_events(&mut self) -> anyhow::Result<jenny_core::port::Events> {
+        Ok(jenny_core::port::Events::new(Arc::new(LoggedEvents)))
     }
 
     /// The signing keys from `security.signed_keys`, for an
@@ -1478,6 +1681,10 @@ impl JennyServer {
             Some(tls) => Some(Tls::load("server.management.tls", tls).await?),
             None => None,
         };
+        // Stored scopes are attached before the policies first load, which check that
+        // their schema declares `Scope`.
+        #[cfg(feature = "security")]
+        let scope_admin = self.scope_admin()?;
         // The policies too: a set that does not load is a startup error.
         #[cfg(feature = "security")]
         if let Some(policies) = &self.policies {
@@ -1552,6 +1759,8 @@ impl JennyServer {
             revocation_store,
             #[cfg(feature = "security")]
             policies,
+            #[cfg(feature = "security")]
+                scopes: _,
         } = self;
         // The list `signed_keys` verifies against, with the store it is loaded from.
         #[cfg(feature = "security")]
@@ -1584,6 +1793,39 @@ impl JennyServer {
             }
             _ => None,
         };
+        // What serves and gates the scopes endpoint group.
+        #[cfg(feature = "security")]
+        let scope_endpoints = match (scope_admin, &authenticator, &authorizer) {
+            (Some(admin), Some(authenticator), Some(authorizer)) => {
+                Some((admin, authenticator.clone(), authorizer.clone()))
+            }
+            (Some(_), _, _) => {
+                if config.server.endpoints.scopes.enabled {
+                    warn!(
+                        "stored scopes are configured but `<framework_path>/scopes` \
+                         (`server.endpoints.scopes`) is not served: that needs \
+                         `with_authenticator` and an authorizer"
+                    );
+                }
+                None
+            }
+            _ => None,
+        };
+        // The authorizer that holds the stored scopes, loaded and kept fresh below.
+        #[cfg(feature = "security")]
+        let scoped = policies.clone().filter(|policies| policies.has_scopes());
+        // Replaced by `with_authorizer`, the server's authorizer judges requests without
+        // them.
+        #[cfg(feature = "security")]
+        if let (Some(scoped), Some(authorizer)) = (&scoped, &authorizer)
+            && !std::ptr::addr_eq(Arc::as_ptr(scoped), Arc::as_ptr(authorizer))
+        {
+            warn!(
+                "stored scopes are attached to the `security.policies` authorizer, but \
+                 `with_authorizer` replaced it as the server's: requests, tasks and handlers \
+                 are judged without the scopes, and their staleness denies nothing"
+            );
+        }
         // What gates the mint endpoint, before the authorizer goes to the consumers.
         #[cfg(feature = "security")]
         let minting = match (&signed_keys, authenticator, authorizer.clone()) {
@@ -1663,6 +1905,10 @@ impl JennyServer {
                 profile: own_profile.is_some(),
                 #[cfg(not(feature = "security"))]
                 profile: false,
+                #[cfg(feature = "security")]
+                scopes: scope_endpoints.is_some(),
+                #[cfg(not(feature = "security"))]
+                scopes: false,
             },
             &rest_adapters
                 .iter()
@@ -1712,6 +1958,14 @@ impl JennyServer {
                 Err(e) => warn!("could not load the revocation list: {e}"),
             }
             checks.push(Arc::new(list.clone()));
+        }
+        // The same for stored scopes: a replica that cannot read them denies every
+        // request, and is not ready, until it can.
+        #[cfg(feature = "security")]
+        if let Some(scoped) = scoped.as_ref() {
+            // A failure is logged inside, and the refresh task tries again.
+            let _ = scoped.refresh_scopes().await;
+            checks.push(Arc::new(jenny_security::ScopesCheck::new(scoped.clone())));
         }
         // Started now, so events committed by the first request go out at once; stopped
         // in `serve` only once the last request is done.
@@ -1767,6 +2021,17 @@ impl JennyServer {
             info!(?interval, "reloading `security.policies`");
             Some((stop, handle))
         });
+        #[cfg(feature = "security")]
+        if let Some(scoped) = scoped {
+            let mut requested = shutdown.subscribe();
+            tokio::spawn(async move {
+                scoped
+                    .keep_scopes_fresh(async move {
+                        let _ = requested.wait_for(|stopping| *stopping).await;
+                    })
+                    .await;
+            });
+        }
         #[cfg(feature = "security")]
         if let Some((list, store)) = revocations {
             let mut requested = shutdown.subscribe();
@@ -1980,6 +2245,15 @@ impl JennyServer {
             place(
                 Group::Profile,
                 crate::profile::router(profiles, authenticator, authorizer, &route),
+            );
+        }
+        #[cfg(feature = "security")]
+        if let (Some((admin, authenticator, authorizer)), Some(prefix)) =
+            (scope_endpoints, path(Group::Scopes))
+        {
+            place(
+                Group::Scopes,
+                crate::scopes::router(admin, authenticator, authorizer, &prefix),
             );
         }
         drop(place);

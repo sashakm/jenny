@@ -7,7 +7,7 @@
 //! | Port | Implementation here |
 //! |---|---|
 //! | [`Authenticator`] | [`AuthenticationConfig`] — OIDC/JWT verification against a JWKS, hashed API-key lookup, [signed API keys](authentication::signed_key) verified in memory, and [client certificates](authentication::certificate) the TLS handshake verified |
-//! | [`Authorizer`] | [`CedarAuthorizer`] — [Cedar](https://www.cedarpolicy.com) policies, optionally validated against a schema, loaded from a [`PolicySource`] such as [`PolicyFiles`] and reloaded, swapped atomically |
+//! | [`Authorizer`] | [`CedarAuthorizer`] — [Cedar](https://www.cedarpolicy.com) policies, optionally validated against a schema, loaded from a [`PolicySource`] such as [`PolicyFiles`] and reloaded, swapped atomically, with stored scopes and memberships as entity parents ([`with_scopes`](CedarAuthorizer::with_scopes), [`ScopesCheck`], ADR-025) |
 //!
 //! An [identity attribute schema](identity) (ADR-024, opt-in) says which attributes a
 //! principal carries and where each comes from: [`IdentityAuthenticator`] wraps any

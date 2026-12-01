@@ -61,7 +61,7 @@
 //! `JENNY__SERVER__MANAGEMENT__ADDRESS=[::]:8081` they move to a port of their own, at
 //! the same paths, and port 8000 answers `/j/…` with 404
 //! (`the_management_listener_takes_the_framework_endpoints` in the test); with
-//! `security`, `/j/jwks.json`, `/j/keys` and `/j/me/profile` stay on 8000.
+//! `security`, `/j/jwks.json`, `/j/keys`, `/j/me/profile` and `/j/scopes` stay on 8000.
 //!
 //! With the `security` feature and `security.signed_keys` set, the notes API wants a
 //! key. The service mints them itself, offline with its own binary or over HTTP, and
@@ -96,6 +96,22 @@
 //!   -H 'content-type: application/json' -d '{"display_name": "Ada"}'   # 200, ETag "1"
 //! curl -X PUT localhost:8000/api/profiles/alice -H "authorization: ApiKey $ADMIN" \
 //!   -H 'content-type: application/json' -d '{"attributes": {"department": "editorial"}}'
+//! ```
+//!
+//! With `security.scopes` too, scopes and memberships live beside the notes as well
+//! (ADR-025). The notes are in `Scope::"notes"` (`policies/entities.json`), and a member
+//! of that scope, or of one nested in it, may read them (`scope-members`); an `Admin`
+//! manages them (`scope-admins`):
+//!
+//! ```sh
+//! curl -X POST localhost:8000/j/scopes -H "authorization: ApiKey $ADMIN" \
+//!   -H 'content-type: application/json' -d '{"id": "notes"}'                 # 201
+//! curl -X POST localhost:8000/j/scopes -H "authorization: ApiKey $ADMIN" \
+//!   -H 'content-type: application/json' -d '{"id": "editorial", "parents": ["notes"]}'
+//! curl -X PUT localhost:8000/j/scopes/editorial/members/ada -H "authorization: ApiKey $ADMIN"
+//! ADA=$(cargo run -q --example basic --features server,security -- \
+//!   --config-path examples/basic/config.yaml keys mint --owner ada --expires 1h)
+//! curl localhost:8000/api/notes -H "authorization: ApiKey $ADA"           # 200 now
 //! ```
 //!
 //! Then poke at it:
@@ -258,6 +274,40 @@ fn profiles(server: &mut JennyServer) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// With `security.scopes` configured, where scopes and memberships live: beside the
+/// notes, as profiles are. The authorizer from `security.policies` then sees them as
+/// entity parents, and `<framework_path>/scopes` manages them (ADR-025).
+#[cfg(feature = "security")]
+fn scopes(server: &mut JennyServer) -> anyhow::Result<()> {
+    use jenny::domain::{Membership, Scope};
+    use jenny::port::StoreScopes;
+    if server.config().security.scopes.is_none() {
+        return Ok(());
+    }
+    #[cfg(feature = "persistence")]
+    if let Some(postgres) = server.postgres()? {
+        let scopes = StoreScopes::new(
+            postgres.documents::<Scope>(),
+            postgres.documents::<Membership>(),
+        );
+        server.with_scopes(scopes)?;
+        return Ok(());
+    }
+    #[cfg(feature = "messaging")]
+    if let Some(nats) = server.nats() {
+        server.with_scopes(StoreScopes::new(
+            nats.kv::<Scope>(),
+            nats.kv::<Membership>(),
+        ))?;
+        return Ok(());
+    }
+    server.with_scopes(StoreScopes::new(
+        Memory::<Scope>::new(),
+        Memory::<Membership>::new(),
+    ))?;
+    Ok(())
+}
+
 /// With `security.signed_keys` configured, every request needs a key: a signed one, or
 /// a hashed one from `applications.my-notes.api_keys`. Cedar decides what it may do.
 /// Without, the API stays open, as in the rest of this example.
@@ -289,6 +339,8 @@ fn security(server: &mut JennyServer, config: &NotesConfig) -> anyhow::Result<Op
     }
     // Before the authenticator is wrapped, which reads them.
     profiles(server)?;
+    // Before `bind` first loads the policies, which then check the schema for `Scope`.
+    scopes(server)?;
     // Without `security.identity`, this is `authentication` itself.
     let authenticator = server.identity_authenticator(Arc::new(authentication));
     // From `security.policies`, with the identity schema; already the server's
