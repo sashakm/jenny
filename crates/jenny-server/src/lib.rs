@@ -22,8 +22,8 @@
 //! - **A management listener** — with `server.management.address`, the framework's
 //!   endpoints move to a port of their own at the same paths, and the API's port
 //!   answers them with 404, all but the groups end users and other services call: `jwks`,
-//!   `keys` and `profile`. Each group (probes, status, metrics, OpenAPI, Swagger, public
-//!   status, and with `security` the JWKS, minting and the caller's profile) is switched on or off, placed and given a path under
+//!   `keys`, `profile` and `scopes`. Each group (probes, status, metrics, OpenAPI, Swagger, public
+//!   status, and with `security` the JWKS, minting, the caller's profile and scope management) is switched on or off, placed and given a path under
 //!   `server.endpoints` ([`EndpointsConfig`]); probes and scrapes are not access-logged by
 //!   default (ADR-020).
 //! - **Signed API keys** — with `security`, signing keys from `security.signed_keys`,
@@ -41,6 +41,13 @@
 //!   sources (`security.identity.userinfo`) and its token introspection for opaque
 //!   tokens (`security.identity.introspection`, `JennyServer::introspection`), each with
 //!   a timeout and a per-token cache.
+//! - **Stored scopes** — with `security`, scopes and memberships (ADR-025) from
+//!   `JennyServer::with_scopes` or `security.scopes.store` (memory, the Postgres tables
+//!   `jenny_scopes`/`jenny_scope_memberships`, the NATS buckets
+//!   `<namespace>-scopes`/`<namespace>-scope-memberships`), attached to
+//!   `JennyServer::policies`, loaded in `bind` and re-read every `refresh_interval`, with
+//!   the `scopes` readiness check, `JennyServer::scope_admin`, and the `scopes` endpoint
+//!   group ([`scopes`]).
 //! - **Scheduling** — [`ScheduledTask`](jenny_core::task::ScheduledTask)s driven in the
 //!   background, each run as `System[<service_name>/tasks]` with the
 //!   [authorizer](JennyServer::with_authorizer) (ADR-033); with `tasks.lease`, each slot
@@ -95,6 +102,8 @@ mod metrics;
 mod openapi;
 #[cfg(feature = "security")]
 pub mod profile;
+#[cfg(feature = "security")]
+pub mod scopes;
 mod server;
 pub mod telemetry;
 pub mod tls;

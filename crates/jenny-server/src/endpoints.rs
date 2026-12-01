@@ -22,6 +22,8 @@ pub(crate) enum Group {
     Keys,
     #[cfg(feature = "security")]
     Profile,
+    #[cfg(feature = "security")]
+    Scopes,
 }
 
 impl Group {
@@ -38,6 +40,8 @@ impl Group {
         Group::Keys,
         #[cfg(feature = "security")]
         Group::Profile,
+        #[cfg(feature = "security")]
+        Group::Scopes,
     ];
 
     /// Served on the API listener unless told otherwise, even with a management
@@ -45,7 +49,7 @@ impl Group {
     fn is_public(self) -> bool {
         match self {
             #[cfg(feature = "security")]
-            Group::Jwks | Group::Keys | Group::Profile => true,
+            Group::Jwks | Group::Keys | Group::Profile | Group::Scopes => true,
             _ => false,
         }
     }
@@ -64,6 +68,8 @@ impl Group {
             Group::Keys => "keys",
             #[cfg(feature = "security")]
             Group::Profile => "profile",
+            #[cfg(feature = "security")]
+            Group::Scopes => "scopes",
         }
     }
 
@@ -82,12 +88,19 @@ impl Group {
             Group::Keys => "/keys",
             #[cfg(feature = "security")]
             Group::Profile => "/me/profile",
+            #[cfg(feature = "security")]
+            Group::Scopes => "/scopes",
         }
     }
 
     /// Whether `path` is a prefix the group serves under, rather than its one route.
     fn is_prefix(self) -> bool {
-        matches!(self, Group::Probes | Group::Swagger)
+        match self {
+            Group::Probes | Group::Swagger => true,
+            #[cfg(feature = "security")]
+            Group::Scopes => true,
+            _ => false,
+        }
     }
 
     fn config(self, server: &HttpConfig) -> &EndpointConfig {
@@ -105,6 +118,8 @@ impl Group {
             Group::Keys => &endpoints.keys,
             #[cfg(feature = "security")]
             Group::Profile => &endpoints.profile,
+            #[cfg(feature = "security")]
+            Group::Scopes => &endpoints.scopes,
         }
     }
 }
@@ -138,6 +153,9 @@ pub(crate) struct Available {
     /// `security`, with stored profiles, an authenticator and an authorizer.
     #[cfg_attr(not(feature = "security"), allow(dead_code))]
     pub profile: bool,
+    /// `security`, with stored scopes, an authenticator and an authorizer.
+    #[cfg_attr(not(feature = "security"), allow(dead_code))]
+    pub scopes: bool,
 }
 
 /// A REST adapter's claim on the API listener's paths.
@@ -298,6 +316,8 @@ pub(crate) fn resolve(
         Group::Keys => available.keys,
         #[cfg(feature = "security")]
         Group::Profile => available.profile,
+        #[cfg(feature = "security")]
+        Group::Scopes => available.scopes,
         _ => true,
     });
 
@@ -419,6 +439,7 @@ mod tests {
         jwks: true,
         keys: true,
         profile: true,
+        scopes: true,
     };
 
     fn managed() -> HttpConfig {
@@ -519,6 +540,7 @@ mod tests {
                 jwks: false,
                 keys: false,
                 profile: false,
+                scopes: false,
             },
             &[],
         )
@@ -720,6 +742,10 @@ mod tests {
             Some(&placed(Api, "/j/me/profile", true))
         );
         assert_eq!(
+            layout.get(Group::Scopes),
+            Some(&placed(Api, "/j/scopes", true))
+        );
+        assert_eq!(
             layout.get(Group::Probes).unwrap().listener,
             Listener::Management
         );
@@ -738,12 +764,14 @@ mod tests {
             jwks: true,
             keys: false,
             profile: false,
+            scopes: false,
             ..EVERYTHING
         };
         let layout = resolve(&HttpConfig::default(), without, &[]).unwrap();
         assert!(layout.get(Group::Jwks).is_some());
         assert!(layout.get(Group::Keys).is_none());
         assert!(layout.get(Group::Profile).is_none());
+        assert!(layout.get(Group::Scopes).is_none());
 
         // And they clash like any other group.
         let err = resolve(&HttpConfig::default(), EVERYTHING, &[notes_at("/j")])
