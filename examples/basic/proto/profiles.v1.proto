@@ -1,0 +1,24 @@
+// Rendered by jenny's ProtoContract from the Dto derives. Do not edit:
+// change the Rust types, then rerun the contract test with UPDATE_PROTO=1.
+syntax = "proto3";
+
+package profiles.v1;
+
+import "google/protobuf/struct.proto";
+
+// What an admin writes: a value per attribute, or `null` to remove it. The `PUT`
+// merges: names left out keep their values, as `UserProfiles::update` does.
+//
+// Free-form maps are `google.protobuf.Struct`s with `protobuf` (ADR-021): their
+// numbers are doubles there, so an integer beyond 2^53 loses precision.
+message ProfileRequest {
+  google.protobuf.Struct attributes = 1 [json_name = "attributes"];
+  google.protobuf.Struct claimed = 2 [json_name = "claimed"];
+}
+
+// The profile as stored.
+message ProfileResponse {
+  string id = 1 [json_name = "id"];
+  google.protobuf.Struct attributes = 2 [json_name = "attributes"];
+  google.protobuf.Struct claimed = 3 [json_name = "claimed"];
+}

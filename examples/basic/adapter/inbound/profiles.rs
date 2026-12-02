@@ -13,6 +13,7 @@
 //! ```
 
 use axum::extract::{Path, State};
+use jenny::Dto;
 use jenny::rest::{ApiResult, Ctx, IfMatch, Json, Routes, Versioned};
 use jenny::security::UserProfiles;
 use serde::{Deserialize, Serialize};
@@ -20,20 +21,28 @@ use serde_json::{Map, Value};
 
 /// What an admin writes: a value per attribute, or `null` to remove it. The `PUT`
 /// merges: names left out keep their values, as `UserProfiles::update` does.
-#[derive(Debug, Deserialize)]
+///
+/// Free-form maps are `google.protobuf.Struct`s with `protobuf` (ADR-021): their
+/// numbers are doubles there, so an integer beyond 2^53 loses precision.
+#[derive(Debug, Default, Deserialize, Dto)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileRequest {
+    #[dto(tag = 1)]
     #[serde(default)]
     attributes: Map<String, Value>,
+    #[dto(tag = 2)]
     #[serde(default)]
     claimed: Map<String, Value>,
 }
 
 /// The profile as stored.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize, Dto)]
 pub struct ProfileResponse {
+    #[dto(tag = 1)]
     id: String,
+    #[dto(tag = 2)]
     attributes: Map<String, Value>,
+    #[dto(tag = 3)]
     claimed: Map<String, Value>,
 }
 

@@ -1,0 +1,27 @@
+// Rendered by jenny's ProtoContract from the Dto derives. Do not edit:
+// change the Rust types, then rerun the contract test with UPDATE_PROTO=1.
+syntax = "proto3";
+
+package notes.v1;
+
+// The notes a note refers to, and the notes that refer to it.
+message LinksResponse {
+  repeated string to = 1 [json_name = "to"];
+  repeated string from = 2 [json_name = "from"];
+}
+
+// A note to create or replace.
+message NoteRequest {
+  string title = 1 [json_name = "title"];
+  // Free text, empty when left out.
+  string body = 2 [json_name = "body"];
+}
+
+// A note as clients read it.
+message NoteResponse {
+  string id = 1 [json_name = "id"];
+  string title = 2 [json_name = "title"];
+  string body = 3 [json_name = "body"];
+  // Archived notes are read-only.
+  bool archived = 4 [json_name = "archived"];
+}

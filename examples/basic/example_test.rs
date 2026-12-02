@@ -1493,3 +1493,38 @@ async fn a_delegate_links_a_template_for_a_member_who_can_then_read() {
     serving.await.unwrap().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The protobuf contract of the notes API, as the DTOs derive it (ADR-021).
+///
+/// It fails when the committed file differs from what the derives render now, and
+/// lists what would break clients. After a deliberate change, rerun it with
+/// `UPDATE_PROTO=1` to rewrite the file, and commit both together.
+#[cfg(feature = "protobuf")]
+#[test]
+fn the_committed_notes_contract_is_current() {
+    use crate::adapter::inbound::rest::{LinksResponse, NoteRequest, NoteResponse};
+
+    jenny::proto::ProtoContract::new("notes.v1")
+        .message::<NoteRequest>()
+        .message::<NoteResponse>()
+        .message::<LinksResponse>()
+        .assert_committed(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/basic/proto/notes.v1.proto"
+        ));
+}
+
+/// The same for the admin profile route, which only exists with `security`.
+#[cfg(all(feature = "protobuf", feature = "security"))]
+#[test]
+fn the_committed_profiles_contract_is_current() {
+    use crate::adapter::inbound::profiles::{ProfileRequest, ProfileResponse};
+
+    jenny::proto::ProtoContract::new("profiles.v1")
+        .message::<ProfileRequest>()
+        .message::<ProfileResponse>()
+        .assert_committed(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/basic/proto/profiles.v1.proto"
+        ));
+}
