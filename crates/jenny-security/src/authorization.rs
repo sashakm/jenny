@@ -466,6 +466,10 @@ struct Snapshot {
     scoped: bool,
     /// The stored scopes and memberships, once loaded.
     scopes: Option<Arc<ScopeIndex>>,
+    /// Declarations an adapter generates (gRPC's `GrpcService` type and one action per
+    /// method, ADR-021), merged into the service's schema whenever one loads, inside the
+    /// namespace when there is one.
+    fragments: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -583,6 +587,41 @@ impl CedarAuthorizer {
             snapshot.identity = Some(schema.clone());
             Ok(())
         })
+    }
+
+    /// Merge `declarations`, in Cedar's schema syntax, into the service's schema whenever
+    /// one loads: what an adapter generates for its own requests, such as gRPC's
+    /// `entity GrpcService in [Resource];` and one action per method (ADR-021), the way
+    /// the identity schema's `User` type is merged. They are put into the
+    /// [namespace](Self::in_namespace) when there is one. Without a schema they are not
+    /// used.
+    ///
+    /// Call it before [`with_schema`](Self::with_schema), or, for an authorizer
+    /// [built from a source](Self::from_source), before its first refresh.
+    pub fn with_schema_fragment(
+        self,
+        declarations: impl Into<String>,
+    ) -> Result<Self, PolicyError> {
+        self.add_schema_fragment(declarations)?;
+        Ok(self)
+    }
+
+    /// [`with_schema_fragment`](Self::with_schema_fragment), for an authorizer that is
+    /// shared already. Fails once a schema is loaded.
+    pub fn add_schema_fragment(&self, declarations: impl Into<String>) -> Result<(), PolicyError> {
+        let _swapping = self.swap.lock().unwrap_or_else(|e| e.into_inner());
+        let current = self.current.load_full();
+        if current.schema.is_some() {
+            return Err(PolicyError::Schema(
+                "a schema fragment must be added before the schema: call it before \
+                 with_schema, and before an authorizer built from a source first loads"
+                    .to_string(),
+            ));
+        }
+        let mut snapshot = Snapshot::clone(&current);
+        snapshot.fragments.push(declarations.into());
+        self.current.store(Arc::new(snapshot));
+        Ok(())
     }
 
     /// Put jenny's entity types (`User`, `Role`, `Action`, and resource kinds without a
@@ -767,6 +806,7 @@ impl CedarAuthorizer {
                 current.namespace.clone(),
                 current.identity.clone(),
                 current.scoped,
+                current.fragments.clone(),
             )?;
             snapshot.scopes = current.scopes.clone();
             let dropped = snapshot.relink();
@@ -1130,6 +1170,7 @@ impl Snapshot {
             loaded: true,
             scoped: false,
             scopes: None,
+            fragments: Vec::new(),
         }
     }
 
@@ -1141,11 +1182,13 @@ impl Snapshot {
         namespace: Option<String>,
         identity: Option<IdentitySchema>,
         scoped: bool,
+        fragments: Vec<String>,
     ) -> Result<Self, PolicyError> {
         let mut snapshot = Self::new(parse_documents(&documents.policies)?);
         snapshot.namespace = namespace;
         snapshot.identity = identity;
         snapshot.scoped = scoped;
+        snapshot.fragments = fragments;
         if let Some(schema) = &documents.schema {
             snapshot.set_schema(schema)?;
         }
@@ -1215,6 +1258,15 @@ impl Snapshot {
         };
         if self.scoped {
             check_scope_types(&described, namespace, self.identity.is_none())?;
+        }
+        for declarations in &self.fragments {
+            let text = match self.namespace.as_deref() {
+                Some(namespace) => format!("namespace {namespace} {{\n{declarations}\n}}"),
+                None => declarations.clone(),
+            };
+            let (fragment, _) = cedar::SchemaFragment::from_cedarschema_str(&text)
+                .map_err(|e| PolicyError::Schema(format!("a generated fragment: {e}\n{text}")))?;
+            fragments.push(fragment);
         }
         let schema = cedar::Schema::from_schema_fragments(fragments)
             .map_err(|e| PolicyError::Schema(e.to_string()))?;
@@ -2963,6 +3015,40 @@ mod tests {
             )
             .await
         );
+    }
+
+    #[tokio::test]
+    async fn a_schema_fragment_is_merged_inside_the_namespace() {
+        let schema = r#"
+            namespace Shop {
+                entity Role;
+                entity User in [Role];
+                entity Adapter;
+                entity Resource in [Adapter];
+            }
+        "#;
+        let fragment = "entity GrpcService in [Resource];\n\
+            action \"/a.v1.B/C\" appliesTo { principal: [User], resource: [GrpcService], \
+            context: { path: String } };";
+        let authorizer = CedarAuthorizer::new(
+            r#"permit (principal, action == Shop::Action::"/a.v1.B/C", resource is Shop::GrpcService);"#,
+        )
+        .unwrap()
+        .in_namespace("Shop")
+        .with_schema_fragment(fragment)
+        .unwrap()
+        .with_schema(schema)
+        .unwrap();
+        let request = AccessRequest::new(
+            "/a.v1.B/C",
+            Resource::new("GrpcService", "a.v1.B").within(
+                Resource::new("Resource", "urn:a:b").within(Resource::new("Adapter", "urn:a")),
+            ),
+        )
+        .with_context("path", "/a.v1.B/C");
+        assert!(allows(&authorizer, &principal("u-1", &[]), request).await);
+        // Once a schema is loaded, a fragment comes too late.
+        assert!(authorizer.add_schema_fragment(fragment).is_err());
     }
 
     #[test]
