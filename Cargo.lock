@@ -1991,6 +1991,7 @@ dependencies = [
  "chrono",
  "futures",
  "jenny-core",
+ "jenny-grpc",
  "jenny-macros",
  "jenny-messaging",
  "jenny-objects",

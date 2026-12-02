@@ -59,7 +59,7 @@ features:
            openapi,protobuf rest,protobuf server,protobuf server,openapi server,swagger-ui server,messaging \
            server,messaging,openapi \
            server,persistence server,graph server,objects server,telemetry-otlp \
-           server,telemetry-prometheus server,security full; do
+           server,telemetry-prometheus server,security grpc grpc,security grpc,persistence full; do
     echo "==> jenny [${f:-none}]"
     cargo check -p jenny --no-default-features ${f:+--features "$f"}
   done
