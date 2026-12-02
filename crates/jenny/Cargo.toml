@@ -59,7 +59,12 @@ full = ["rest", "server", "messaging", "persistence", "graph", "objects", "secur
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
 futures = { workspace = true }
+# Types prost-build generated, the reference the protobuf tests compare against.
+prost = { workspace = true, features = ["derive"] }
+prost-types = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
