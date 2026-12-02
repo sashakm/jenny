@@ -4,7 +4,7 @@
 //! [`JennyServer`] is the composition root. It is deliberately the one crate allowed
 //! to depend on everything: it reads configuration, brings telemetry up, constructs
 //! concrete driven adapters, hands them to use cases, hands those to driving adapters,
-//! and hosts the lot on one axum server (two listeners, with `server.management`). Every other crate points inward; this
+//! and hosts the lot on one axum server (up to three listeners: `server.management`, and with `grpc`, `server.grpc.address`). Every other crate points inward; this
 //! one closes the circle.
 //!
 //! ### What the runtime brings
@@ -97,6 +97,8 @@
 mod config;
 mod context;
 mod endpoints;
+#[cfg(feature = "grpc")]
+mod grpc;
 mod health;
 #[cfg(feature = "security")]
 pub mod keys;
@@ -112,6 +114,9 @@ mod server;
 pub mod telemetry;
 pub mod tls;
 
+#[cfg(feature = "grpc")]
+#[doc(inline)]
+pub use config::GrpcConfig;
 #[cfg(feature = "persistence")]
 #[doc(inline)]
 pub use config::PersistenceConfig;

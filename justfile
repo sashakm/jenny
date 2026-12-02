@@ -26,7 +26,8 @@ features:
   set -euo pipefail
   for f in "" telemetry-otlp telemetry-prometheus telemetry-otlp,telemetry-prometheus \
            persistence persistence,messaging objects objects,persistence security \
-           security,openapi security,persistence security,messaging; do
+           security,openapi security,persistence security,messaging \
+           grpc grpc,persistence grpc,security; do
     echo "==> jenny-server [${f:-none}]"
     cargo check -p jenny-server --no-default-features ${f:+--features "$f"}
   done

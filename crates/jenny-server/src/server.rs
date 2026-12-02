@@ -57,6 +57,8 @@ pub struct JennyServer {
     context: ServerContext,
     telemetry: Option<TelemetryHandle>,
     rest_adapters: Vec<RestAdapter>,
+    #[cfg(feature = "grpc")]
+    grpc_adapters: Vec<jenny_grpc::GrpcAdapter>,
     #[cfg(feature = "messaging")]
     messaging_adapters: Vec<MessagingAdapter>,
     scheduler: TaskScheduler,
@@ -261,6 +263,12 @@ pub struct ServerParts {
     router: Router,
     /// The management listener and what it serves, with `server.management`.
     management: Option<(Bound, Router)>,
+    /// gRPC's own listener and what it serves, with `server.grpc.address`.
+    #[cfg(feature = "grpc")]
+    grpc: Option<(Bound, Router)>,
+    /// Ends the gRPC server streams when the listeners close.
+    #[cfg(feature = "grpc")]
+    grpc_stop: tokio::sync::watch::Sender<bool>,
     shutdown: watch::Sender<bool>,
     shutdown_delay: Duration,
     shutdown_timeout: Duration,
@@ -307,6 +315,17 @@ impl ServerParts {
             .map_err(Into::into)
     }
 
+    /// gRPC's own listener's address, resolved like [`local_addr`](Self::local_addr), or
+    /// `None` without `server.grpc.address`.
+    #[cfg(feature = "grpc")]
+    pub fn grpc_addr(&self) -> anyhow::Result<Option<SocketAddr>> {
+        self.grpc
+            .as_ref()
+            .map(|(listener, _)| listener.local_addr())
+            .transpose()
+            .map_err(Into::into)
+    }
+
     /// A handle that can ask this server to stop.
     pub fn handle(&self) -> ServerHandle {
         ServerHandle(self.shutdown.clone())
@@ -325,6 +344,10 @@ impl ServerParts {
             listener,
             router,
             management,
+            #[cfg(feature = "grpc")]
+            grpc,
+            #[cfg(feature = "grpc")]
+            grpc_stop,
             shutdown,
             shutdown_delay,
             shutdown_timeout,
@@ -355,7 +378,17 @@ impl ServerParts {
             );
             tokio::time::sleep(shutdown_delay).await;
             info!("closing the listener and draining in-flight requests");
+            // Server streams would hold the drain until its timeout: end them now.
+            #[cfg(feature = "grpc")]
+            let _ = grpc_stop.send(true);
         };
+        // gRPC's own listener closes with the API's, and drains beside it.
+        let close_listener = futures::FutureExt::shared(Box::pin(close_listener));
+        #[cfg(feature = "grpc")]
+        let grpc_serving =
+            grpc.map(|(listener, router)| listener.serve(router, close_listener.clone()));
+        #[cfg(not(feature = "grpc"))]
+        let grpc_serving: Option<Serving> = None;
         let mut requested = shutdown.subscribe();
         let deadline = futures::FutureExt::shared(Box::pin(async move {
             let _ = requested.wait_for(|stopping| *stopping).await;
@@ -382,8 +415,15 @@ impl ServerParts {
         #[cfg(not(feature = "messaging"))]
         let consumed = std::future::ready(());
         // In-flight requests, messages and scheduled runs in progress share one deadline.
+        let grpc_served = async move {
+            match grpc_serving {
+                Some(serving) => serving.await,
+                None => Ok(()),
+            }
+        };
         let drain = async move {
-            let (result, _) = tokio::join!(serving, consumed);
+            let (result, _, grpc_result) = tokio::join!(serving, consumed, grpc_served);
+            let result = result.and(grpc_result);
             if let Some(handle) = scheduler {
                 let _ = handle.await;
             }
@@ -594,6 +634,8 @@ impl JennyServer {
             context: ServerContext::new(source),
             telemetry: None,
             rest_adapters: Vec::new(),
+            #[cfg(feature = "grpc")]
+            grpc_adapters: Vec::new(),
             #[cfg(feature = "messaging")]
             messaging_adapters: Vec::new(),
             scheduler: TaskScheduler::default(),
@@ -1609,6 +1651,35 @@ impl JennyServer {
         Ok(self)
     }
 
+    /// Register a gRPC driving adapter (ADR-021).
+    ///
+    /// Its services are served beside REST on the API listener, where a request whose
+    /// `content-type` is `application/grpc…` reaches them before the REST router, or on
+    /// `server.grpc.address` when that is set. Messages larger than
+    /// `server.grpc.max_message_size` (default `server.body_limit`) are refused, unless
+    /// the adapter set its own limit. Fails when another gRPC adapter has the same name;
+    /// `bind` fails when a service is registered twice.
+    ///
+    /// With `security.policies` and a Cedar schema, the `GrpcService` entity type and an
+    /// action per method are merged into the schema when it loads
+    /// ([`GrpcAdapter::cedar_schema`](jenny_grpc::GrpcAdapter::cedar_schema)); the
+    /// service's schema declares `User`, `Resource` and `Adapter`, as for REST.
+    #[cfg(feature = "grpc")]
+    pub fn register_grpc(mut self, adapter: jenny_grpc::GrpcAdapter) -> anyhow::Result<Self> {
+        if self
+            .grpc_adapters
+            .iter()
+            .any(|registered| registered.name() == adapter.name())
+        {
+            anyhow::bail!(
+                "a gRPC adapter named `{}` is registered already",
+                adapter.name()
+            );
+        }
+        self.grpc_adapters.push(adapter);
+        Ok(self)
+    }
+
     /// Register a messaging driving adapter.
     ///
     /// Every subject bound with [`MessagingAdapter::on`] is consumed: at `bind` the
@@ -1840,6 +1911,33 @@ impl JennyServer {
             Some(tls) => Some(Tls::load("server.management.tls", tls).await?),
             None => None,
         };
+        #[cfg(feature = "grpc")]
+        let grpc_tls = match (
+            self.config.server.grpc.address.as_ref(),
+            self.config.server.grpc.tls.as_ref(),
+        ) {
+            (Some(_), Some(tls)) => Some(Tls::load("server.grpc.tls", tls).await?),
+            (None, Some(_)) => anyhow::bail!(
+                "`server.grpc.tls` is set, but `server.grpc.address` is not: TLS on the API \
+                 listener, which gRPC shares by default, is `server.tls`"
+            ),
+            _ => None,
+        };
+        // gRPC's types and actions go into the schema before the policies first load.
+        #[cfg(all(feature = "grpc", feature = "security"))]
+        if let Some(policies) = &self.policies {
+            let methods = self
+                .grpc_adapters
+                .iter()
+                .filter(|adapter| adapter.is_authorized())
+                .flat_map(|adapter| adapter.services().map(|(_, service)| service.clone()))
+                .collect::<Vec<_>>();
+            if let Some(fragment) = jenny_grpc::security::cedar_schema(&methods) {
+                policies
+                    .add_schema_fragment(fragment)
+                    .map_err(|e| anyhow::anyhow!("gRPC's Cedar declarations: {e}"))?;
+            }
+        }
         // Stored scopes are attached before the policies first load, which check that
         // their schema declares `Scope`.
         #[cfg(feature = "security")]
@@ -1882,6 +1980,8 @@ impl JennyServer {
             context: _,
             telemetry,
             mut rest_adapters,
+            #[cfg(feature = "grpc")]
+            grpc_adapters,
             #[cfg(feature = "messaging")]
             messaging_adapters,
             scheduler: _,
@@ -2282,6 +2382,18 @@ impl JennyServer {
                             .collect(),
                     })
                     .collect();
+                #[cfg(feature = "grpc")]
+                adapters.extend(grpc_adapters.iter().map(|adapter| {
+                    AdapterSummary {
+                        name: adapter.name().to_string(),
+                        kind: "grpc",
+                        path: config.server.grpc.address.clone().unwrap_or_default(),
+                        resources: adapter
+                            .services()
+                            .map(|(urn, service)| format!("{urn} {}", service.name))
+                            .collect(),
+                    }
+                }));
                 #[cfg(feature = "messaging")]
                 adapters.extend(messaging_adapters.iter().map(|adapter| AdapterSummary {
                     name: adapter.name().to_string(),
@@ -2446,12 +2558,32 @@ impl JennyServer {
                 .layer(RequestIdLayer)
         };
         let mut router = finish(api, true);
-        // Only the API listener reads forwarded certificates; elsewhere the header is
-        // refused like when disabled.
+        #[allow(unused_mut)]
+        let mut management = management.map(|router| finish(router, false));
+        // gRPC goes before every REST layer, so a call is traced and measured once, as
+        // gRPC; the extensions below are outside it, so both protocols see them.
+        #[cfg(feature = "grpc")]
+        let (grpc_router, grpc_stop) = {
+            let routers = crate::grpc::routers(grpc_adapters, &config.server, &layout, &health)?;
+            router = crate::grpc::steer(routers.api, router);
+            if !routers.management.is_empty() {
+                management =
+                    management.map(|router| crate::grpc::steer(routers.management, router));
+            }
+            let grpc_router = routers.grpc.map(|grpc| {
+                let router = crate::grpc::grpc_only(grpc);
+                match forwarded_client_cert.clone() {
+                    Some(forwarded) => router.layer(axum::Extension(forwarded)),
+                    None => router,
+                }
+            });
+            (grpc_router, routers.stop)
+        };
+        // Only the API listener (and gRPC's own) reads forwarded certificates; elsewhere
+        // the header is refused like when disabled.
         if let Some(forwarded) = forwarded_client_cert {
             router = router.layer(axum::Extension(forwarded));
         }
-        let management = management.map(|router| finish(router, false));
 
         // Both sockets before the server counts as started; if either cannot be bound,
         // neither serves.
@@ -2464,6 +2596,14 @@ impl JennyServer {
                     management_tls,
                 )
                 .await?,
+                router,
+            )),
+            _ => None,
+        };
+        #[cfg(feature = "grpc")]
+        let grpc = match (config.server.grpc.address.as_ref(), grpc_router) {
+            (Some(address), Some(router)) => Some((
+                Bound::bind("server.grpc.address", address, grpc_tls).await?,
                 router,
             )),
             _ => None,
@@ -2526,6 +2666,10 @@ impl JennyServer {
             listener,
             router,
             management,
+            #[cfg(feature = "grpc")]
+            grpc,
+            #[cfg(feature = "grpc")]
+            grpc_stop,
             shutdown,
             shutdown_delay: Duration::from_secs(config.server.shutdown_delay_seconds),
             shutdown_timeout: Duration::from_secs(config.server.shutdown_timeout_seconds),

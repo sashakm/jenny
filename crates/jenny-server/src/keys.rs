@@ -789,6 +789,9 @@ mod tests {
             "p-2",
             "--action",
             "GET",
+            // A gRPC method, by its full path (ADR-021).
+            "--action",
+            "/notes.v1.Notes/Get",
             "--expires",
             "7d",
             "--attr",
@@ -803,7 +806,7 @@ mod tests {
         };
         assert_eq!(mint.owner, "ci");
         assert_eq!(mint.scopes, ["p-1", "p-2"]);
-        assert_eq!(mint.actions, ["GET"]);
+        assert_eq!(mint.actions, ["GET", "/notes.v1.Notes/Get"]);
         assert_eq!(mint.expires, Duration::from_secs(7 * 86400));
 
         assert!(ServerArgs::try_parse_from(["svc", "keys", "mint", "--owner", "ci"]).is_err());

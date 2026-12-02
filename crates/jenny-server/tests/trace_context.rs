@@ -435,3 +435,116 @@ async fn a_jetstream_handler_continues_the_publishers_trace() {
     serving.await.unwrap().unwrap();
     jetstream.delete_stream(&stream).await.unwrap();
 }
+
+#[cfg(feature = "grpc")]
+mod grpc {
+    use super::*;
+    use jenny_grpc::{GrpcAdapter, GrpcResult, GrpcRoutes, State};
+    use jenny_macros::Dto;
+
+    /// A ping.
+    #[derive(Clone, Debug, Default, PartialEq, Dto)]
+    #[dto(krate = ::jenny_core)]
+    pub struct Traced {
+        #[dto(tag = 1)]
+        text: String,
+    }
+
+    async fn echo(State(()): State<()>, _: Context, request: Traced) -> GrpcResult<Traced> {
+        Ok(request)
+    }
+
+    #[derive(Clone)]
+    struct H2(hyper::client::conn::http2::SendRequest<tonic::body::Body>);
+
+    impl tower::Service<http::Request<tonic::body::Body>> for H2 {
+        type Response = http::Response<hyper::body::Incoming>;
+        type Error = hyper::Error;
+        type Future = futures::future::BoxFuture<'static, Result<Self::Response, hyper::Error>>;
+
+        fn poll_ready(
+            &mut self,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), hyper::Error>> {
+            self.0.poll_ready(cx)
+        }
+
+        fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+            let mut sender = self.0.clone();
+            Box::pin(async move { sender.send_request(request).await })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_grpc_call_continues_its_callers_trace_in_a_call_span_and_no_http_one() {
+        exporter();
+        let (traceparent, trace_id, caller_span) = traceparent();
+        let (config, source) = config("GRPC");
+        let adapter = GrpcAdapter::new("traced")
+            .unwrap()
+            .contract(jenny_core::proto::ProtoContract::new("traced.v1").message::<Traced>())
+            .mount(
+                "echo",
+                GrpcRoutes::service("traced.v1.Echo").unary("Echo", echo),
+            )
+            .unwrap();
+        let parts =
+            JennyServer::from_config(config, source, jenny_core::Service::new("traced", "1.0.0"))
+                .unwrap()
+                .register_grpc(adapter)
+                .unwrap()
+                .bind()
+                .await
+                .unwrap();
+        let addr = parts.local_addr().unwrap();
+        let handle = parts.handle();
+        let serving = tokio::spawn(parts.serve());
+
+        let (sender, connection) = hyper::client::conn::http2::handshake(
+            hyper_util::rt::TokioExecutor::new(),
+            hyper_util::rt::TokioIo::new(tokio::net::TcpStream::connect(addr).await.unwrap()),
+        )
+        .await
+        .unwrap();
+        tokio::spawn(connection);
+        let mut client =
+            tonic::client::Grpc::with_origin(H2(sender), "http://localhost".parse().unwrap());
+        client.ready().await.unwrap();
+        let mut request = tonic::Request::new(Traced { text: "hi".into() });
+        request
+            .metadata_mut()
+            .insert(TRACEPARENT, traceparent.parse().unwrap());
+        client
+            .unary::<Traced, Traced, _>(
+                request,
+                http::uri::PathAndQuery::from_static("/traced.v1.Echo/Echo"),
+                tonic_prost::ProstCodec::default(),
+            )
+            .await
+            .unwrap();
+
+        let call = exported(|s| s.span_context.trace_id() == trace_id).await;
+        assert_eq!(
+            call.len(),
+            1,
+            "one span, the call's, and no HTTP request span: {call:?}"
+        );
+        let call = &call[0];
+        assert_eq!(call.name, "traced.v1.Echo/Echo");
+        assert_eq!(call.parent_span_id, caller_span, "a child of the caller");
+        let attribute = |key: &str| {
+            call.attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == key)
+                .map(|kv| kv.value.to_string())
+        };
+        assert_eq!(attribute("rpc.system").as_deref(), Some("grpc"));
+        assert_eq!(attribute("rpc.service").as_deref(), Some("traced.v1.Echo"));
+        assert_eq!(attribute("rpc.method").as_deref(), Some("Echo"));
+        assert_eq!(attribute("rpc.grpc.status_code").as_deref(), Some("0"));
+        assert!(attribute("request_id").is_some());
+
+        handle.shutdown();
+        serving.await.unwrap().unwrap();
+    }
+}
