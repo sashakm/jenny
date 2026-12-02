@@ -385,10 +385,7 @@ pub(crate) struct UntilStopped<T> {
 }
 
 impl<T> UntilStopped<T> {
-    pub(crate) fn new(
-        inner: BoxStream<T>,
-        mut stopping: watch::Receiver<bool>,
-    ) -> Self {
+    pub(crate) fn new(inner: BoxStream<T>, mut stopping: watch::Receiver<bool>) -> Self {
         Self {
             inner: Some(inner),
             stopped: Box::pin(async move {

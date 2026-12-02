@@ -101,9 +101,77 @@ pub fn access_request(resource: &Urn, service: &str, path: &str) -> AccessReques
     AccessRequest::new(path, target).with_context("path", path)
 }
 
+/// The Cedar schema declarations the gate's requests need, for a service whose
+/// policies have a schema: the [`GRPC_SERVICE_KIND`] entity type, in the `Resource` a
+/// REST schema declares already, and one action per method of `services`, which
+/// applies to `User` principals on a `GrpcService` with the context `{ path: String }`.
+///
+/// ```text
+/// entity GrpcService in [Resource];
+/// action "/notes.v1.Notes/Get", "/notes.v1.Notes/Update"
+///   appliesTo { principal: [User], resource: [GrpcService], context: { path: String } };
+/// ```
+///
+/// `jenny-server` merges it into the schema of `security.policies`
+/// (`CedarAuthorizer::add_schema_fragment`), as the identity schema's `User` type is
+/// merged; the service's own schema declares `User`, `Resource` and `Adapter` (see
+/// `docs/data/cedar/http.cedarschema`), and must not declare these itself. `None` when
+/// there are no methods.
+pub fn cedar_schema<'a>(
+    services: impl IntoIterator<Item = &'a jenny_core::proto::ServiceDescriptor>,
+) -> Option<String> {
+    let mut actions: Vec<String> = services
+        .into_iter()
+        .flat_map(|service| {
+            service
+                .methods
+                .iter()
+                .map(|method| format!("{:?}", method.path(service)))
+        })
+        .collect();
+    if actions.is_empty() {
+        return None;
+    }
+    actions.sort();
+    Some(format!(
+        "entity {GRPC_SERVICE_KIND} in [{RESOURCE_KIND}];\naction {}\n  appliesTo {{ \
+         principal: [User], resource: [{GRPC_SERVICE_KIND}], context: {{ path: String }} }};\n",
+        actions.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_schema_declares_the_service_type_and_an_action_per_method() {
+        use jenny_core::proto::{MessageDescriptor, MethodDescriptor, ServiceDescriptor};
+        static EMPTY: MessageDescriptor = MessageDescriptor {
+            name: "Empty",
+            doc: &[],
+            fields: &[],
+            oneof: None,
+            reserved_numbers: &[],
+            reserved_names: &[],
+        };
+        let method = |name: &str| MethodDescriptor {
+            name: name.to_string(),
+            input: &EMPTY,
+            output: &EMPTY,
+            client_streaming: false,
+            server_streaming: false,
+        };
+        let mut service = ServiceDescriptor::new("notes.v1.Notes");
+        service.methods = vec![method("Update"), method("Get")];
+        assert_eq!(
+            cedar_schema([&service]).unwrap(),
+            "entity GrpcService in [Resource];\naction \"/notes.v1.Notes/Get\", \
+             \"/notes.v1.Notes/Update\"\n  appliesTo { principal: [User], resource: \
+             [GrpcService], context: { path: String } };\n"
+        );
+        assert!(cedar_schema([&ServiceDescriptor::new("a.B")]).is_none());
+    }
 
     #[test]
     fn the_method_path_is_the_action_on_the_service_in_its_resource() {

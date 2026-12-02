@@ -161,6 +161,17 @@ impl GrpcAdapter {
             .map(|mounted| (&mounted.resource, &mounted.descriptor))
     }
 
+    /// The Cedar declarations of this adapter's methods: see
+    /// [`security::cedar_schema`](crate::security::cedar_schema).
+    pub fn cedar_schema(&self) -> Option<String> {
+        crate::security::cedar_schema(self.services.iter().map(|mounted| &mounted.descriptor))
+    }
+
+    /// Whether calls are gated on an authorizer.
+    pub fn is_authorized(&self) -> bool {
+        self.authorization.is_some()
+    }
+
     pub(crate) fn into_parts(
         self,
     ) -> (
