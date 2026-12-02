@@ -127,17 +127,24 @@ pub(crate) mod utils;
 ///   is not an `Option` and has no serde default: proto3 cannot tell it from a default
 ///   Rust has no value for. A oneof with no member set is an error too. Decoding starts
 ///   from `Default`, so a message needs it, and so does a unit enum used as a plain
-///   field.
+///   field; an enum with data needs a hand-written one. That `Default` must give every
+///   field proto3's zero value (what `#[derive(Default)]` does): a zero is left off the
+///   wire, so the decoder's starting value is what arrives. For the same reason
+///   `#[serde(default = "path")]` is refused.
 /// - **Serde options** the contract cannot describe do not compile: supported are, on the
 ///   container, `rename_all`, `default`, `deny_unknown_fields`, `rename`, `bound`,
 ///   `crate` and `expecting`; on fields `rename`, `default`, `skip`,
-///   `skip_serializing_if`, `alias`, `bound` and `borrow`; on variants `rename` and
-///   `alias`. `rename` and `rename_all` must name both directions the same.
+///   `skip_serializing_if`, `alias`, `bound` and `borrow`; on variants `rename`,
+///   `alias` and `bound`. `rename` and `rename_all` must name both directions the same.
+///   `skip_serializing_if` must only skip what proto3 would read back as the same value
+///   (`Option::is_none`, `Vec::is_empty`, a zero): a proto3 JSON reader takes a missing
+///   field as its zero.
 /// - Generic types, and enums with unit and data variants mixed, are refused.
 ///
 /// serde writes `Vec<u8>` as an array of numbers where proto3 JSON expects base64, and
 /// 64-bit integers as numbers where proto3 JSON writes strings (it reads both); JSON
-/// clients of such fields should know.
+/// clients of such fields should know. A `DateTime` outside the years 1 to 9999 encodes,
+/// but no proto3 parser, jenny's included, accepts it.
 ///
 /// [`ProtoContract`]: https://docs.rs/jenny/latest/jenny/proto/struct.ProtoContract.html
 #[proc_macro_derive(Dto, attributes(dto))]

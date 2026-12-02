@@ -83,8 +83,9 @@
 //! | `telemetry-otlp` / `telemetry-prometheus` | telemetry backends (imply `server`); logs reach Loki over OTLP |
 //! | `full` | every adapter and the runtime |
 
-/// One set of field constraints on an inbound DTO; a `Validate` impl and — with the
-/// `openapi` feature — a `utoipa::ToSchema` out of it.
+/// One set of field constraints on a DTO, struct or enum; a `Validate` impl, with the
+/// `openapi` feature a `utoipa::ToSchema`, and with `protobuf` a `prost::Message` and
+/// its descriptor (ADR-021) out of it.
 ///
 /// Deliberately for adapter DTOs only. See the derive's own documentation for why the
 /// domain keeps smart constructors instead.

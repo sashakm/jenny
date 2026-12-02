@@ -1138,8 +1138,9 @@ fn proto_struct(container: &Container, model: &[FieldModel]) -> darling::Result<
                 } else {
                     if required_bit == 64 {
                         return Err(darling::Error::custom(
-                            "with protobuf, a Dto has at most 64 fields that are neither an \
-                             Option nor a repeated field or map without a serde default",
+                            "with protobuf, a Dto has at most 64 singular fields that are not an \
+                             Option and have no serde default; make the rest Options, or \
+                             give them `#[serde(default)]`",
                         )
                         .with_span(name));
                     }
@@ -1418,6 +1419,14 @@ fn proto_oneof(container: &Container, model: &[VariantModel]) -> darling::Result
                 darling::Error::custom(format!(
                     "with protobuf, the variant's field name `{name}` clashes with the oneof, \
                      which is named after the enum"
+                ))
+                .with_span(variant.ident),
+            );
+        }
+        if let Some((other, _)) = names.iter().find(|(_, known)| *known == name) {
+            errors.push(
+                darling::Error::custom(format!(
+                    "with protobuf, the variant's field name `{name}` is already `{other}`'s"
                 ))
                 .with_span(variant.ident),
             );

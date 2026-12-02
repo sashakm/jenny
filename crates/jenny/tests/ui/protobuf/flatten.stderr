@@ -1,4 +1,4 @@
-error: with protobuf, `#[serde(flatten)]` is not supported: the .proto could not describe the JSON it produces. Supported serde options: on the container `rename_all`, `default`, `deny_unknown_fields`, `rename`, `bound`, `crate`, `expecting`; on fields `rename`, `default`, `skip`, `skip_serializing_if`, `alias`, `bound`, `borrow`; on variants `rename`, `alias`
+error: with protobuf, `#[serde(flatten)]` is not supported: the .proto could not describe the JSON it produces. Supported serde options: on the container `rename_all`, `default`, `deny_unknown_fields`, `rename`, `bound`, `crate`, `expecting`; on fields `rename`, `default` (without a path), `skip`, `skip_serializing_if`, `alias`, `bound`, `borrow`; on variants `rename`, `alias`, `bound`
   --> tests/ui/protobuf/flatten.rs:15:13
    |
 15 |     #[serde(flatten)]

@@ -8,6 +8,7 @@
 
 use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
+use syn::spanned::Spanned;
 use syn::{Attribute, LitStr, Token};
 
 /// Container options protobuf can express: they change no field's shape or name, or
@@ -42,8 +43,8 @@ const VARIANT_SUPPORTED: &[&str] = &["rename", "alias", "bound"];
 /// and error messages.
 pub(crate) const SUPPORTED_SUMMARY: &str = "on the container `rename_all`, `default`, \
      `deny_unknown_fields`, `rename`, `bound`, `crate`, `expecting`; on fields `rename`, \
-     `default`, `skip`, `skip_serializing_if`, `alias`, `bound`, `borrow`; on variants \
-     `rename`, `alias`";
+     `default` (without a path), `skip`, `skip_serializing_if`, `alias`, `bound`, `borrow`; on variants \
+     `rename`, `alias`, `bound`";
 
 /// Container-level serde options.
 #[derive(Default)]
@@ -111,6 +112,13 @@ fn member(attrs: &[Attribute], supported: &[&str]) -> syn::Result<SerdeField> {
                 options.rename = names.deserialize.or(options.rename.take());
             } else if meta.path.is_ident("default") {
                 options.default = true;
+                // `default = "path"`: a missing field takes a value protobuf decoding,
+                // which starts from proto3's zero values, would not give it.
+                if meta.input.peek(Token![=]) {
+                    options
+                        .unsupported
+                        .push(("default = \"…\"".to_string(), meta.path.span()));
+                }
                 skip(&meta)?;
             } else if meta.path.is_ident("skip") || meta.path.is_ident("skip_deserializing") {
                 options.skip = true;
@@ -230,7 +238,10 @@ mod tests {
         assert!(parsed.default);
         assert!(!parsed.skip);
         assert_eq!(parsed.rename, None);
-        assert_eq!(unsupported(&parsed.unsupported), vec!["with", "flatten"]);
+        assert_eq!(
+            unsupported(&parsed.unsupported),
+            vec!["default = \"…\"", "with", "flatten"]
+        );
 
         let parsed_container = container(&[
             parse_quote!(#[serde(deny_unknown_fields, rename_all = "camelCase")]),
