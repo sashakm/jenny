@@ -30,10 +30,10 @@ mod contract;
 pub mod descriptor;
 pub mod json;
 
-pub use contract::{Incompatible, ProtoContract};
+pub use contract::{ContractError, Incompatible, ProtoContract};
 pub use descriptor::{
     EnumDescriptor, EnumValueDescriptor, FieldDescriptor, FieldType, Label, MessageDescriptor,
-    Scalar, WellKnown,
+    MethodDescriptor, Scalar, ServiceDescriptor, WellKnown,
 };
 pub use prost::Message;
 
