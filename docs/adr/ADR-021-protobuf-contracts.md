@@ -1,7 +1,7 @@
 # ADR-021: Protobuf Contracts, over gRPC, Binary HTTP and JSON
 
-**Status:** Proposed
-**Date:** 2026-11-20
+**Status:** Accepted — not implemented: the derive, `ProtoContract` and the contract check are built by #16, `Body<T>` by #17, `jenny-grpc` and `cargo jenny proto` by #18
+**Date:** 2026-11-20 (accepted 2026-12-02)
 
 ## Context
 
@@ -22,7 +22,7 @@ adapter speak whichever protocol it wants:
 jenny is Rust-first, and a service's implementation interface should be the same
 whichever of these it enables.
 
-## Proposal
+## Decision
 
 ### `#[derive(Dto)]` stays, and the features decide what it emits
 
@@ -49,14 +49,19 @@ the types exist already, so only the contract has to be derived.
 
 A `build.rs` runs before the crate it builds is compiled, so it cannot collect what that
 crate's derives emit. Nothing needs it to. The derive implements `prost::Message`
-directly, so the Rust side never needs generated code, and the encoding needs no
-`protoc`. Whether that goes through prost's public `encoding` module or by expanding to
-prost's own derive is for a spike to settle. The first ties jenny to a module prost
-documents as meant for generated code.
+directly, through prost's public `::prost::encoding` module, so the Rust side never
+needs generated code, and the encoding needs no `protoc`. That ties jenny to a module
+prost documents as meant for generated code, which is the price of keeping the DTO the
+service's own type (Decisions, 1). Expanding to prost's own derive was the alternative,
+and a shadow struct (a generated twin of the DTO with conversions both ways) was
+rejected: it doubles every type and puts a copy on every call.
 
-The `.proto` file is an export, assembled from the descriptors the derives register, as
-the OpenAPI document is assembled from `utoipa` schemas today. A test, or
-`cargo jenny proto`, writes it, and the same descriptors answer gRPC reflection.
+The `.proto` file is an export, assembled from the message descriptors the derives emit
+and the service descriptors the builders below register, as the OpenAPI document is
+assembled from `utoipa` schemas today. Registration is explicit, as the OpenAPI
+document's `components(schemas(…))` are: the service lists its messages and services on
+a `ProtoContract`, which names the package (`ProtoContract::new("notes.v1")`). A test,
+or `cargo jenny proto`, writes it, and the same descriptors answer gRPC reflection.
 
 ### The contract is still a contract
 
@@ -75,9 +80,9 @@ derived, but it is reviewed and guarded like a hand-written one.
 
 ### JSON is serde's, made to match the schema
 
-The JSON path stays serde. ADR-014's JSON Patch machinery (`jenny_rest::Json`,
-`serde_ignored`, the `PUT` body as the allowlist) therefore works unchanged. To make that
-JSON the schema's JSON:
+The JSON path stays serde. `Body<T>` (below) takes over ADR-014's JSON Patch machinery
+from `jenny_rest::Json`: `serde_ignored`, and the `PUT` body as the allowlist. To make
+that JSON the schema's JSON:
 
 - The derive writes serde's field names into the `.proto` as `json_name`, so a proto3
   JSON parser in another language reads exactly what serde writes.
@@ -86,6 +91,10 @@ JSON the schema's JSON:
   string, `DateTime<Utc>` a `google.protobuf.Timestamp`. Unit enums become protobuf
   enums with a `…_UNSPECIFIED = 0` first value, which decodes as an error. Enums with
   data become `oneof`s.
+- Free-form JSON maps onto protobuf's well-known types: `serde_json::Value` is a
+  `google.protobuf.Value`, and `serde_json::Map<String, Value>` (the stored-profile
+  attribute maps of ADR-024) a `google.protobuf.Struct`. Their proto3 JSON is plain JSON, so serde's output
+  still matches the schema. Numbers become doubles, as `Struct` defines.
 - A serde attribute the schema cannot express (`flatten`, untagged enums) is a compile
   error under `protobuf`, not ignored as it is today. A mismatch here would break the
   contract silently.
@@ -96,12 +105,14 @@ rules. That is optional and later.
 
 ### One extractor, every encoding
 
-`jenny-rest` gets a body extractor and responder that negotiates by `Content-Type` and
-`Accept`: JSON always, and `application/protobuf` when the feature is on. Any other body
+`jenny-rest` gets a body extractor and responder, `jenny_rest::Body<T>`, that replaces
+`jenny_rest::Json<T>` and negotiates by `Content-Type` and `Accept`: JSON always, and
+`application/protobuf` when the feature is on. Any other body
 is 415, and an `Accept` that matches neither is 406. A handler written against it today
 serves protobuf tomorrow without a change. `Dto` then applies to response types too,
 not only inbound ones, since a response must encode as well. Validation is not run on the
-way out.
+way out. Protobuf has no top-level arrays or scalars, so list and create responses are
+messages (wrapper DTOs), and the gRPC methods reuse them.
 
 ### gRPC services through a builder
 
@@ -123,21 +134,25 @@ keeps macros from doing. The builder registers each method's descriptor, so the 
 | Concern | gRPC |
 |---|---|
 | request id | `x-request-id` metadata, minted when absent |
-| authentication | `authorization` metadata, through the same `Authenticator` port |
-| authorization | the Cedar gate asks about `Method::"/notes.v1.Notes/Get"` inside the service's resource and adapter URNs, as ADR-011 does for routes |
-| failures | `DomainError` → `tonic::Status`, decided once as `Problem` is for HTTP: `NotFound` → `NOT_FOUND`, `Invalid` → `INVALID_ARGUMENT`, `Conflict` → `ALREADY_EXISTS` or `ABORTED`, `Stale` → `FAILED_PRECONDITION`, `Internal` → `INTERNAL` with the detail logged, never sent |
-| health | `grpc.health.v1` answered from the same `HealthCheck`s, an endpoint group of ADR-020 |
-| reflection | from the registered descriptors, an endpoint group of ADR-020 |
+| authentication | `authorization` metadata, or a client certificate, lifted by the same protocol-neutral code as REST's (Decisions, 8), through the same `Authenticator` port |
+| authorization | the Cedar gate asks about action `Action::"/notes.v1.Notes/Get"` (the full method path) on resource `GrpcService::"notes.v1.Notes"` in `Resource::"urn:shop:notes"` in `Adapter::"urn:shop"`, as ADR-011 does for routes (Decisions, 9) |
+| failures | `DomainError` → `tonic::Status`, decided once as `Problem` is for HTTP, by the table in `jenny_core::domain::error`: `NotFound` → `NOT_FOUND`, `Invalid` → `INVALID_ARGUMENT`, `Unauthenticated` → `UNAUTHENTICATED`, `Forbidden` → `PERMISSION_DENIED`, `Conflict` → `ABORTED`, `Stale` → `FAILED_PRECONDITION`, `Internal` → `INTERNAL` with the detail logged, never sent; `AuthenticationError::Unavailable` → `UNAVAILABLE` |
+| health | `grpc.health.v1` answered from the same `HealthCheck`s, the `grpc_health` endpoint group of ADR-020 |
+| reflection | from the registered descriptors, the `grpc_reflection` endpoint group of ADR-020, off by default |
+| observability | ADR-026's rows: a call duration histogram, the authentication refusal counters, trace context from `traceparent`/`tracestate` metadata (Decisions, 12) |
 
 An expected version travels as a field (`expected_version`), not as metadata. gRPC has
 no conditional-request semantics of its own, and a field shows up in the contract.
 Listings take REST's filter syntax (ADR-010) in a string field, parsed by the same code
 into the same `Criteria`.
 
-REST and gRPC share a listener by default, routed by `content-type: application/grpc`.
-That takes HTTP/2: h2c inside a cluster, or ALPN `h2`, which a `server.tls` listener
-offers (ADR-023). `server.grpc.address` gives gRPC a port of its own, for load balancers and
-ingresses that need one.
+REST and gRPC share the API listener by default, routed by
+`content-type: application/grpc*` (`application/grpc`, `application/grpc+proto`). That
+takes HTTP/2: h2c on a plain listener, which `jenny-server` already accepts beside
+HTTP/1.1 since it builds axum with `http2`, or ALPN `h2` on a `server.tls` listener, which
+offers `h2` and `http/1.1` (ADR-023). `server.grpc.address` gives gRPC a listener of its
+own, for load balancers and ingresses that need one, with its own `server.grpc.tls`, as
+`server.management.tls` works for the management listener.
 
 ### Where proto-first still applies
 
@@ -147,14 +162,71 @@ ingresses that need one.
   Such a service uses tonic's generated server directly, inside an adapter of its own,
   and still calls its use cases.
 
-## Open questions
+## Decisions
 
-- Does the derive generate prost's encoding itself, or expand to prost's derive? (The
-  spike.)
-- Should event payloads (ADR-006) be protobuf too, from the same derive, so consumers in
-  other languages share the contract?
-- Package names and versions (`notes.v1`): one per service, set in configuration, or one
-  per resource?
+The questions this ADR left open, and what the series (#16 to #18) builds, as answered on
+acceptance:
+
+1. **Encoding.** The derive implements `prost::Message` directly, through
+   `::prost::encoding`. #16 opens with a spike that confirms this. If the spike fails,
+   #16 stops and this decision is reopened. A shadow struct is rejected.
+2. **Package.** One package per service, set in code (`ProtoContract::new("notes.v1")`),
+   never in configuration. The committed `.proto` must not depend on deployment
+   configuration, or the contract check would compare against a file that changes per
+   environment. One package per resource was rejected as more versions to keep in step
+   for no gain a service can use.
+3. **Registration.** Explicit, the way OpenAPI schemas are registered. No `inventory`
+   and no linker tricks: they are platform-dependent, and an explicit list is what the
+   OpenAPI document already asks of a service.
+4. **Event payloads** (ADR-006) stay JSON for now. Protobuf payloads from the same
+   derive come later (*Not built yet*).
+5. **Free-form JSON.** `serde_json::Value` maps to `google.protobuf.Value`, and
+   `serde_json::Map<String, Value>` to `google.protobuf.Struct`. Their proto3 JSON is
+   plain JSON, so serde's output still matches the schema. Numbers become doubles, as
+   `Struct` defines.
+6. **One body type.** `jenny_rest::Body<T>` replaces `jenny_rest::Json<T>`. Protobuf has
+   no top-level arrays or scalars, so list and create responses are messages (wrapper
+   DTOs), which the gRPC methods reuse.
+7. **Transport.** gRPC is h2c on a plain listener, and HTTP/2 through ALPN `h2` on a
+   `server.tls` listener (ADR-023). REST and gRPC share the API listener, routed by
+   `content-type: application/grpc*`. `server.grpc.address` gives gRPC a listener of its
+   own, with its own `server.grpc.tls`, as `server.management.tls` works.
+8. **Credentials.** The lifting of credentials from a request (today
+   `jenny_rest::security::credentials_from_request`) moves to `jenny-core` as
+   protocol-neutral code with no `http` types (ADR-001): the `Authorization` schemes,
+   forwarded client certificates from `trusted_proxies`, the connection's certificate,
+   their precedence, and the refusal reasons ADR-026 counts (`missing`, `malformed`,
+   `untrusted_proxy`). It takes the header values as strings, the peer address and the
+   connection's `ClientCertificate`, so the forwarded-header parsing (and its small
+   dependencies: `base64`, `ipnet`, `percent-encoding`) moves into `jenny-core` with it.
+   REST and gRPC both call it, so the two cannot drift apart. A gRPC listener of its own
+   (`server.grpc.address`) applies the same `server.forwarded_client_cert` settings as
+   the API listener, since an ingress forwards a certificate the same way whatever the
+   protocol. Copying it into `jenny-grpc` was rejected for exactly that drift; `jenny-grpc`
+   depending on `jenny-rest` is ruled out by ADR-002.
+9. **Authorization.** A gRPC call asks Cedar about action `Action::"/notes.v1.Notes/Get"`
+   (the full method path) on resource `GrpcService::"notes.v1.Notes"`, within the
+   `Resource` and `Adapter` URNs, as ADR-011 does for routes: the schema gains
+   `entity GrpcService in [Resource]` beside `Route`. `Service` was rejected as the type,
+   because ADR-023 already uses `Service::"<service_name>"`, with no parents, for the
+   whole service in `mint-key` and `revoke-key`; sharing it would widen any policy on
+   `resource is Service` to every gRPC method. A `GrpcRoutes` service mounted under
+   the same resource name as a REST `Routes` group shares its `Resource` entity, so
+   `resource in Resource::"urn:…"` policies and ADR-025 scopes cover both protocols. A
+   signed key's `actions` (ADR-023) can name single methods.
+10. **Failures.** `DomainError` → `tonic::Status` follows the table in
+    `jenny_core::domain::error` (`Conflict` → `ABORTED`, `Unauthenticated` →
+    `UNAUTHENTICATED`, `Forbidden` → `PERMISSION_DENIED`).
+    `AuthenticationError::Unavailable` (ADR-024) → `UNAVAILABLE`.
+11. **Endpoint groups.** `grpc_health` (`grpc.health.v1`) and `grpc_reflection` are
+    ADR-020 groups that choose a listener but not a path: gRPC fixes a method's path.
+    Reflection is off by default, since it hands out the whole contract.
+12. **Observability.** gRPC calls get the ADR-026 rows: a call duration histogram,
+    `rpc.server.call.duration` (the current OpenTelemetry semantic-conventions name,
+    not ADR-026's earlier `rpc.server.duration`), whose labels come from the registered
+    services and methods and the status code, the authentication refusal counters, and
+    W3C trace context from `traceparent`/`tracestate` metadata through
+    `jenny_core::trace`.
 
 ## Consequences
 
@@ -166,3 +238,21 @@ ingresses that need one.
   adds a contract check to the test suite.
 - `#[derive(Dto)]` grows from validation and OpenAPI into the definition of a wire
   contract, so its mapping rules need the same care the Cedar gate gets.
+- Every REST handler that takes or returns `jenny_rest::Json<T>` moves to `Body<T>`, and
+  a list or create endpoint that answered a bare array answers a wrapper message: a
+  breaking change for services, and for clients of those endpoints.
+- Credential lifting becomes core code that both driving adapters share, so a new
+  credential source or refusal reason is added once.
+- One Cedar policy can cover a resource over REST and gRPC, since both share its
+  `Resource` entity; a policy that names a REST action (`Action::"GET"`) does not cover
+  the gRPC methods, which are actions of their own.
+
+## Not built yet
+
+- Client and bidirectional streaming; the series builds unary and server-streaming methods.
+- gRPC-Web (ADR-028).
+- Protobuf event payloads (ADR-006; Decisions, 4).
+- protovalidate annotations from the derive's validation constraints.
+- Proto-first outbound clients (*Where proto-first still applies*).
+- Protobuf in `jenny-client` (ADR-028).
+- Ending server streams when a credential expires (ADR-022, #51).

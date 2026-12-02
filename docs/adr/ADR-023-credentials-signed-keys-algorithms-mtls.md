@@ -259,7 +259,9 @@ connected.
 means "the transport verified this". `jenny-rest`'s `Authentication` layer uses it only
 when the request has no `Authorization` header: a header always wins, and a malformed one
 is still refused rather than falling back to the certificate
-(`credentials_from_request`). `AuthenticationConfig::with_certificates_enabled(
+(`credentials_from_request`; after #18 the lifting is protocol-neutral code in
+`jenny-core` that REST and gRPC both call, ADR-021 Decisions, 8).
+`AuthenticationConfig::with_certificates_enabled(
 CertificateAuthConfig)` turns it into a principal: the id from `principal_id`
 (`uri_san_or_common_name`, the default, so a SPIFFE id; or `uri_san`, `dns_san`,
 `email_san`, `common_name`, `subject`), refused without one; the attributes `subject`
