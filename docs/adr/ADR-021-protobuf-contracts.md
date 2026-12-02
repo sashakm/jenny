@@ -1,7 +1,7 @@
 # ADR-021: Protobuf Contracts, over gRPC, Binary HTTP and JSON
 
-**Status:** Accepted — not implemented: the derive, `ProtoContract` and the contract check are built by #16, `Body<T>` by #17, `jenny-grpc` and `cargo jenny proto` by #18
-**Date:** 2026-11-20 (accepted 2026-12-02)
+**Status:** Accepted — the derive and contract are built (#16); REST negotiation (`Body<T>`, #17) and gRPC (`jenny-grpc`, `cargo jenny proto`, #18) are not yet
+**Date:** 2026-11-20 (accepted 2026-12-02; derive and contract built 2026-12-02)
 
 ## Context
 
@@ -228,6 +228,83 @@ acceptance:
     W3C trace context from `traceparent`/`tracestate` metadata through
     `jenny_core::trace`.
 
+## As built (#16)
+
+### The spike
+
+A hand-written `prost::Message` for plain Rust types, calling `::prost::encoding` the
+way prost-derive's expansion does, round-trips with what prost-build 0.14 generates from
+the equivalent `.proto`, in both directions: a nested message, `optional`, packed and
+message `repeated`, `map`, `google.protobuf.Timestamp` and an enum without a zero value
+(`crates/jenny/tests/protobuf_spike_test.rs`). Decision 1 holds.
+
+The spike also showed what the decision costs. prost 0.14 marks the `encoding` module
+`#[doc(hidden)]` ("only for prost internal use"), and so are `Message::encode_raw` and
+`merge_field`, so no hand-written `Message` avoids hidden items. `DecodeError::new`, the
+only way to report an error of one's own, is deprecated since 0.14.2 and announced for
+removal in prost's next breaking release. Proceeding was decided with that known, under
+two guards: every call into those items is in one module, `jenny_core::proto::codec`
+(re-exported hidden as `jenny_core::proto::__private`), so an upgrade is fixed in one
+place; and the reference types prost-build generated (protox, no `protoc`, committed
+under `crates/jenny/tests/protobuf/`) are decoded from and encoded into by the tests, so
+an upgrade that changes the wire says so. prost 0.15 needs a look at `DecodeError::new`.
+
+### Where things live
+
+- `jenny_core::proto`, behind `jenny-core`'s `protobuf` feature: the descriptors
+  (`MessageDescriptor`, `FieldDescriptor`, `EnumDescriptor`, plain `'static` data,
+  nested types reached through function pointers), `ProtoMessage`, `ProtoEnum`, and
+  `ProtoContract`. It sits outside `domain` and `port`; prost is a dependency of the
+  core only with the feature. A support crate of the macros was the alternative, and
+  lost: the emitted code needs a path every service already has, and `jenny_core` is
+  reached through `#[dto(krate = …)]` like `Validate`.
+- The derive emits only `#krate::proto::…` paths, and `jenny::proto` re-exports prost's
+  `Message`. A service needs no direct `prost` or `prost-types` dependency, so it cannot
+  pick a second major (the `utoipa` rule does not repeat here).
+- The facade's `protobuf` feature turns on `jenny-macros/protobuf` and
+  `jenny-core/protobuf` together; `full` includes it.
+- Well-known types are encoded by hand (`Value`, `Struct`, `ListValue`, `Timestamp`)
+  and decoded through `prost-types`, whose generated code applies prost's recursion
+  limit to a deeply nested `Value`.
+
+### Mapping rules decided while building
+
+- **Field types** follow the field's syntax: `Option<T>`, `Vec<T>` (but `Vec<u8>` is
+  `bytes`) and `HashMap`/`BTreeMap` give the label; the element's protobuf type comes
+  from a hidden trait, `ProtoValue`, so an unsupported type is a compile error at the
+  field that names it and lists what is supported.
+- **Presence.** Decoding starts from `Default`, as prost's does, so a message needs one.
+  A field that is not an `Option`, has no serde default and holds a type whose proto3
+  default Rust cannot represent (an enum's 0, an empty string as a UUID) or that serde
+  would refuse to find missing (a message, a `Timestamp`, a `Struct`) must arrive;
+  otherwise decoding fails naming the field. A missing `Value` is `null`, as serde
+  reads it. A oneof with no member set is an error.
+- **Enum values are named as serde names the variants**, since proto3 JSON writes enums
+  by name: serde's JSON then is the contract's JSON. The cost is C++-style scoping:
+  value names must be valid identifiers and unique across the package's enums, which
+  `ProtoContract` checks. `<ENUM>_UNSPECIFIED = 0` is added first.
+- **An enum with data** is a message of its own whose fields are all in one oneof,
+  named after the enum in snake case, each variant a member named after it. serde's
+  externally tagged JSON (`{"Circle": {…}}`) is that message's proto3 JSON. Unit and
+  data variants mixed, and serde's other representations, are refused.
+- **Serde options** are allowlisted (`serde_attrs.rs`); everything else is a compile
+  error under `protobuf`, and `rename`/`rename_all` must name both directions alike.
+- Generic DTOs are refused: a message has one name.
+- Known JSON divergences, documented on the derive: serde writes `Vec<u8>` as an array
+  of numbers where proto3 JSON uses base64, and 64-bit integers as numbers where proto3
+  JSON writes strings (and reads both). `Value` numbers are doubles; an integral double
+  within 2^53 decodes as an integer.
+
+### The contract
+
+`ProtoContract::new("notes.v1").message::<T>()` collects transitively and panics on
+two types with one name. `render()` writes the file: definitions sorted by name, fields
+by number, every field's `json_name`, doc comments as comments, `reserved` lines.
+`check_compatible(committed)` reads only what `render` writes and lists breaking
+changes; `assert_committed(path)` is the test, with `UPDATE_PROTO=1` to rewrite the
+file. `examples/basic/proto/notes.v1.proto` (and `profiles.v1.proto` with `security`)
+are committed and checked that way.
+
 ## Consequences
 
 - One derive, one set of types, one handler signature, whichever protocols are on.
@@ -249,6 +326,9 @@ acceptance:
 
 ## Not built yet
 
+- `Body<T>` and `Dto` on response types across `jenny-rest` (#17).
+- `jenny-grpc`, service descriptors in `ProtoContract`, reflection and `cargo jenny
+  proto` (#18).
 - Client and bidirectional streaming; the series builds unary and server-streaming methods.
 - gRPC-Web (ADR-028).
 - Protobuf event payloads (ADR-006; Decisions, 4).
