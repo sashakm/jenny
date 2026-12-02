@@ -3976,6 +3976,104 @@ mod tests {
     flaky_store!(Membership);
     impl Scopes for Flaky {}
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn as_a_scope_tree_it_walks_the_stored_parents() {
+        use jenny_core::port::ScopeTree;
+        let tree: Arc<dyn ScopeTree> =
+            Arc::new(scoped_authorizer(SCOPE_POLICIES, stored_scopes().await).await);
+        let ancestors = |id: &str| {
+            let mut found: Vec<String> = tree
+                .ancestors(&sid(id))
+                .unwrap()
+                .into_iter()
+                .map(String::from)
+                .collect();
+            assert_eq!(found[0], id, "itself first");
+            found.sort();
+            found
+        };
+        assert_eq!(ancestors("emea"), ["acme", "emea", "partners", "sales"]);
+        assert_eq!(ancestors("sales"), ["acme", "sales"]);
+        assert_eq!(ancestors("acme"), ["acme"]);
+        assert_eq!(ancestors("unknown"), ["unknown"]);
+        assert_eq!(tree.is_within(&sid("emea"), &sid("acme")), Ok(true));
+        assert_eq!(tree.is_within(&sid("emea"), &sid("emea")), Ok(true));
+        assert_eq!(
+            tree.is_within(&sid("acme"), &sid("emea")),
+            Ok(false),
+            "not above"
+        );
+        assert_eq!(tree.is_within(&sid("sales"), &sid("partners")), Ok(false));
+
+        // Without stored scopes, a scope is within itself only.
+        let plain = CedarAuthorizer::new(SCOPE_POLICIES).unwrap();
+        assert_eq!(plain.ancestors(&sid("emea")), Ok(vec![sid("emea")]));
+        assert_eq!(plain.is_within(&sid("emea"), &sid("acme")), Ok(false));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_stale_snapshot_ends_scope_filtered_feeds() {
+        use futures::StreamExt;
+        use jenny_core::memory::MemoryFeed;
+        use jenny_core::port::{
+            Context, EventEnvelope, EventFeed, FeedFilter, FeedItem, FeedRequest, ScopeTree,
+        };
+        let (_log, _guard) = Captured::install();
+        let inner = Arc::try_unwrap(stored_scopes().await).unwrap();
+        let flaky = Arc::new(Flaky::over(inner));
+        let settings =
+            ScopeSettings::new(Duration::from_secs(10), Duration::from_secs(60)).unwrap();
+        let authorizer = Arc::new(
+            CedarAuthorizer::new(SCOPE_POLICIES)
+                .unwrap()
+                .with_scopes(flaky.clone(), settings)
+                .unwrap(),
+        );
+        assert!(
+            authorizer.ancestors(&sid("emea")).is_err(),
+            "stale before the first load"
+        );
+        authorizer.refresh_scopes().await.unwrap();
+        let feed = MemoryFeed::new().with_scope_tree(authorizer.clone());
+        let follow = |filter| {
+            let feed = feed.clone();
+            async move {
+                feed.subscribe(
+                    FeedRequest::new(["note.updated"], filter).unwrap(),
+                    &Context::new(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let mut acme = follow(FeedFilter::Scope(sid("acme"))).await;
+        let mut note = follow(FeedFilter::Resource("n-1".into())).await;
+        let event = || {
+            EventEnvelope::new("note.updated", b"{}".to_vec())
+                .with_resource(Some("n-1".into()))
+                .with_scopes([sid("emea")])
+        };
+        feed.publish(&event());
+        assert!(
+            matches!(acme.next().await, Some(FeedItem::Event { .. })),
+            "emea ⊂ acme"
+        );
+        assert!(matches!(note.next().await, Some(FeedItem::Event { .. })));
+
+        flaky.fail(true);
+        assert!(authorizer.refresh_scopes().await.is_err());
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let stale = authorizer.ancestors(&sid("emea")).unwrap_err();
+        assert!(stale.reason().contains("stale"), "{stale}");
+        feed.publish(&event());
+        assert_eq!(acme.next().await, Some(FeedItem::ScopesStale));
+        assert_eq!(acme.next().await, None);
+        assert!(
+            matches!(note.next().await, Some(FeedItem::Event { .. })),
+            "unaffected"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn past_max_staleness_every_request_is_denied_and_readiness_fails_until_a_refresh() {
         let (log, _guard) = Captured::install();

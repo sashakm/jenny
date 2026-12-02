@@ -39,6 +39,8 @@ base64 = { workspace = true }
 # Client certificates for the certificate authenticator's tests.
 rcgen = { workspace = true }
 tempfile = { workspace = true }
+# Reading a `Feed` matched through the authorizer's scopes.
+futures = { workspace = true }
 # Asserts the warnings a dropped JWKS key logs.
 tracing-subscriber = { workspace = true }
 # A stand-in identity provider for the JWKS tests.
