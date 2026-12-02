@@ -9,7 +9,7 @@
 //! ```
 //! use std::sync::Arc;
 //! use axum::extract::{Path, State};
-//! use jenny_rest::{ApiResult, Ctx, Json, Routes};
+//! use jenny_rest::{ApiResult, Body, Ctx, Routes};
 //! # use jenny_core::domain::{DomainError, Validate, ValidationErrors};
 //! # use jenny_core::port::Context;
 //! # use serde::{Deserialize, Serialize};
@@ -19,9 +19,14 @@
 //! #     async fn create(&self, _: CreateNote, _: &Context) -> Result<u32, DomainError> { Ok(1) }
 //! #     async fn fetch(&self, _: u32, _: &Context) -> Result<String, DomainError> { Ok("note".into()) }
 //! # }
-//! /// Per-protocol DTO. Deliberately not shared with any other adapter.
+//! /// An adapter's DTO, never a domain type. In a service it derives `jenny::Dto`,
+//! /// which makes it a protobuf message too with `protobuf`.
+//! # #[cfg_attr(feature = "protobuf", derive(prost::Message))]
 //! #[derive(Deserialize)]
-//! struct CreateNoteDto { title: String }
+//! struct CreateNoteDto {
+//! #   #[cfg_attr(feature = "protobuf", prost(string, tag = "1"))]
+//!     title: String,
+//! }
 //!
 //! /// The `TryFrom` *is* the format validation.
 //! impl TryFrom<CreateNoteDto> for CreateNote {
@@ -37,17 +42,17 @@
 //! async fn create(
 //!     State(notes): State<Arc<Notes>>,
 //!     cx: Ctx,
-//!     Json(dto): Json<CreateNoteDto>,
-//! ) -> ApiResult<Json<u32>> {
-//!     Ok(Json(notes.create(dto.try_into()?, &cx).await?))
+//!     Body(dto): Body<CreateNoteDto>,
+//! ) -> ApiResult<Body<u32>> {
+//!     Ok(Body(notes.create(dto.try_into()?, &cx).await?))
 //! }
 //!
 //! async fn fetch(
 //!     State(notes): State<Arc<Notes>>,
 //!     Path(id): Path<u32>,
 //!     cx: Ctx,
-//! ) -> ApiResult<Json<String>> {
-//!     Ok(Json(notes.fetch(id, &cx).await?))
+//! ) -> ApiResult<Body<String>> {
+//!     Ok(Body(notes.fetch(id, &cx).await?))
 //! }
 //!
 //! pub fn routes(notes: Arc<Notes>) -> Routes {
@@ -59,9 +64,10 @@
 //! }
 //! ```
 //!
-//! Three things carry the weight there. The DTO is per-protocol, so a gRPC adapter's
-//! protobuf type and this JSON type can differ freely — what they share is the
-//! `CreateNote` *command* they both convert into. The `?` after `try_into()` and after
+//! Three things carry the weight there. The DTO belongs to the inbound adapters, never
+//! the domain: what they hand on is the `CreateNote` *command* they convert into. [`Body`] reads and
+//! writes JSON, and binary protobuf too with the `protobuf` feature, chosen by
+//! `Content-Type` and `Accept` (ADR-021), without a change to the handler. The `?` after `try_into()` and after
 //! `await` both work because [`Problem`] converts from [`DomainError`], so status
 //! mapping happens at the boundary and never inside a handler. And `routes` is a plain
 //! function, so wiring it up is a function call.
@@ -95,6 +101,7 @@
 //! [`DomainError`]: jenny_core::domain::DomainError
 
 mod adapter;
+mod body;
 mod conditional;
 mod extract;
 pub mod metrics;
@@ -121,7 +128,9 @@ pub use conditional::{IfMatch, Versioned};
 pub use metrics::HttpMetrics;
 
 #[doc(inline)]
-pub use extract::{Ctx, Json, Listing, REQUEST_ID_HEADER, RouteId};
+pub use body::{Body, JSON_CONTENT_TYPE, PROTOBUF_CONTENT_TYPE, Wire};
+#[doc(inline)]
+pub use extract::{Ctx, Listing, REQUEST_ID_HEADER, RouteId};
 #[doc(inline)]
 pub use patch::JSON_PATCH_CONTENT_TYPE;
 #[doc(inline)]

@@ -20,7 +20,7 @@ rather than along topics.
 | Crate | Ring | Contains |
 |---|---|---|
 | `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `DomainEvent`, `Changes`, `Validate`, `Principal`, `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Label`, `Criteria`; `Store`/`StoreExt`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`), `Context` and its inbound extensions, `PrincipalKind`, `EventPublisher`, `Authenticator`, `Authorizer`, `Lease`/`HeldLease`/`TaskLease`, `Profile` and `Profiles` with `StoreProfiles` over any store, `Scope`, `Membership` and `Scopes` with `StoreScopes` over any two stores, the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` and `PolicyLinks` with `StorePolicyLinks` over any store, `DelegableTemplates`, the `Delegation` use cases; `Memory`, `Queryable`, `Blobs`, `MemoryBlobs`, `MemoryLease`; tasks; `service!()` |
-| `jenny-rest` | driving adapter | axum/tower: `RestAdapter` (plain or JSON Patch mode), `Routes`, `Problem`, `Ctx`, `Versioned`/`IfMatch`, auth and CORS layers |
+| `jenny-rest` | driving adapter | axum/tower: `RestAdapter` (plain or JSON Patch mode), `Routes`, `Body` (JSON, and binary protobuf with `protobuf`; bound `Wire`), `Problem`, `Ctx`, `Versioned`/`IfMatch`, auth and CORS layers |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter`, the `inbound` dispatch core and `consumer::JetStreamConsumer` (driving), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: the pool, `PgDocuments` and `PgTable` stores, `PgLease`, the outbox and its relay, criteria to SQL, Apache AGE graphs (feature `graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: the `Blobs` port over `object_store` (S3 and compatibles, files, memory) |
@@ -80,7 +80,7 @@ graph        = ["persistence", "jenny-persistence/graph"]
 objects      = ["dep:jenny-objects", "jenny-server?/objects"]
 security     = ["dep:jenny-security", "jenny-server?/security"]
 openapi      = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]
-protobuf     = ["jenny-macros/protobuf", "jenny-core/protobuf"]   # ADR-021
+protobuf     = ["jenny-macros/protobuf", "jenny-core/protobuf", "jenny-rest?/protobuf"]   # ADR-021
 swagger-ui   = ["openapi", "jenny-server?/swagger-ui"]
 telemetry-otlp / telemetry-prometheus   # each implies `server` (telemetry-loki went with ADR-026)
 full         = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi", "protobuf"]

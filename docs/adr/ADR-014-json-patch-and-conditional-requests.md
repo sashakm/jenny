@@ -1,6 +1,6 @@
 # ADR-014: JSON Patch and Conditional Requests
 
-**Status:** Accepted — implemented; `change_at(id, expected, f)` is now `change(id, f).expecting(expected)` (ADR-016); a resource whose `GET` is not JSON answers the derived `PATCH` with 415 (ADR-018)
+**Status:** Accepted — implemented; `change_at(id, expected, f)` is now `change(id, f).expecting(expected)` (ADR-016); a resource whose `GET` is not JSON answers the derived `PATCH` with 415 (ADR-018); `jenny_rest::Json` is now `jenny_rest::Body`, and the patch stays JSON-only (ADR-021)
 **Date:** 2026-11-18
 
 ## Context
@@ -80,7 +80,7 @@ otherwise be a silent no-op.
 
 The forwarded `PUT` therefore carries the JSON Pointers the patch changed, taken from a
 diff of the representation before and after rather than from the operations' own paths,
-so an operation that changes nothing does not count. `jenny_rest::Json` deserialises such a body through
+so an operation that changes nothing does not count. `jenny_rest::Body` (`jenny_rest::Json` when this was written) deserialises such a body through
 `serde_ignored`. If a field it ignored is, contains, or lies inside a changed path, the
 request is refused with `422` before the handler runs: "`/archived` cannot be changed
 through this resource".
@@ -91,9 +91,14 @@ resource. It needs two conventions, which the example and the scaffold follow:
 
 - **A `PUT` accepts the `GET` representation**, ignoring what it does not use.
   `#[serde(deny_unknown_fields)]` on a `PUT` body would refuse every patch.
-- **A `PUT` reads its body through `jenny_rest::Json`.** A handler using `axum::Json`
+- **A `PUT` reads its body through `jenny_rest::Body`.** A handler using `axum::Json`
   cannot do the check. The derived handler notices after the fact and logs a warning,
   because by then the write has happened.
+
+Under ADR-021, `Body` also speaks binary protobuf, but JSON Patch stays JSON: a `PATCH`
+whose body is not `application/json-patch+json` is `415`, the `GET` a patch reads is
+asked for JSON whatever the client's `Accept` says, and the forwarded `PUT` body is
+JSON. The `PUT`'s response is the `PATCH`'s, negotiated against the client's `Accept`.
 
 Declaring the editable type per resource, `editable::<NoteRequest>(path)`, was the
 alternative. It would make the allowlist explicit, at the cost of a line per resource

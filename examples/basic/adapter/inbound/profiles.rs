@@ -14,7 +14,7 @@
 
 use axum::extract::{Path, State};
 use jenny::Dto;
-use jenny::rest::{ApiResult, Ctx, IfMatch, Json, Routes, Versioned};
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Routes, Versioned};
 use jenny::security::UserProfiles;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -51,8 +51,8 @@ async fn update(
     Path(id): Path<String>,
     IfMatch(expected): IfMatch,
     cx: Ctx,
-    Json(request): Json<ProfileRequest>,
-) -> ApiResult<Versioned<Json<ProfileResponse>>> {
+    Body(request): Body<ProfileRequest>,
+) -> ApiResult<Versioned<Body<ProfileResponse>>> {
     let saved = profiles
         .update(&id, request.attributes, request.claimed, expected, &cx)
         .await?;
@@ -61,7 +61,7 @@ async fn update(
         attributes: saved.attributes().clone(),
         claimed: saved.claimed().clone(),
     };
-    Ok(Versioned::new(saved.version(), Json(response)))
+    Ok(Versioned::new(saved.version(), Body(response)))
 }
 
 pub fn routes(profiles: UserProfiles) -> Routes {

@@ -46,8 +46,13 @@ features:
     echo "==> jenny-core [${f:-none}]"
     cargo check -p jenny-core --no-default-features ${f:+--features "$f"}
   done
+  # `Body`'s bound and negotiation change with `protobuf` (ADR-021).
+  for f in "" openapi protobuf openapi,protobuf; do
+    echo "==> jenny-rest [${f:-none}]"
+    cargo check -p jenny-rest --no-default-features ${f:+--features "$f"} --tests
+  done
   for f in "" rest server messaging persistence graph objects security openapi protobuf \
-           openapi,protobuf server,protobuf server,openapi server,swagger-ui server,messaging \
+           openapi,protobuf rest,protobuf server,protobuf server,openapi server,swagger-ui server,messaging \
            server,messaging,openapi \
            server,persistence server,graph server,objects server,telemetry-otlp \
            server,telemetry-prometheus server,security full; do

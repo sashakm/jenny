@@ -92,7 +92,7 @@ A driving adapter is a function that returns routes. No trait to implement:
 
 ```rust,ignore
 // adapter/inbound/rest.rs
-use jenny::rest::{ApiResult, Ctx, Json, Listing, Routes, StatusCode};
+use jenny::rest::{ApiResult, Body, Ctx, Listing, Routes, StatusCode};
 use jenny::{Dto, Validate};
 
 /// One set of constraints; `Validate` and the OpenAPI schema both come from it.
@@ -116,10 +116,10 @@ impl TryFrom<NoteRequest> for CreateNote {
 async fn create(
     State(notes): State<Notes>,
     cx: Ctx,
-    Json(dto): Json<NoteRequest>,
-) -> ApiResult<(StatusCode, Json<Uuid>)> {
+    Body(dto): Body<NoteRequest>,                       // JSON (and protobuf, ADR-021)
+) -> ApiResult<(StatusCode, Body<Created>)> {
     let id = notes.create(dto.try_into()?, &cx).await?;
-    Ok((StatusCode::CREATED, Json(id.as_uuid())))
+    Ok((StatusCode::CREATED, Body(Created { id: id.as_uuid() })))
 }
 
 /// `Listing` is paging, sorting and filtering, parsed and validated.
@@ -127,8 +127,9 @@ async fn list(
     State(notes): State<Notes>,
     listing: Listing,
     cx: Ctx,
-) -> ApiResult<Json<Vec<NoteResponse>>> {
-    Ok(Json(notes.list(&listing, &cx).await?.iter().map(Into::into).collect()))
+) -> ApiResult<Body<NoteList>> {
+    let items = notes.list(&listing, &cx).await?.iter().map(Into::into).collect();
+    Ok(Body(NoteList { items }))                        // a message, not a bare array
 }
 
 pub fn routes(notes: Notes) -> Routes {
@@ -241,7 +242,7 @@ compare-and-swap refuses a stale write with `412`:
 
 ```rust,ignore
 async fn update(State(notes): State<Notes>, Path(id): Path<Uuid>,
-                IfMatch(expected): IfMatch, cx: Ctx, Json(dto): Json<NoteRequest>)
+                IfMatch(expected): IfMatch, cx: Ctx, Body(dto): Body<NoteRequest>)
     -> ApiResult<StatusCode>
 {
     notes.edit(NoteId::from_uuid(id), dto.try_into()?, expected, &cx).await?;
@@ -641,7 +642,7 @@ reads every key to list; see above.)
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
 | `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `Delegation` use cases, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()`; with `protobuf`, `proto` (`ProtoContract`, the descriptors, ADR-021) |
-| `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers (an `Authorization` header, else a client certificate a trusted proxy forwarded or the connection verified) |
+| `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Body` (JSON, and binary protobuf with `protobuf`, ADR-021), `Problem`, auth layers (an `Authorization` header, else a client certificate a trusted proxy forwarded or the connection verified) |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
@@ -1083,7 +1084,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | ADR | What | Builds on |
 |---|---|---|
 | **Day 2** | | |
-| [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON: the derive and a committed `.proto` guarded by a contract check, one `Body<T>` for JSON and binary protobuf, `jenny-grpc` on the API listener or its own (accepted; the derive, `ProtoContract` and the contract check are built by [#16](https://github.com/sashakm/jenny/issues/16); `Body<T>` and `jenny-grpc` to be built by [#17](https://github.com/sashakm/jenny/issues/17) and [#18](https://github.com/sashakm/jenny/issues/18); protobuf event payloads, client and bidi streaming later) | ADR-005, ADR-011, ADR-020, ADR-023, ADR-026 |
+| [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON: the derive and a committed `.proto` guarded by a contract check, one `Body<T>` for JSON and binary protobuf, `jenny-grpc` on the API listener or its own (accepted; the derive, `ProtoContract` and the contract check are built by [#16](https://github.com/sashakm/jenny/issues/16); `Body<T>` by [#17](https://github.com/sashakm/jenny/issues/17); `jenny-grpc` to be built by [#18](https://github.com/sashakm/jenny/issues/18); protobuf event payloads, client and bidi streaming later) | ADR-005, ADR-011, ADR-020, ADR-023, ADR-026 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45), delegation through templates by [#46](https://github.com/sashakm/jenny/issues/46), merging scopes by [#47](https://github.com/sashakm/jenny/issues/47); implemented, with free-form delegated policies deferred) | ADR-011, ADR-023, ADR-024 |

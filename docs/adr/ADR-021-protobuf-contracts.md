@@ -1,7 +1,7 @@
 # ADR-021: Protobuf Contracts, over gRPC, Binary HTTP and JSON
 
-**Status:** Accepted — the derive and contract are built (#16); REST negotiation (`Body<T>`, #17) and gRPC (`jenny-grpc`, `cargo jenny proto`, #18) are not yet
-**Date:** 2026-11-20 (accepted 2026-12-02; derive and contract built 2026-12-02)
+**Status:** Accepted — partly built: the derive and contract (#16) and REST negotiation (`Body<T>`, #17); gRPC (`jenny-grpc`, `cargo jenny proto`, #18) is not yet
+**Date:** 2026-11-20 (accepted 2026-12-02; derive and contract built 2026-12-02; `Body<T>` built 2026-12-02)
 
 ## Context
 
@@ -320,6 +320,63 @@ changes; a removed field or enum value needs both its number and its name reserv
 file. `examples/basic/proto/notes.v1.proto` (and `profiles.v1.proto` with `security`)
 are committed and checked that way.
 
+## As built (#17)
+
+### Negotiation
+
+- **Request side**, by `Content-Type`: `application/json` and `application/…+json` go to
+  `axum::Json` exactly as `jenny_rest::Json` did (malformed 400, too large 413, a derived
+  `PATCH`'s body through `serde_ignored`); `application/protobuf` and
+  `application/x-protobuf`, with the feature, to `Message::decode` over the bytes
+  `DefaultBodyLimit` allows (undecodable 400, too large 413); anything else 415. A
+  request with no `Content-Type` and no body stays the 400 it was; one with a body is 415.
+- **Response side**, by `Accept`: the encoding the most specific matching range rates
+  highest, JSON on a tie, without `Accept`, and for `*/*` or `application/*`. Nothing
+  acceptable is a 406 `Problem` in JSON for safe methods (`GET`, `HEAD`); `Body` marks
+  its response and the middleware replaces it whole, so a `(StatusCode::CREATED, Body(…))`
+  tuple cannot turn the refusal into a 201. An unsafe method answers JSON instead
+  (RFC 9110 lets a server disregard `Accept`): its write has happened by the time the
+  body is encoded, and a 406 would invite the client to repeat it. Refusing before the
+  handler ran was the alternative, but would also refuse writes that send no `Body` at
+  all (a `204`, an upload). Negotiated responses carry `Vary: Accept`. A
+  `Problem` is `application/problem+json` whatever `Accept` says. `Versioned` wraps the
+  body unchanged, so one version is one `ETag` in both encodings; `If-Match` compares
+  versions, not bytes.
+- **How the responder sees `Accept`**: every route of a `Routes` group passes a small
+  middleware that puts the request's `Accept` values in a tokio task-local, which
+  `Body::into_response` reads, as `Problem` already reads the request id. A handler's
+  response is built inside its future, so it sees the value; and a derived `PATCH`
+  calls the `GET` and `PUT` `MethodRouter`s inside its own future, so they see it too,
+  with no copy of the layer of their own. The `PATCH` runs its `GET` in a scope that
+  accepts only JSON, since a patch applies to JSON. Re-encoding a JSON response in a
+  layer (an encoder closure in a response extension) was the alternative: it serialises
+  every body twice and needs a layer anyway. A `Body` returned outside a `Routes` group
+  sees no task-local and answers JSON.
+
+### The bound
+
+`jenny_rest::Wire`, implemented for every type that qualifies: without `jenny-rest`'s
+`protobuf` feature, every type; with it, `prost::Message + Default`. `Body<T>` reads
+`T: DeserializeOwned + Wire` and writes `T: Serialize + Wire`. It lives in `jenny-rest`,
+not `jenny-core`, because what it switches on is `jenny-rest`'s feature: in the core it
+would tighten every handler's bound whenever anything turned `jenny-core/protobuf` on,
+gRPC alone included. The facade's `protobuf` turns on `jenny-rest/protobuf` when `rest`
+is on. A non-message body fails on its root cause, ``the trait `prost::Message` is not
+implemented for `Uuid` ``. A `#[diagnostic::on_unimplemented]` on `Wire` was tried and
+dropped: with a blanket impl the compiler reports the impl's unmet bound, never the
+trait's message. A readable message would need a trait the derive implements itself.
+
+Without `protobuf`, non-message bodies (`Body<Vec<T>>`, `Body<Uuid>`) stay allowed: a
+JSON-only service gains nothing from wrappers. The example and the scaffold use wrappers
+anyway (`NoteList { items }`, `Created { id }`), so they compile both ways.
+
+### OpenAPI
+
+jenny writes no paths; services annotate handlers with `utoipa::path`, whose
+`request_body = T` means JSON only. With `protobuf`, a service lists both media types
+(`content((T = "application/json"), (T = "application/protobuf"))`), as `Body`'s rustdoc
+shows. Nothing in jenny changed for it.
+
 ## Consequences
 
 - One derive, one set of types, one handler signature, whichever protocols are on.
@@ -341,7 +398,6 @@ are committed and checked that way.
 
 ## Not built yet
 
-- `Body<T>` and `Dto` on response types across `jenny-rest` (#17).
 - `jenny-grpc`, service descriptors in `ProtoContract`, reflection and `cargo jenny
   proto` (#18).
 - Client and bidirectional streaming; the series builds unary and server-streaming methods.
@@ -350,4 +406,5 @@ are committed and checked that way.
 - protovalidate annotations from the derive's validation constraints.
 - Proto-first outbound clients (*Where proto-first still applies*).
 - Protobuf in `jenny-client` (ADR-028).
+- `Problem` bodies in protobuf: failures stay `application/problem+json`.
 - Ending server streams when a credential expires (ADR-022, #51).

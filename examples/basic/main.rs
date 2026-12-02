@@ -144,11 +144,11 @@
 //!
 //! ID=$(curl -sX POST localhost:8000/api/notes \
 //!   -H 'content-type: application/json' \
-//!   -d '{"title": "Shopping", "body": "milk"}' | tr -d '"')
+//!   -d '{"title": "Shopping", "body": "milk"}' | jq -r .id)
 //! OTHER=$(curl -sX POST localhost:8000/api/notes \
-//!   -H 'content-type: application/json' -d '{"title": "Recipe"}' | tr -d '"')
+//!   -H 'content-type: application/json' -d '{"title": "Recipe"}' | jq -r .id)
 //!
-//! curl localhost:8000/api/notes
+//! curl localhost:8000/api/notes                      # {"items": [...]}
 //! curl -X PATCH localhost:8000/api/notes/$ID -H 'if-match: "1"' \
 //!   -H 'content-type: application/json-patch+json' \
 //!   -d '[{"op": "replace", "path": "/body", "value": "eggs"}]'  # 204, 412 once it moved on
