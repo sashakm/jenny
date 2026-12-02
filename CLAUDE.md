@@ -90,13 +90,13 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
 - **`#[derive(Dto)]` emits `::utoipa::…`** under `openapi`, so the using crate needs a
   direct `utoipa` dependency on jenny's major. It reads serde's `rename`, `rename_all`,
   `default` and `skip` for property names and `required`; other serde options are ignored
-  there. `DateTime`, `Uuid`, `Vec`s and maps get their schemas from the derive by name
+  there, except enum representations (`tag`, `content`, `untagged`), which are refused. `DateTime`, `Uuid`, `Vec`s and maps get their schemas from the derive by name
   (utoipa only has impls for them in its own derive).
 - **`#[derive(Dto)]` under `protobuf`** (ADR-021) emits through `jenny::proto`, so a
   service needs no direct `prost` or `prost-types` dependency (`jenny::proto::Message` is
   prost's trait). Every field needs `#[dto(tag = n)]`; a message needs `Default`. Serde's
   `flatten`, `with`, `untagged`, `tag`/`content`, `transparent`, `from`/`into`,
-  one-directional `rename`/`skip_*` and any other option the `.proto` cannot describe are
+  one-directional `rename`, `skip_serializing`/`skip_deserializing`, `default = "path"` and any other option the `.proto` cannot describe are
   compile errors there (allowlists in `serde_attrs.rs`), not ignored. Since `--all-features`
   turns `protobuf` on for every `Dto` in the workspace, test DTOs need tags and supported
   types too. prost's `encoding` module and `DecodeError::new` (deprecated since 0.14.2)

@@ -26,7 +26,7 @@ rather than along topics.
 | `jenny-objects` | driven adapter | `ObjectBlobs`: the `Blobs` port over `object_store` (S3 and compatibles, files, memory) |
 | `jenny-security` | driven adapter | JWT/JWKS, hashed and signed API-key and client-certificate authentication, the revocation list of signed keys over a `Store`, the key-algorithm policy (ADR-023), Cedar authorization with a credential's scopes enforced (policies from a `PolicySource` such as `PolicyFiles`, swapped atomically on reload), the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases), stored scopes as entity parents (`CedarAuthorizer::with_scopes`, `ScopesCheck`, ADR-025; `@delegable` templates linked within a scope, `with_policy_links`, `link_ids`), `userinfo` (`Userinfo`) and token introspection of opaque tokens (`Introspection`) over `remote` |
 | `jenny-server` | composition root | runtime, the service identity, configuration, telemetry, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; bus handlers, JetStream consumers, system principals for tasks and handlers, task leases (`tasks.lease`, `lease()`); with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `with_authenticator`, `keys mint` and `keys revoke`, and the revocation list's store, in memory or built from `persistence` or `messaging`, and handed to `jenny-security` as a `Store`; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), `security.identity.userinfo` and `security.identity.introspection` (`introspection()`), stored profiles (`with_profiles`, `user_profiles`) and the `profile` endpoint group, Cedar policies from `security.policies` (`policies()`), reloaded until shutdown, and stored scopes (`with_scopes` or `security.scopes`, `scope_admin`) and policy links (`with_policy_links`, `policy_delegation`) with the `scopes` endpoint group |
-| `jenny-macros` | — | `#[derive(Dto)]`, `#[derive(QueryFormat)]`, `#[derive(Aggregate)]`, `#[derive(DomainEvent)]`, `#[use_cases]` |
+| `jenny-macros` | — | `#[derive(Dto)]` (with `protobuf`, a protobuf message too, ADR-021), `#[derive(QueryFormat)]`, `#[derive(Aggregate)]`, `#[derive(DomainEvent)]`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` — scaffolding (ADR-009) |
 | `jenny` | — | facade of feature-gated re-exports |
 
@@ -63,7 +63,8 @@ that, and both are load-bearing:
 
 `jenny-core` keeps a deliberately small dependency set — `tokio`, `tokio-util`,
 `futures`, `async-trait`, `serde`, `serde_json`, `json-patch`, `uuid`, `chrono`,
-`thiserror`, `anyhow`, `tracing`, `cron` and `bytes`. No web framework, no
+`thiserror`, `anyhow`, `tracing`, `cron` and `bytes`, plus `prost` and `prost-types`
+behind its `protobuf` feature (ADR-021). No web framework, no
 database driver, no broker client, and no exporter: telemetry setup (the OTel SDK,
 `tracing-subscriber`, the backends) lives in `jenny-server`, the only crate that starts it.
 
@@ -79,9 +80,10 @@ graph        = ["persistence", "jenny-persistence/graph"]
 objects      = ["dep:jenny-objects", "jenny-server?/objects"]
 security     = ["dep:jenny-security", "jenny-server?/security"]
 openapi      = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]
+protobuf     = ["jenny-macros/protobuf", "jenny-core/protobuf"]   # ADR-021
 swagger-ui   = ["openapi", "jenny-server?/swagger-ui"]
 telemetry-otlp / telemetry-prometheus   # each implies `server` (telemetry-loki went with ADR-026)
-full         = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi"]
+full         = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi", "protobuf"]
 ```
 
 Nothing is on by default. Compile time and binary size stay proportional to what a

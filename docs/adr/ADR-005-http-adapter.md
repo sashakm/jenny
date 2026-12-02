@@ -1,6 +1,6 @@
 # ADR-005: The HTTP Adapter — axum and tower
 
-**Status:** Accepted — the JSON Patch mode and conditional requests are ADR-014
+**Status:** Accepted — the JSON Patch mode and conditional requests are ADR-014; the derive's protobuf message is ADR-021
 **Date:** 2026-08-24
 
 ## Context

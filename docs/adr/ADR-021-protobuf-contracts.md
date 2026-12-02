@@ -96,7 +96,7 @@ that JSON the schema's JSON:
   attribute maps of ADR-024) a `google.protobuf.Struct`. Their proto3 JSON is plain JSON, so serde's output
   still matches the schema. Numbers become doubles, as `Struct` defines.
 - A serde attribute the schema cannot express (`flatten`, untagged enums) is a compile
-  error under `protobuf`, not ignored as it is today. A mismatch here would break the
+  error under `protobuf`, not ignored as it is without. A mismatch here would break the
   contract silently.
 
 The derive's validation constraints (`min_len`, `max`) could also be written into the
@@ -278,7 +278,12 @@ an upgrade that changes the wire says so. prost 0.15 needs a look at `DecodeErro
   default Rust cannot represent (an enum's 0, an empty string as a UUID) or that serde
   would refuse to find missing (a message, a `Timestamp`, a `Struct`) must arrive;
   otherwise decoding fails naming the field. A missing `Value` is `null`, as serde
-  reads it. A oneof with no member set is an error.
+  reads it. A oneof with no member set is an error. Since zeros stay off the wire,
+  `Default` must give proto3's zero values, and `#[serde(default = "path")]` is refused.
+  The required-field check runs per occurrence of a nested message, so one split across
+  two occurrences (legal, and never written by prost) is refused when its required
+  fields arrive in the second; and an unset `Struct`, which proto3 clients sometimes
+  leave out when empty, is refused unless the field has a serde default, as serde would.
 - **Enum values are named as serde names the variants**, since proto3 JSON writes enums
   by name: serde's JSON then is the contract's JSON. The cost is C++-style scoping:
   value names must be valid identifiers and unique across the package's enums, which
@@ -301,7 +306,8 @@ an upgrade that changes the wire says so. prost 0.15 needs a look at `DecodeErro
 two types with one name. `render()` writes the file: definitions sorted by name, fields
 by number, every field's `json_name`, doc comments as comments, `reserved` lines.
 `check_compatible(committed)` reads only what `render` writes and lists breaking
-changes; `assert_committed(path)` is the test, with `UPDATE_PROTO=1` to rewrite the
+changes; a removed field or enum value needs both its number and its name reserved, as
+`buf breaking` asks, since JSON reads by name; `assert_committed(path)` is the test, with `UPDATE_PROTO=1` to rewrite the
 file. `examples/basic/proto/notes.v1.proto` (and `profiles.v1.proto` with `security`)
 are committed and checked that way.
 

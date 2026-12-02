@@ -76,9 +76,10 @@ port is a method signature, and nothing more is needed.
 | Data-dependent authorization | the domain, via `Context::authorize` — written once, enforced on every transport |
 | Protocol status mapping | inbound adapter — `DomainError` → HTTP or gRPC status |
 
-DTOs are **per-protocol and deliberately not shared**. What makes REST, gRPC and a
-message consumer interchangeable drivers is that each converts into the same domain
-command — the convergence is on the command, not on a shared DTO.
+What makes REST, gRPC and a message consumer interchangeable drivers is that each
+converts into the same domain command — the convergence is on the command. One `Dto`
+serves REST and gRPC alike (ADR-021): with `protobuf` it is a protobuf message too, its
+`.proto` derived and checked against a committed copy.
 
 ## Quick start
 
