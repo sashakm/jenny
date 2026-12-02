@@ -46,7 +46,7 @@ pub mod use_case;
 #[doc(inline)]
 pub use blobs::{Access, Blob, BlobInfo, Blobs};
 #[doc(inline)]
-pub use context::{Context, Extensions};
+pub use context::{Context, CredentialExpiry, Extensions};
 #[doc(inline)]
 pub use events::{Events, Raised};
 #[doc(inline)]
