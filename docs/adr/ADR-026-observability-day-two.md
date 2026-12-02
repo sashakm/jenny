@@ -138,7 +138,7 @@ Where they come from:
   prints nor exports them. Task runs are `info`, as use cases are. Which sink gets
   which level is the log-modes part below.
 
-gRPC (`rpc.server.duration`, ADR-021) and streams (open streams, messages, drops,
+gRPC (`rpc.server.call.duration`, ADR-021) and streams (open streams, messages, drops,
 ADR-022) get their rows when those adapters land; what gRPC records is fixed by ADR-021's
 Decisions, 12.
 

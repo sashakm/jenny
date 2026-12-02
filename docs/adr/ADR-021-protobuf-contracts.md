@@ -221,10 +221,12 @@ acceptance:
 11. **Endpoint groups.** `grpc_health` (`grpc.health.v1`) and `grpc_reflection` are
     ADR-020 groups that choose a listener but not a path: gRPC fixes a method's path.
     Reflection is off by default, since it hands out the whole contract.
-12. **Observability.** gRPC calls get the ADR-026 rows: a call duration histogram
-    (`rpc.server.duration`) whose labels come from the registered services and methods
-    and the status code, the authentication refusal counters, and W3C trace context from
-    `traceparent`/`tracestate` metadata through `jenny_core::trace`.
+12. **Observability.** gRPC calls get the ADR-026 rows: a call duration histogram,
+    `rpc.server.call.duration` (the current OpenTelemetry semantic-conventions name,
+    not ADR-026's earlier `rpc.server.duration`), whose labels come from the registered
+    services and methods and the status code, the authentication refusal counters, and
+    W3C trace context from `traceparent`/`tracestate` metadata through
+    `jenny_core::trace`.
 
 ## Consequences
 
