@@ -26,6 +26,7 @@ impl Features {
         "openapi",
         "swagger-ui",
         "telemetry",
+        "grpc",
     ];
 
     pub fn parse(raw: &[String]) -> Result<Self> {
@@ -207,6 +208,7 @@ fn base_bindings(project: &ProjectNames, features: &Features) -> Bindings {
             features.has("openapi") || features.has("swagger-ui"),
         )
         .flag("telemetry", features.has("telemetry"))
+        .flag("grpc", features.has("grpc"))
         // `build` borrows the server mutably to start the bus, or to build the pool or
         // the object store.
         .flag(
@@ -430,6 +432,19 @@ pub fn plan_project(
         plan.add(path, render(source, &bindings)?);
     }
 
+    // gRPC's package module, and the contract it commits (ADR-021).
+    if features.has("grpc") {
+        plan.add(
+            "src/adapter/inbound/grpc/mod.rs",
+            render(project_template!("grpc_mod.rs.tmpl"), &bindings)?,
+        );
+        let package = format!("{}.v1", project.snake);
+        plan.add(
+            format!("proto/{package}.proto"),
+            crate::proto::starter(&package, resource),
+        );
+    }
+
     // The dev PKI's committed pieces, mounted read-only by compose.yaml.
     if dev_tls {
         plan.add(
@@ -555,6 +570,15 @@ fn add_resource_files(
     for (path, source) in files {
         plan.add(path, render(source, &bindings)?);
     }
+    if features.has("grpc") {
+        plan.add(
+            format!("src/adapter/inbound/grpc/{snake}.rs"),
+            render(resource_template!("grpc.rs.tmpl"), &bindings)?,
+        );
+        if declare {
+            plan.declare_module("src/adapter/inbound/grpc/mod.rs", snake);
+        }
+    }
 
     if declare {
         plan.declare_module("src/domain/model/mod.rs", snake);
@@ -584,6 +608,16 @@ pub fn plan_project_test(
         plan.add(
             "tests/auth_test.rs",
             render(resource_template!("auth_test.rs.tmpl"), &bindings)?,
+        );
+    }
+    if features.has("grpc") {
+        plan.add(
+            "tests/contract_test.rs",
+            render(project_template!("contract_test.rs.tmpl"), &bindings)?,
+        );
+        plan.add(
+            "tests/grpc_test.rs",
+            render(resource_template!("grpc_test.rs.tmpl"), &bindings)?,
         );
     }
     Ok(())
@@ -627,6 +661,79 @@ mod tests {
             some.cargo_list(),
             "\"server\", \"persistence\", \"telemetry-otlp\"",
             "telemetry maps onto the OTLP backend"
+        );
+    }
+
+    #[test]
+    fn a_grpc_project_serves_its_resource_over_grpc_with_a_committed_contract() {
+        let features = Features::parse(&["grpc".to_string()]).unwrap();
+        assert_eq!(features.cargo_list(), "\"server\", \"grpc\"");
+        let mut plan = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &features,
+            "version = \"0.1\"",
+            None,
+            true,
+            None,
+        )
+        .unwrap();
+        plan_project_test(&mut plan, &project(), &resource(), &features, None).unwrap();
+        for path in [
+            "src/adapter/inbound/grpc/mod.rs",
+            "src/adapter/inbound/grpc/note.rs",
+            "proto/my_notes.v1.proto",
+            "tests/contract_test.rs",
+            "tests/grpc_test.rs",
+        ] {
+            assert!(plan.contents(path).is_some(), "{path} is not planned");
+        }
+        let package = plan.contents("src/adapter/inbound/grpc/mod.rs").unwrap();
+        assert!(package.contains("pub const PACKAGE: &str = \"my_notes.v1\";"));
+        assert!(package.contains("pub mod note;"));
+        let lib = plan.contents("src/lib.rs").unwrap();
+        assert!(lib.contains("GrpcAdapter::new(\"my-notes\")"), "{lib}");
+        assert!(
+            lib.contains(".mount(\n            \"notes\","),
+            "the REST resource's name: {lib}"
+        );
+        assert!(lib.contains("server.register_grpc(grpc)?"));
+        let rest = plan.contents("src/adapter/inbound/rest/note.rs").unwrap();
+        assert!(
+            rest.contains("#[dto(tag = 1, not_empty"),
+            "tags on the REST DTOs"
+        );
+        assert!(rest.contains("impl NoteList {"));
+        let proto = plan.contents("proto/my_notes.v1.proto").unwrap();
+        assert!(proto.contains("service Notes {"), "{proto}");
+        let manifest = plan.contents("Cargo.toml").unwrap();
+        assert!(manifest.contains("tonic = { version = \"0.14\""));
+        let image = plan.contents("Containerfile").unwrap();
+        assert!(image.contains("EXPOSE 50051"));
+        let values = plan.contents("deploy/helm/my-notes/values.yaml").unwrap();
+        assert!(values.contains("grpc:\n  "), "{values}");
+
+        // Without it, none of that, and the REST DTOs keep their tags.
+        let plain = plan_project(
+            "/tmp/does-not-matter",
+            &project(),
+            &resource(),
+            &Features::default(),
+            "version = \"0.1\"",
+            None,
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(plain.contents("src/adapter/inbound/grpc/mod.rs").is_none());
+        assert!(!plain.contents("src/lib.rs").unwrap().contains("grpc"));
+        assert!(!plain.contents("Containerfile").unwrap().contains("50051"));
+        assert!(
+            !plain
+                .contents("deploy/helm/my-notes/values.yaml")
+                .unwrap()
+                .contains("\ngrpc:")
         );
     }
 
@@ -1545,6 +1652,25 @@ mod tests {
         // ones the project's code names.
         let workspace = requirements(include_str!("../../../Cargo.toml"));
         let template = requirements(include_str!("../templates/project/Cargo.toml.tmpl"));
+        // The gRPC test's client speaks to jenny's server through tonic's types: a
+        // second tonic, or a second hyper under it, would not compile against them.
+        for name in [
+            "tonic",
+            "tonic-prost",
+            "hyper",
+            "hyper-util",
+            "http",
+            "tower",
+        ] {
+            assert!(
+                template.contains_key(name),
+                "`{name}` is not in the template"
+            );
+            assert!(
+                workspace.contains_key(name),
+                "`{name}` is not in the workspace"
+            );
+        }
         for (name, version) in template {
             if let Some(expected) = workspace.get(name) {
                 assert_eq!(

@@ -163,6 +163,9 @@ pub fn build(server: JennyServer) -> Result<JennyServer> {
 
     // --- application: use cases over those ports -----------------------------------
     let {{resource_plural}} = {{resource_pascal}}s::new({{resource_plural}}_store, events);
+{{#if grpc}}
+    let {{resource_plural}}_over_grpc = {{resource_plural}}.clone();
+{{/if}}
 
     // --- driving adapter: HTTP in --------------------------------------------------
     // No path given, so it takes `server.api_path` from configuration. It accepts JSON
@@ -194,13 +197,37 @@ pub fn build(server: JennyServer) -> Result<JennyServer> {
     // ))?;
 {{/if}}
     let authenticator = server.identity_authenticator(authenticator);
+{{#if grpc}}
+    let rest = rest.layer(Authentication::required(authenticator.clone()));
+{{else}}
     let rest = rest.layer(Authentication::required(authenticator));
+{{/if}}
 {{/if}}
 {{#if openapi}}
     // The schemas `#[derive(Dto)]` produced, served at `<framework_path>/openapi.json`.
     let rest = rest.with_openapi(
         <adapter::inbound::rest::{{resource_snake}}::{{resource_pascal}}Api as utoipa::OpenApi>::openapi(),
     );
+{{/if}}
+{{#if grpc}}
+
+    // --- driving adapter: gRPC in, on the same port --------------------------------
+    // The same adapter and resource names as the REST routes: one `Resource` entity, so
+    // one Cedar policy covers both protocols (ADR-021). Requests with
+    // `content-type: application/grpc` reach it before the REST router, unless
+    // `server.grpc.address` gives gRPC a port of its own. The contract holds every
+    // message; mounting adds the service, and fails on a message it does not hold.
+    let grpc = jenny::grpc::GrpcAdapter::new("{{project_kebab}}")?
+        .contract(adapter::inbound::grpc::contract())
+        .mount(
+            "{{resource_plural}}",
+            adapter::inbound::grpc::{{resource_snake}}::service({{resource_plural}}_over_grpc),
+        )?;
+{{#if idp}}
+    // The same tokens as the REST routes.
+    let grpc = grpc.authenticate(jenny::grpc::security::Authentication::required(authenticator));
+{{/if}}
+    let server = server.register_grpc(grpc)?;
 {{/if}}
 
     server.register(rest)

@@ -139,19 +139,38 @@ test-cli-features:
   cargo build -p cargo-jenny
   # One target dir for every generated project, so dependencies build once.
   export CARGO_TARGET_DIR="$workdir/target"
-  for features in persistence graph messaging objects security openapi swagger-ui telemetry \
-                  persistence,graph,messaging,objects,security,swagger-ui,telemetry; do
+  for features in persistence graph messaging objects security openapi swagger-ui telemetry grpc \
+                  persistence,graph,messaging,objects,security,swagger-ui,telemetry,grpc; do
     name="svc-${features//,/-}"
     echo "==> cargo jenny new --features $features"
     "$root/target/debug/cargo-jenny" jenny new "$name" --features "$features" \
         --path "$workdir/$name" --jenny-path "$root"
     compose_config "$workdir/$name"
     (cd "$workdir/$name" && cargo test && cargo clippy --all-targets -- -D warnings)
+    # A gRPC project's committed contract (ADR-021): `cargo jenny proto --check` passes on
+    # it, fails once it is stale, and `cargo jenny proto` writes it again.
+    if [[ ",$features," == *,grpc,* ]]; then
+      (cd "$workdir/$name" \
+        && "$root/target/debug/cargo-jenny" jenny proto --check \
+        && echo "// stale" >> "proto/${name//-/_}.v1.proto" \
+        && ! "$root/target/debug/cargo-jenny" jenny proto --check \
+        && "$root/target/debug/cargo-jenny" jenny proto \
+        && "$root/target/debug/cargo-jenny" jenny proto --check) \
+        || { echo "cargo jenny proto misbehaved in $name" >&2; exit 1; }
+      # A resource added to it gets a gRPC module too, which compiles before it is wired;
+      # wiring it (printed, not written) is what changes the contract.
+      (cd "$workdir/$name" \
+        && "$root/target/debug/cargo-jenny" jenny add resource order \
+        && test -f src/adapter/inbound/grpc/order.rs \
+        && grep -q '^pub mod order;' src/adapter/inbound/grpc/mod.rs \
+        && cargo clippy --all-targets -- -D warnings \
+        && "$root/target/debug/cargo-jenny" jenny proto --check)
+    fi
   done
   # Each dev identity provider (ADR-034), which implies `security`: the API then requires
   # its tokens, and the project's own tests authenticate otherwise. One with every
   # feature, for the `build_with` that takes a `mut` server.
-  for choice in :keycloak :dex persistence,graph,messaging,objects,swagger-ui,telemetry:zitadel; do
+  for choice in :keycloak :dex persistence,graph,messaging,objects,swagger-ui,telemetry,grpc:zitadel; do
     features="${choice%%:*}"
     idp="${choice##*:}"
     name="svc-idp-$idp"
@@ -344,7 +363,7 @@ test-chart:
     expect "select(.kind == \"ConfigMap\") | .data[\"config.yaml\"] | from_yaml | .service_name" "$name"
   }
 
-  for features in default persistence messaging persistence,graph,messaging,objects,security,swagger-ui,telemetry; do
+  for features in default persistence messaging persistence,graph,messaging,objects,security,swagger-ui,telemetry,grpc; do
     case "$features" in
       default|persistence|messaging) name="chart-$features" ;;
       *) name=chart-all ;;
@@ -387,6 +406,20 @@ test-chart:
     expect 'select(.kind == "HTTPRoute") | .spec.rules[0].backendRefs[0].port' 8000
     expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.management.address' '[::]:8081'
     expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "$name:0.1.0"
+
+    # gRPC (ADR-021) on the API port takes HTTP/2 to the pod; on a port of its own, a
+    # `grpc` container and Service port that the route does not publish.
+    if [ "$name" = chart-all ]; then
+      expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
+        "http=kubernetes.io/h2c,management="
+      render grpc-port --set grpc.port=50051
+      expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
+        "http=,management=,grpc=kubernetes.io/h2c"
+      expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.grpc.address' '[::]:50051'
+      expect 'select(.kind == "Deployment") | [.spec.template.spec.containers[0].ports[].name] | join(",")' http,management,grpc
+      expect 'select(.kind == "NetworkPolicy") | [.spec.ingress[0].ports[].port] | join(",")' http,grpc
+      expect 'select(.kind == "HTTPRoute") | .spec.rules[0].backendRefs[0].port' 8000
+    fi
 
     render ingress --set route.kind=ingress --set 'route.hostnames={api.example.com}'
     expect '[select(.kind == "Ingress" or .kind == "HTTPRoute") | .kind] | join(" ")' Ingress
@@ -433,6 +466,14 @@ test-chart:
       "https svc-$name-tls svc-$name.apps.svc"
     expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
       "http=https,management=https"
+
+    if [ "$name" = chart-all ]; then
+      render listeners-grpc "${listeners[@]}" --set grpc.port=50051
+      expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
+        "http=https,management=https,grpc=https"
+      expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.grpc.tls | [.cert, .key] | join(" ")' \
+        "/etc/tls/server/tls.crt /etc/tls/server/tls.key"
+    fi
 
     # From Secrets of your own, without TLS on the management port, and the API's
     # client CA from a ConfigMap.

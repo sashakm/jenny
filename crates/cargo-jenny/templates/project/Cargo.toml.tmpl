@@ -26,3 +26,13 @@ utoipa = "6"
 
 [dev-dependencies]
 reqwest = { version = "0.13", features = ["json"] }
+{{#if grpc}}
+# The gRPC test's client: tonic's, over one h2c connection, no generated code. The
+# majors must match jenny's.
+http = "1"
+hyper = { version = "1", features = ["client", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tonic = { version = "0.14", default-features = false }
+tonic-prost = "0.14"
+tower = "0.5"
+{{/if}}

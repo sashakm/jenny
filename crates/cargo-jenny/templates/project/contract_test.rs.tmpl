@@ -1,0 +1,18 @@
+//! The committed protobuf contract (ADR-021).
+//!
+//! It fails when `proto/{{project_snake}}.v1.proto` differs from what the DTOs and the
+//! services render now, and lists what would break clients. `cargo jenny proto` runs it
+//! with `UPDATE_PROTO=1` to rewrite the file after a deliberate change; commit both
+//! together. `cargo jenny proto --check` runs it as it is.
+
+use {{project_snake}}::adapter::inbound::grpc;
+
+#[test]
+fn the_committed_contract_is_current() {
+    let path = format!(
+        "{}/proto/{}.proto",
+        env!("CARGO_MANIFEST_DIR"),
+        grpc::PACKAGE
+    );
+    grpc::rendered().assert_committed(path);
+}

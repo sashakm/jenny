@@ -1,0 +1,189 @@
+//! End-to-end over gRPC: the same service, on the same port, called with tonic's client
+//! and the DTOs as messages, no generated code (ADR-021).
+{{#if idp}}
+
+use std::collections::HashMap;
+use std::sync::Arc;
+{{/if}}
+
+use http::uri::PathAndQuery;
+{{#if idp}}
+use jenny::security::AuthenticationConfig;
+use jenny::security::authentication::api_key::ApiKeyAuthContextConfig;
+{{/if}}
+use jenny::server::{JennyServer, ServerArgs};
+use serde_json::{Value, json};
+use tonic::Code;
+use uuid::Uuid;
+{{#if idp}}
+
+/// The same key `api_test` uses, in its place of the identity provider's tokens.
+const TEST_KEY: &str = "test-key";
+const TEST_KEY_SHA256: &str = "62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef";
+
+fn test_authenticator() -> Arc<dyn jenny::Authenticator> {
+    let keys = ApiKeyAuthContextConfig::new_static(HashMap::from([(
+        TEST_KEY_SHA256.to_string(),
+        r#"{"id": "test"}"#.into(),
+    )]));
+    Arc::new(AuthenticationConfig::default().with_api_key_enabled(keys))
+}
+{{/if}}
+
+/// One HTTP/2 connection (h2c), as the service tonic's client calls.
+#[derive(Clone)]
+struct H2(hyper::client::conn::http2::SendRequest<tonic::body::Body>);
+
+impl tower::Service<http::Request<tonic::body::Body>> for H2 {
+    type Response = http::Response<hyper::body::Incoming>;
+    type Error = hyper::Error;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, hyper::Error>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), hyper::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+        let mut sender = self.0.clone();
+        Box::pin(async move { sender.send_request(request).await })
+    }
+}
+
+struct Client(tonic::client::Grpc<H2>);
+
+impl Client {
+    async fn connect(addr: std::net::SocketAddr) -> Self {
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (sender, connection) = hyper::client::conn::http2::handshake(
+            hyper_util::rt::TokioExecutor::new(),
+            hyper_util::rt::TokioIo::new(tcp),
+        )
+        .await
+        .unwrap();
+        tokio::spawn(connection);
+        Self(tonic::client::Grpc::with_origin(
+            H2(sender),
+            "http://localhost".parse().unwrap(),
+        ))
+    }
+
+    /// Call `method` with the request message `json` reads as, and answer the response
+    /// message as JSON: the contract's JSON is serde's (ADR-021).
+    async fn call<Req, Resp>(&mut self, method: &str, json: Value) -> Result<Value, tonic::Status>
+    where
+        Req: serde::de::DeserializeOwned + jenny::proto::Message + Send + Sync + 'static,
+        Resp: serde::Serialize + jenny::proto::Message + Default + Send + Sync + 'static,
+    {
+        let message: Req = serde_json::from_value(json).unwrap();
+        #[allow(unused_mut)]
+        let mut request = tonic::Request::new(message);
+{{#if idp}}
+        request
+            .metadata_mut()
+            .insert("authorization", format!("ApiKey {TEST_KEY}").parse().unwrap());
+{{/if}}
+        let path = format!("/{}.{{resource_pascal}}s/{method}", {{project_snake}}::adapter::inbound::grpc::PACKAGE);
+        self.0.ready().await.unwrap();
+        self.0
+            .unary::<Req, Resp, _>(
+                request,
+                PathAndQuery::try_from(path).unwrap(),
+                tonic_prost::ProstCodec::default(),
+            )
+            .await
+            .map(|response| serde_json::to_value(response.into_inner()).unwrap())
+    }
+}
+
+#[tokio::test]
+async fn the_service_answers_grpc_too() {
+    use {{project_snake}}::adapter::inbound::grpc::{{resource_snake}}::{
+        {{resource_pascal}}Listing, {{resource_pascal}}Ref, Rename{{resource_pascal}}Request, Versioned{{resource_pascal}},
+    };
+    use {{project_snake}}::adapter::inbound::rest::{{resource_snake}}::{
+        {{resource_pascal}}Created, {{resource_pascal}}List, {{resource_pascal}}Request,
+    };
+
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(format!("{}/config.yaml", env!("CARGO_MANIFEST_DIR"))),
+        ..Default::default()
+    };
+    let server = JennyServer::from_parsed_args(args, jenny::service!()).unwrap();
+{{#if idp}}
+    let parts = {{project_snake}}::build_with(server, test_authenticator())
+{{else}}
+    let parts = {{project_snake}}::build(server)
+{{/if}}
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let addr = parts.local_addr().unwrap();
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+    let mut grpc = Client::connect(addr).await;
+
+    let created = grpc
+        .call::<{{resource_pascal}}Request, {{resource_pascal}}Created>("Create", json!({ "name": "over-grpc" }))
+        .await
+        .unwrap();
+    let id: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
+
+    let read = grpc
+        .call::<{{resource_pascal}}Ref, Versioned{{resource_pascal}}>("Get", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_eq!(read["{{resource_snake}}"]["name"], "over-grpc");
+    let version = read["version"].as_u64().unwrap();
+
+    // A rename names the version it read, as REST's If-Match does.
+    let renamed = grpc
+        .call::<Rename{{resource_pascal}}Request, Versioned{{resource_pascal}}>(
+            "Rename",
+            json!({ "id": id, "name": "renamed", "expected_version": version }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed["version"].as_u64().unwrap(), version + 1);
+    let stale = grpc
+        .call::<Rename{{resource_pascal}}Request, Versioned{{resource_pascal}}>(
+            "Rename",
+            json!({ "id": id, "name": "lost", "expected_version": version }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), Code::FailedPrecondition);
+
+    // Listings take REST's syntax in string fields.
+    let listed = grpc
+        .call::<{{resource_pascal}}Listing, {{resource_pascal}}List>("List", json!({ "filter": ["name:begins:ren"] }))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    let refused = grpc
+        .call::<{{resource_pascal}}Listing, {{resource_pascal}}List>("List", json!({ "sort": ["secret"] }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument);
+
+    // Failures are the domain's, as statuses.
+    let missing = grpc
+        .call::<{{resource_pascal}}Ref, Versioned{{resource_pascal}}>("Get", json!({ "id": Uuid::new_v4() }))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code(), Code::NotFound);
+    let blank = grpc
+        .call::<{{resource_pascal}}Request, {{resource_pascal}}Created>("Create", json!({ "name": "  " }))
+        .await
+        .unwrap_err();
+    assert_eq!(blank.code(), Code::InvalidArgument);
+
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+}

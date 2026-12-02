@@ -11,11 +11,13 @@
 //! cargo jenny add resource order
 //! cargo jenny add idp keycloak   # a dev identity provider, and tokens on the API
 //! cargo jenny dev            # the dependencies and the service, in containers
+//! cargo jenny proto          # write proto/<package>.proto (a `grpc` project); --check compares
 //! ```
 
 mod dev;
 mod idp;
 mod names;
+mod proto;
 mod scaffold;
 mod template;
 
@@ -56,6 +58,24 @@ enum Command {
     /// --build --detach`), then follows the service's logs; Ctrl-C stops the containers.
     /// The same as running compose by hand: nothing is generated at run time.
     Dev(dev::DevArgs),
+    /// Write the service's protobuf contract to `proto/<package>.proto`, from its DTOs and
+    /// gRPC services (a project generated with `--features grpc`).
+    ///
+    /// Runs the project's contract test (`tests/contract_test.rs`) with `UPDATE_PROTO=1`.
+    /// With `--check`, runs it as it is: it fails when the committed file is stale, and
+    /// lists the changes that would break clients.
+    Proto(ProtoArgs),
+}
+
+#[derive(Args)]
+struct ProtoArgs {
+    /// Compare instead of writing: exit non-zero on a stale file or a breaking change.
+    #[arg(long)]
+    check: bool,
+
+    /// The project root. Defaults to the current directory.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
 }
 
 #[derive(Args)]
@@ -64,7 +84,8 @@ struct NewArgs {
     name: String,
 
     /// Optional pieces: persistence, graph (Apache AGE; implies persistence), messaging,
-    /// objects, security, openapi, swagger-ui, telemetry.
+    /// objects, security, openapi, swagger-ui, telemetry, grpc (gRPC beside REST, with a
+    /// committed `.proto` that `cargo jenny proto` writes).
     #[arg(long, value_delimiter = ',')]
     features: Vec<String>,
 
@@ -150,6 +171,7 @@ fn main() -> Result<()> {
         Command::New(args) => new_project(args),
         Command::Add(AddCommand::Resource(args)) => add_resource(args),
         Command::Add(AddCommand::Idp(args)) => add_idp(args),
+        Command::Proto(args) => proto::run(&args.path, args.check),
         Command::Dev(args) => {
             let cwd = std::env::current_dir().context("reading the current directory")?;
             dev::run(&args, &cwd, &mut dev::SystemRunner::new()?)
@@ -242,6 +264,12 @@ fn add_resource(args: AddResourceArgs) -> Result<()> {
         );
     }
     let project = project_name_from(&manifest)?;
+    // A project generated with `grpc` says so in its jenny dependency: its resources get
+    // a gRPC service too.
+    let mut features = features;
+    if jenny_has(&manifest, "grpc") {
+        features.insert("grpc");
+    }
 
     let plan = plan_resource(&args.path, &project, &resource, &features)?;
     plan.ensure_clear()?;
@@ -260,13 +288,18 @@ fn add_resource(args: AddResourceArgs) -> Result<()> {
     println!();
     // A project generated with `persistence` says so in its jenny dependency, so the
     // flag need not be repeated here.
-    let persistence = features.has("persistence")
-        || std::fs::read_to_string(&manifest).is_ok_and(|manifest| {
-            manifest
-                .lines()
-                .any(|line| line.starts_with("jenny =") && line.contains("\"persistence\""))
-        });
-    println!("{}", wiring(&resource, persistence));
+    let persistence = features.has("persistence") || jenny_has(&manifest, "persistence");
+    println!("{}", wiring(&resource, persistence, features.has("grpc")));
+    if features.has("grpc") {
+        println!();
+        println!(
+            "and in src/adapter/inbound/grpc/mod.rs, its messages and service:\n\n\
+             \x20   let contract = {snake}::messages(contract);   // in contract()\n\
+             \x20   {snake}::methods().descriptor().clone(),      // in services()\n\n\
+             then run `cargo jenny proto` to add them to the committed .proto.",
+            snake = resource.snake
+        );
+    }
     println!();
     println!(
         "The composition root is the one file worth reading top to bottom, so it is \n\
@@ -418,7 +451,16 @@ fn with_security(line: &str) -> String {
 
 /// The lines `add resource` prints for the composition root: the same Postgres-or-memory
 /// choice `new` generated when the project has `persistence`, memory otherwise.
-fn wiring(resource: &ResourceNames, persistence: bool) -> String {
+/// Whether the project's `jenny = …` dependency lists `feature`.
+fn jenny_has(manifest: &std::path::Path, feature: &str) -> bool {
+    std::fs::read_to_string(manifest).is_ok_and(|manifest| {
+        manifest
+            .lines()
+            .any(|line| line.starts_with("jenny =") && line.contains(&format!("\"{feature}\"")))
+    })
+}
+
+fn wiring(resource: &ResourceNames, persistence: bool, grpc: bool) -> String {
     let (snake, plural, pascal, screaming) = (
         &resource.snake,
         &resource.plural,
@@ -438,10 +480,19 @@ fn wiring(resource: &ResourceNames, persistence: bool) -> String {
             "    let {plural}_store = Arc::new(Memory::<{pascal}>::new().queryable([(\"name\", ValueKind::Text)]));"
         )
     };
+    let grpc = if grpc {
+        format!(
+            "\n\
+             \x20   let grpc = grpc\n\
+             \x20       .mount(\"{plural}\", adapter::inbound::grpc::{snake}::service({plural}.clone()))?;"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "{store}\n\
          \x20   let {plural} = {pascal}s::new({plural}_store, events.clone());\n\
-         \n\
+         {grpc}\n\
          \x20   let rest = rest\n\
          \x20       .mount(adapter::inbound::rest::{snake}::routes({plural}))?;"
     )
@@ -480,11 +531,20 @@ mod tests {
     #[test]
     fn the_printed_wiring_matches_how_the_project_stores_things() {
         let order = ResourceNames::parse("order").unwrap();
-        let memory = wiring(&order, false);
+        let memory = wiring(&order, false, false);
         assert!(memory.contains("Memory::<Order>::new()"), "{memory}");
         assert!(!memory.contains("postgres"), "{memory}");
+        assert!(!memory.contains("grpc"), "{memory}");
 
-        let postgres = wiring(&order, true);
+        let grpc = wiring(&order, false, true);
+        assert!(
+            grpc.contains(
+                ".mount(\"orders\", adapter::inbound::grpc::order::service(orders.clone()))?;"
+            ),
+            "{grpc}"
+        );
+
+        let postgres = wiring(&order, true, false);
         assert!(postgres.contains("match server.postgres()?"), "{postgres}");
         assert!(
             postgres.contains("postgres.documents::<Order>()"),

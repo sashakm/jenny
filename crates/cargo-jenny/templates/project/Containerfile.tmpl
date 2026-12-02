@@ -96,6 +96,11 @@ ENV TMPDIR=/tmp
 # used only when `server.management.address` is set; until then health, metrics and
 # OpenAPI are served on 8000 as well.
 EXPOSE 8000 8081
+{{#if grpc}}
+# gRPC shares 8000 unless `server.grpc.address` gives it a port of its own (ADR-021),
+# 50051 by convention.
+EXPOSE 50051
+{{/if}}
 USER 65532:65532
 ENTRYPOINT ["/app/{{project_kebab}}"]
 CMD ["--config-path", "/app/config.yaml"]
