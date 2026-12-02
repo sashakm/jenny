@@ -15,10 +15,24 @@ message LinksResponse {
   repeated string from = 2 [json_name = "from"];
 }
 
+// A page of notes, in REST's syntax: `sort` like `-title`, `filter` like
+// `archived:eq:false`; 0 leaves `page` and `page_size` at their defaults.
+message ListNotes {
+  uint32 page = 1 [json_name = "page"];
+  uint32 page_size = 2 [json_name = "page_size"];
+  repeated string sort = 3 [json_name = "sort"];
+  repeated string filter = 4 [json_name = "filter"];
+}
+
 // A page of notes. A list is a message of its own rather than a bare array, since
 // protobuf has no top-level arrays (ADR-021).
 message NoteList {
   repeated NoteResponse items = 1 [json_name = "items"];
+}
+
+// Which note.
+message NoteRef {
+  string id = 1 [json_name = "id"];
 }
 
 // A note to create or replace.
@@ -35,4 +49,29 @@ message NoteResponse {
   string body = 3 [json_name = "body"];
   // Archived notes are read-only.
   bool archived = 4 [json_name = "archived"];
+}
+
+// A note's new contents, written only while the note is still at `expected_version`
+// when that is set: gRPC's `If-Match`.
+message UpdateNote {
+  string id = 1 [json_name = "id"];
+  string title = 2 [json_name = "title"];
+  // Free text, empty when left out.
+  string body = 3 [json_name = "body"];
+  // The version `Get` returned; left out, the update is unconditional.
+  optional uint64 expected_version = 4 [json_name = "expected_version"];
+}
+
+// A note, with the version an `Update` names as `expected_version`.
+message VersionedNote {
+  NoteResponse note = 1 [json_name = "note"];
+  uint64 version = 2 [json_name = "version"];
+}
+
+// Notes over gRPC: the use cases the REST routes call.
+service Notes {
+  rpc Create(NoteRequest) returns (Created);
+  rpc Get(NoteRef) returns (VersionedNote);
+  rpc List(ListNotes) returns (NoteList);
+  rpc Update(UpdateNote) returns (VersionedNote);
 }

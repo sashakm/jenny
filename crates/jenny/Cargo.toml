@@ -85,6 +85,13 @@ tracing = { workspace = true }
 trybuild = { workspace = true }
 utoipa = { workspace = true }
 uuid = { workspace = true }
+# The example test's gRPC client: tonic's client over an h2c connection, no generated code.
+http = { workspace = true }
+hyper = { workspace = true, features = ["client", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tower = { workspace = true }
 
 [[example]]
 name = "basic"

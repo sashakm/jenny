@@ -558,6 +558,175 @@ async fn a_note_travels_as_protobuf(svc: &Service) {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// A gRPC client of the notes service over one h2c connection to `addr`: tonic's client
+/// with `tonic-prost`'s codec over the DTOs, no generated code (ADR-021).
+#[cfg(feature = "grpc")]
+mod grpc_client {
+    use crate::adapter::inbound::grpc::{ListNotes, NoteRef, UpdateNote, VersionedNote};
+    use crate::adapter::inbound::rest::{Created, NoteList, NoteRequest};
+
+    #[derive(Clone)]
+    struct H2(hyper::client::conn::http2::SendRequest<tonic::body::Body>);
+
+    impl tower::Service<http::Request<tonic::body::Body>> for H2 {
+        type Response = http::Response<hyper::body::Incoming>;
+        type Error = hyper::Error;
+        type Future =
+            std::pin::Pin<Box<dyn Future<Output = Result<Self::Response, hyper::Error>> + Send>>;
+
+        fn poll_ready(
+            &mut self,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), hyper::Error>> {
+            self.0.poll_ready(cx)
+        }
+
+        fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+            let mut sender = self.0.clone();
+            Box::pin(async move { sender.send_request(request).await })
+        }
+    }
+
+    pub struct Notes {
+        client: tonic::client::Grpc<H2>,
+        /// `ApiKey <key>`, when the service wants one.
+        key: Option<String>,
+    }
+
+    impl Notes {
+        pub async fn connect(addr: std::net::SocketAddr, key: Option<&str>) -> Self {
+            let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let (sender, connection) = hyper::client::conn::http2::handshake(
+                hyper_util::rt::TokioExecutor::new(),
+                hyper_util::rt::TokioIo::new(tcp),
+            )
+            .await
+            .unwrap();
+            tokio::spawn(connection);
+            Self {
+                client: tonic::client::Grpc::with_origin(
+                    H2(sender),
+                    "http://localhost".parse().unwrap(),
+                ),
+                key: key.map(|key| format!("ApiKey {key}")),
+            }
+        }
+
+        async fn call<Req, Resp>(
+            &mut self,
+            method: &'static str,
+            message: Req,
+        ) -> Result<Resp, tonic::Status>
+        where
+            Req: jenny::proto::Message + Send + Sync + 'static,
+            Resp: jenny::proto::Message + Default + Send + Sync + 'static,
+        {
+            let mut request = tonic::Request::new(message);
+            if let Some(key) = &self.key {
+                request
+                    .metadata_mut()
+                    .insert("authorization", key.parse().unwrap());
+            }
+            self.client.ready().await.unwrap();
+            self.client
+                .unary(
+                    request,
+                    http::uri::PathAndQuery::from_static(method),
+                    tonic_prost::ProstCodec::default(),
+                )
+                .await
+                .map(tonic::Response::into_inner)
+        }
+
+        pub async fn create(&mut self, json: serde_json::Value) -> Result<Created, tonic::Status> {
+            let request: NoteRequest = serde_json::from_value(json).unwrap();
+            self.call("/notes.v1.Notes/Create", request).await
+        }
+
+        pub async fn get(&mut self, id: uuid::Uuid) -> Result<VersionedNote, tonic::Status> {
+            let request: NoteRef = serde_json::from_value(serde_json::json!({ "id": id })).unwrap();
+            self.call("/notes.v1.Notes/Get", request).await
+        }
+
+        pub async fn update(
+            &mut self,
+            json: serde_json::Value,
+        ) -> Result<VersionedNote, tonic::Status> {
+            let request: UpdateNote = serde_json::from_value(json).unwrap();
+            self.call("/notes.v1.Notes/Update", request).await
+        }
+
+        pub async fn list(&mut self, json: serde_json::Value) -> Result<NoteList, tonic::Status> {
+            let request: ListNotes = serde_json::from_value(json).unwrap();
+            self.call("/notes.v1.Notes/List", request).await
+        }
+    }
+}
+
+/// The same use cases over gRPC, on the API's port (ADR-021): a note created there is
+/// the REST API's too, an update names the version it read, and a listing takes REST's
+/// filter syntax.
+#[cfg(feature = "grpc")]
+async fn notes_are_served_over_grpc_too(svc: &Service, addr: std::net::SocketAddr) {
+    let mut grpc = grpc_client::Notes::connect(addr, None).await;
+    let created = grpc
+        .create(json!({ "title": "Over gRPC", "body": "hello" }))
+        .await
+        .unwrap();
+    let id = serde_json::to_value(&created).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id: Uuid = id.parse().unwrap();
+
+    // One store behind both protocols.
+    let (status, note) = svc.get(&format!("/api/notes/{id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(note["title"], "Over gRPC");
+
+    let read = serde_json::to_value(grpc.get(id).await.unwrap()).unwrap();
+    assert_eq!(read["note"]["title"], "Over gRPC");
+    let version = read["version"].as_u64().unwrap();
+
+    // gRPC's If-Match: the version read, as a field.
+    let updated = grpc
+        .update(json!({ "id": id, "title": "Edited", "expected_version": version }))
+        .await
+        .unwrap();
+    let updated = serde_json::to_value(updated).unwrap();
+    assert_eq!(updated["note"]["title"], "Edited");
+    assert_eq!(updated["version"].as_u64().unwrap(), version + 1);
+    let stale = grpc
+        .update(json!({ "id": id, "title": "Lost", "expected_version": version }))
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::FailedPrecondition, "{stale:?}");
+
+    // REST's listing syntax, in string fields.
+    let list = grpc
+        .list(json!({ "filter": ["title:contains:Edit"], "sort": ["-title"], "page_size": 5 }))
+        .await
+        .unwrap();
+    let list = serde_json::to_value(list).unwrap();
+    assert_eq!(list["items"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["items"][0]["id"], id.to_string());
+    let refused = grpc
+        .list(json!({ "filter": ["secret:eq:x"] }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+
+    // Failures are the domain's, as statuses.
+    let blank = grpc.create(json!({ "title": "  " })).await.unwrap_err();
+    assert_eq!(blank.code(), tonic::Code::InvalidArgument);
+    let missing = grpc.get(Uuid::new_v4()).await.unwrap_err();
+    assert_eq!(missing.code(), tonic::Code::NotFound);
+
+    // The other suites list every note: with a shared store, leave none behind.
+    let (status, _) = svc.delete(&format!("/api/notes/{id}")).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn the_example_service_works_end_to_end() {
     let args = ServerArgs {
@@ -576,9 +745,10 @@ async fn the_example_service_works_end_to_end() {
         .await
         .unwrap();
 
+    let addr = parts.local_addr().unwrap();
     let svc = Service {
         client: Client::new(),
-        base: format!("http://{}", parts.local_addr().unwrap()),
+        base: format!("http://{addr}"),
     };
     let handle = parts.handle();
     let serving = tokio::spawn(parts.serve());
@@ -593,6 +763,8 @@ async fn the_example_service_works_end_to_end() {
     failures_are_problem_documents(&svc).await;
     #[cfg(feature = "protobuf")]
     a_note_travels_as_protobuf(&svc).await;
+    #[cfg(feature = "grpc")]
+    notes_are_served_over_grpc_too(&svc, addr).await;
     #[cfg(feature = "telemetry-prometheus")]
     service_and_framework_metrics_are_scraped(&svc).await;
 
@@ -936,6 +1108,103 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(status(notes(&reader)).await, StatusCode::UNAUTHORIZED);
+
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Over gRPC, each method is an action of its own (ADR-021): the `grpc-readers` policy
+/// lets an `example.com` email `Get` and not `Update`, and a key minted for one method
+/// calls that one only, though its owner may call every method.
+#[cfg(all(feature = "security", feature = "grpc"))]
+#[tokio::test]
+async fn a_grpc_method_is_an_action_for_policies_and_keys() {
+    use jenny::server::keys::{Command, KeysCommand, MintArgs};
+
+    let dir = std::env::temp_dir().join(format!("basic-example-grpc-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let policies = policies_section();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "service_name: basic-example\n\
+             security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             {policies}",
+            env!("CARGO_MANIFEST_DIR"),
+        ),
+    )
+    .unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(config.display().to_string()),
+        env_prefix: Some("BASIC_EXAMPLE_GRPC".to_string()),
+        ..Default::default()
+    };
+    let mint = |owner: &str, actions: &[&str], attributes: Vec<(String, Value)>| {
+        let command = Command::Keys(KeysCommand::Mint(MintArgs {
+            owner: owner.into(),
+            scopes: vec![],
+            actions: actions.iter().map(ToString::to_string).collect(),
+            expires: std::time::Duration::from_secs(600),
+            attributes,
+        }));
+        jenny::server::keys::run(&command, &args, &jenny::service!()).unwrap()
+    };
+    let writer = mint("writer-1", &[], vec![("roles".into(), json!(["Writer"]))]);
+    // `basic keys mint --action /notes.v1.Notes/Get`: the method's full path.
+    let only_get = mint(
+        "writer-2",
+        &["/notes.v1.Notes/Get"],
+        vec![("roles".into(), json!(["Writer"]))],
+    );
+    let reader = mint(
+        "reader-1",
+        &[],
+        vec![("email".into(), json!("ann@example.com"))],
+    );
+
+    let source = ConfigSource::load(&args).unwrap();
+    let server_config = source.server_config(&args).unwrap();
+    let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    let parts = crate::build(server).unwrap().bind().await.unwrap();
+    let addr = parts.local_addr().unwrap();
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+
+    let mut anonymous = grpc_client::Notes::connect(addr, None).await;
+    assert_eq!(
+        anonymous.list(json!({})).await.unwrap_err().code(),
+        tonic::Code::Unauthenticated
+    );
+
+    let mut writer = grpc_client::Notes::connect(addr, Some(&writer)).await;
+    let created = writer.create(json!({ "title": "Gated" })).await.unwrap();
+    let id: Uuid = serde_json::to_value(created).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let update = json!({ "id": id, "title": "Changed" });
+    writer.update(update.clone()).await.unwrap();
+
+    let mut only_get = grpc_client::Notes::connect(addr, Some(&only_get)).await;
+    only_get.get(id).await.unwrap();
+    for refused in [
+        only_get.update(update.clone()).await.unwrap_err(),
+        only_get.list(json!({})).await.map(|_| ()).unwrap_err(),
+    ] {
+        assert_eq!(refused.code(), tonic::Code::PermissionDenied, "{refused:?}");
+    }
+
+    let mut reader = grpc_client::Notes::connect(addr, Some(&reader)).await;
+    reader.get(id).await.unwrap();
+    reader.list(json!({})).await.unwrap();
+    assert_eq!(
+        reader.update(update).await.unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
 
     handle.shutdown();
     serving.await.unwrap().unwrap();
@@ -1607,28 +1876,44 @@ async fn a_delegate_links_a_template_for_a_member_who_can_then_read() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The protobuf contract of the notes API, as the DTOs derive it (ADR-021).
+/// The protobuf contract of the notes API, as the DTOs derive it and the gRPC service
+/// declares it (ADR-021).
 ///
-/// It fails when the committed file differs from what the derives render now, and
-/// lists what would break clients. After a deliberate change, rerun it with
-/// `UPDATE_PROTO=1` to rewrite the file, and commit both together.
-#[cfg(feature = "protobuf")]
+/// It fails when the committed file differs from what the derives and the service
+/// render now, and lists what would break clients. After a deliberate change, rerun it
+/// with `UPDATE_PROTO=1` to rewrite the file, and commit both together;
+/// `cargo jenny proto` does the same in a generated project.
+#[cfg(feature = "grpc")]
 #[test]
 fn the_committed_notes_contract_is_current() {
-    use crate::adapter::inbound::rest::{
-        Created, LinksResponse, NoteList, NoteRequest, NoteResponse,
-    };
+    use crate::adapter::inbound::grpc;
 
-    jenny::proto::ProtoContract::new("notes.v1")
-        .message::<NoteRequest>()
-        .message::<NoteResponse>()
-        .message::<NoteList>()
-        .message::<Created>()
-        .message::<LinksResponse>()
+    grpc::contract()
+        .service(grpc::methods().descriptor().clone())
         .assert_committed(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/basic/proto/notes.v1.proto"
         ));
+}
+
+/// Without `grpc` the service and its own messages are not built, so the REST messages
+/// are checked one by one against the committed file.
+#[cfg(all(feature = "protobuf", not(feature = "grpc")))]
+#[test]
+fn the_committed_notes_contract_holds_the_rest_messages() {
+    let committed = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/basic/proto/notes.v1.proto"
+    ))
+    .unwrap()
+    .replace("\r\n", "\n");
+    let rendered = crate::adapter::inbound::rest::contract().render();
+    for block in rendered
+        .split("\n\n")
+        .filter(|block| block.contains("message "))
+    {
+        assert!(committed.contains(block), "not in notes.v1.proto:\n{block}");
+    }
 }
 
 /// The same for the admin profile route, which only exists with `security`.
