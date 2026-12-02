@@ -82,6 +82,66 @@ impl ScopeId {
     }
 }
 
+/// What `#[event(scopes = <field>)]` and `#[aggregate(scopes = <field>)]` read a field
+/// through: a [`ScopeId`], an `Option<ScopeId>`, a `Vec`, slice, array, `BTreeSet` or
+/// `HashSet` of them, or a reference to any of these.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` holds no scope ids",
+    label = "`scopes = …` needs a field holding a `ScopeId`, an `Option<ScopeId>` or a collection of them"
+)]
+pub trait ScopeList {
+    fn scope_list(&self) -> Vec<ScopeId>;
+}
+
+impl ScopeList for ScopeId {
+    fn scope_list(&self) -> Vec<ScopeId> {
+        vec![self.clone()]
+    }
+}
+
+impl ScopeList for Option<ScopeId> {
+    fn scope_list(&self) -> Vec<ScopeId> {
+        self.iter().cloned().collect()
+    }
+}
+
+impl ScopeList for [ScopeId] {
+    fn scope_list(&self) -> Vec<ScopeId> {
+        self.to_vec()
+    }
+}
+
+impl<const N: usize> ScopeList for [ScopeId; N] {
+    fn scope_list(&self) -> Vec<ScopeId> {
+        self.to_vec()
+    }
+}
+
+impl ScopeList for Vec<ScopeId> {
+    fn scope_list(&self) -> Vec<ScopeId> {
+        self.clone()
+    }
+}
+
+impl ScopeList for BTreeSet<ScopeId> {
+    fn scope_list(&self) -> Vec<ScopeId> {
+        self.iter().cloned().collect()
+    }
+}
+
+impl<S> ScopeList for std::collections::HashSet<ScopeId, S> {
+    fn scope_list(&self) -> Vec<ScopeId> {
+        self.iter().cloned().collect()
+    }
+}
+
+impl<T: ScopeList + ?Sized> ScopeList for &T {
+    fn scope_list(&self) -> Vec<ScopeId> {
+        (**self).scope_list()
+    }
+}
+
 impl TryFrom<String> for ScopeId {
     type Error = DomainError;
 

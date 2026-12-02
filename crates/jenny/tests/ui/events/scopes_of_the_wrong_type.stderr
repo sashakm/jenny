@@ -1,0 +1,18 @@
+error[E0277]: `u32` holds no scope ids
+ --> tests/ui/events/scopes_of_the_wrong_type.rs:4:18
+  |
+3 | #[derive(serde::Serialize, DomainEvent)]
+  |                            ----------- required by a bound introduced by this call
+4 | #[event(scopes = tenant)]
+  |                  ^^^^^^ `scopes = …` needs a field holding a `ScopeId`, an `Option<ScopeId>` or a collection of them
+  |
+  = help: the trait `jenny::domain::scope::ScopeList` is not implemented for `u32`
+  = help: the following other types implement trait `jenny::domain::scope::ScopeList`:
+            &T
+            BTreeSet<ScopeId>
+            HashSet<ScopeId, S>
+            ScopeId
+            Vec<ScopeId>
+            [ScopeId; N]
+            [ScopeId]
+            std::option::Option<ScopeId>
