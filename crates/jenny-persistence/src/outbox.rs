@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use jenny_core::domain::{DomainError, DomainResult};
 use jenny_core::metrics::{self, Counter, Gauge, framework};
+use jenny_core::port::headers::{EVENT_RESOURCE, EVENT_SCOPES, parse_scopes_header, scopes_header};
 use jenny_core::port::outbound::{EventEnvelope, EventPublisher};
 use serde_json::Value;
 use sqlx::types::chrono::{DateTime, Utc};
@@ -84,7 +85,18 @@ pub(crate) async fn record(
     events: &[EventEnvelope],
 ) -> DomainResult<()> {
     for event in events {
-        let headers = serde_json::to_value(event.headers())
+        // What the event is about is stored under the reserved names, written last so
+        // a header of the same name cannot stand in for it (ADR-022).
+        let mut headers = event.headers().clone();
+        headers.remove(EVENT_RESOURCE);
+        headers.remove(EVENT_SCOPES);
+        if let Some(resource) = event.resource() {
+            headers.insert(EVENT_RESOURCE.to_string(), resource.to_string());
+        }
+        if !event.scopes().is_empty() {
+            headers.insert(EVENT_SCOPES.to_string(), scopes_header(event.scopes()));
+        }
+        let headers = serde_json::to_value(headers)
             .map_err(|e| DomainError::internal(format!("could not encode event headers: {e}")))?;
         crate::metrics::statement("outbox.insert", "jenny_outbox", async {
             sqlx::query(
@@ -244,9 +256,15 @@ impl OutboxRelay {
             }
             if let Value::Object(headers) = headers {
                 for (header, value) in headers {
-                    if let Value::String(value) = value {
-                        envelope = envelope.with_header(header, value);
-                    }
+                    let Value::String(value) = value else {
+                        continue;
+                    };
+                    // Back into the envelope's own fields, not its headers.
+                    envelope = match header.as_str() {
+                        EVENT_RESOURCE => envelope.with_resource(Some(value)),
+                        EVENT_SCOPES => envelope.with_scopes(parse_scopes_header(&value)),
+                        _ => envelope.with_header(header, value),
+                    };
                 }
             }
             // Each delivery continues the trace that raised the event, from the context
