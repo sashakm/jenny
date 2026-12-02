@@ -1,9 +1,14 @@
-//! An in-memory [`Store`], [`Blobs`] and [`Lease`] — for tests, prototypes and services that start
-//! without a database or an object store.
+//! An in-memory [`Store`], [`Blobs`], [`Lease`] and [`EventFeed`](crate::port::EventFeed)
+//! ([`MemoryFeed`]) — for tests, prototypes and services that start without a database or
+//! an object store.
 //!
 //! A driven adapter, living in the core for the same reason [`task`](crate::task) does:
 //! it needs nothing beyond what the core already depends on, and every service wants
 //! it in its tests.
+
+mod feed;
+
+pub use feed::{DEFAULT_FEED_CAPACITY, MemoryFeed};
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
