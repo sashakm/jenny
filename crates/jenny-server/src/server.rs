@@ -1011,7 +1011,10 @@ impl JennyServer {
         };
         let mut admin = jenny_core::scopes::ScopeAdmin::new(scopes, self.scope_events()?);
         if let Some(policies) = &self.policies {
-            admin = admin.with_listener(policies.clone());
+            // Merging asks which policies name the scopes.
+            admin = admin
+                .with_listener(policies.clone())
+                .with_scope_policies(policies.clone());
         }
         // A scope a link names is not deleted, so its id can never revive the link.
         if let Some(links) = &self.policy_links {

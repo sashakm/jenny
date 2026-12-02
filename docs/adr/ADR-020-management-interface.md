@@ -67,7 +67,7 @@ ends up broken in exactly one environment, and every tool takes a path.
 | `jwks` | `<fp>/jwks.json`: the public signing keys (ADR-023) | true (with `security`, when `security.signed_keys` is set) | false |
 | `keys` | `POST <fp>/keys`: mint a signed API key; with a revocation store, `DELETE <fp>/keys/{jti}` revokes one (ADR-023) | true (the same, with an authenticator and an authorizer) | true |
 | `profile` | `GET`, `PATCH <fp>/me/profile`: the caller's own `user_editable` attributes (ADR-024) | true (with `security`, `with_profiles`, an authenticator and an authorizer) | true |
-| `scopes` | `<fp>/scopes`, a prefix: `POST`, `GET`/`DELETE /{id}`, `PUT /{id}/parents`, `PUT`/`DELETE /{id}/members/{principal}` (ADR-025) | true (with `security`, stored scopes, an authenticator and an authorizer) | true |
+| `scopes` | `<fp>/scopes`, a prefix: `POST`, `GET`/`DELETE /{id}`, `PUT /{id}/parents`, `PUT`/`DELETE /{id}/members/{principal}`, `POST /{id}/merge`, `GET`/`POST /{id}/links`, `DELETE /{id}/links/{link}` (ADR-025) | true (with `security`, stored scopes, an authenticator and an authorizer) | true |
 
 `<fp>` is `server.framework_path`. Without `management` every group defaults to the API
 listener; with it, to the management listener. `swagger` is one exception: unset, it goes

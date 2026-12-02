@@ -1,6 +1,6 @@
 # ADR-025: Resource Scopes and Delegated Policies
 
-**Status:** Accepted — partly implemented: policy reload (#44), scopes and memberships (#45) and delegation through templates (#46) are built; merging scopes by #47
+**Status:** Accepted — implemented: policy reload (#44), scopes and memberships (#45), delegation through templates (#46) and merging scopes (#47); free-form delegated policies are deferred
 **Date:** 2026-11-20 (accepted 2026-12-01)
 
 ## Context
@@ -67,6 +67,31 @@ A scoped key (ADR-023) that names A then covers only resources that still name A
 themselves; it never covers more than before. Resources say which scope they are in
 (`Resource::within`), so data that names A is the service's to migrate, for example on
 the merge's event.
+
+As built (#47): `ScopeAdmin::merge` in `jenny_core::scopes`, asking `"merge-scope"` on
+both scopes, the `ScopesMerged` event (`scope.merged`), the `ScopePolicies` port that
+`CedarAuthorizer` implements from Cedar's entity literals (`Policy::entity_literals`, a
+template through a throwaway link, and a link's slot values; never the text), and
+`POST <framework_path>/scopes/{id}/merge`. Details settled while building it:
+
+- Each child's re-parenting and each membership's move is a versioned save raising its
+  own `scope.parent_*` or `scope.member_*` event; A is removed last, with
+  `scope.merged`, through `Store::remove_raising` (which #45 added). So the merge event
+  goes with the write that completes the merge, once, however often an interrupted
+  merge is run again; its lists hold what that run moved.
+- A concurrent write to what a merge moves, or to A, fails it with a conflict, and so
+  does a child, member or link that joined A before the merge's last check, which also
+  repeats the policy refusals. Running it again completes it. As with deleting a scope,
+  a child or member added to A between that check and the removal is left in a scope
+  that no longer exists.
+- The policies checked are those in force in the merging replica's authorizer. The
+  rule reads which scopes a policy names, not whether a reference is negated, so a
+  `permit … unless { resource in Scope::"P" }` with P above A can grant A's subtree
+  once it leaves P, and a `forbid … unless { … in Scope::"B" }` on an ancestor stops
+  covering it. Telling the two apart would need the polarity of each reference; it is
+  not built, and the rustdoc says to review such policies before a merge.
+- Without the `ScopePolicies` port, `merge` does not run, rather than skip the policy
+  checks.
 
 ### Delegation through Cedar templates
 

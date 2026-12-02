@@ -468,7 +468,7 @@ pub struct MetricsEndpointConfig {
 /// | `jwks` | `<framework_path>/jwks.json` | with `security`, when `security.signed_keys` is set; on the API listener | no |
 /// | `keys` | `<framework_path>/keys` (`POST`; `DELETE …/{jti}` with `security.signed_keys.revocation`) | the same, and with an authenticator and an authorizer; on the API listener | yes |
 /// | `profile` | `<framework_path>/me/profile` (`GET`, `PATCH`) | with `security`, when `with_profiles` was called, with an authenticator and an authorizer; on the API listener | yes |
-/// | `scopes` | `<framework_path>/scopes`, a prefix (`POST /scopes`, `GET`/`DELETE /scopes/{id}`, `PUT /scopes/{id}/parents`, `PUT`/`DELETE /scopes/{id}/members/{principal}`) | with `security`, when scopes are configured (`with_scopes` or `security.scopes.store`), with an authenticator and an authorizer; on the API listener | yes |
+/// | `scopes` | `<framework_path>/scopes`, a prefix (`POST /scopes`, `GET`/`DELETE /scopes/{id}`, `PUT /scopes/{id}/parents`, `PUT`/`DELETE /scopes/{id}/members/{principal}`, `POST /scopes/{id}/merge`, `GET`/`POST /scopes/{id}/links`, `DELETE /scopes/{id}/links/{link}`) | with `security`, when scopes are configured (`with_scopes` or `security.scopes.store`), with an authenticator and an authorizer; on the API listener | yes |
 ///
 /// `jwks`, `keys`, `profile` and `scopes` stay on the API listener when
 /// `server.management` is set, unless given a `listener`: other services and end users

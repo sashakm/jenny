@@ -422,6 +422,21 @@ pub struct MemberRemoved {
     pub member: Member,
 }
 
+/// `scope.merged`: the scope `from` was merged into `into`. Its child scopes and members
+/// moved to `into`, and `from` was removed with this event, which stands in for
+/// `scope.deleted` for it: a consumer of `scope.deleted` handles this one too.
+///
+/// The lists hold what the run that completed the merge moved. When an earlier run was
+/// interrupted, what it had moved already raised its own `scope.parent_*` and
+/// `scope.member_*` events, and is not listed again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScopesMerged {
+    pub from: ScopeId,
+    pub into: ScopeId,
+    pub moved_children: Vec<ScopeId>,
+    pub moved_members: Vec<Member>,
+}
+
 macro_rules! named {
     ($($event:ty => $name:literal),* $(,)?) => {
         $(impl DomainEvent for $event {
@@ -439,6 +454,7 @@ named! {
     ScopeDeleted => "scope.deleted",
     MemberAdded => "scope.member_added",
     MemberRemoved => "scope.member_removed",
+    ScopesMerged => "scope.merged",
 }
 
 #[cfg(test)]

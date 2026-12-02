@@ -16,11 +16,14 @@
 //! | `DELETE /scopes/{id}` | [`delete`](ScopeAdmin::delete) | `"delete-scope"` | `204` |
 //! | `PUT /scopes/{id}/members/{principal}` | [`add_member`](ScopeAdmin::add_member) | `"add-member"` | `204` |
 //! | `DELETE /scopes/{id}/members/{principal}` | [`remove_member`](ScopeAdmin::remove_member) | `"remove-member"` | `204` |
+//! | `POST /scopes/{id}/merge` | [`merge`](ScopeAdmin::merge) | `"merge-scope"` on `{id}` and on `into` | `200`, the `scope.merged` event: `from`, `into`, `moved_children`, `moved_members` |
 //!
 //! ```sh
 //! curl -X POST localhost:8000/j/scopes -H "authorization: Bearer $TOKEN" \
 //!   -H 'content-type: application/json' -d '{"id": "acme.sales", "parents": ["acme"], "name": "Sales"}'
 //! curl -X PUT localhost:8000/j/scopes/acme.sales/members/u-1 -H "authorization: Bearer $TOKEN"
+//! curl -X POST localhost:8000/j/scopes/acme.sales/merge -H "authorization: Bearer $TOKEN" \
+//!   -H 'content-type: application/json' -d '{"into": "acme.revenue"}'
 //! ```
 //!
 //! With policy links ([`JennyServer::with_policy_links`](crate::JennyServer::with_policy_links),
@@ -57,7 +60,9 @@
 //! Failures are [`Problem`]s: `400` for a body or id that does not parse, or a parent
 //! that does not exist; `401` without credentials; `403` when Cedar denies; `404` for a
 //! scope that does not exist; `409` for a scope that exists already, a parent that would
-//! close a cycle, or a delete while the scope has children or members.
+//! close a cycle, a delete while the scope has children or members, or a merge that is
+//! refused (see [`ScopeAdmin::merge`]: a link or policy naming the scope, or a `forbid`
+//! on an ancestor the target is not under), or that lost a race (run it again).
 
 use std::collections::BTreeSet;
 
@@ -123,6 +128,7 @@ pub(crate) fn router(
         .route(root, post(create))
         .route(&format!("{prefix}/{{id}}"), get(read).delete(delete))
         .route(&format!("{prefix}/{{id}}/parents"), put(set_parents))
+        .route(&format!("{prefix}/{{id}}/merge"), post(merge))
         .route(
             &format!("{prefix}/{{id}}/members/{{principal}}"),
             put(add_member).delete(remove_member),
@@ -425,6 +431,36 @@ async fn unlink(
     let cx = admin.context(cx);
     match admin.delegation().unlink(&id, &link, expected, &cx).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => problem(e),
+    }
+}
+
+/// `POST /scopes/{id}/merge`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MergeBody {
+    into: String,
+}
+
+async fn merge(
+    State(admin): State<Admin>,
+    cx: Ctx,
+    Path(id): Path<String>,
+    raw: Bytes,
+) -> Response {
+    let from = match scope_id(&id) {
+        Ok(id) => id,
+        Err(problem) => return problem.into_response(),
+    };
+    let into = match body::<MergeBody>(&raw, "merge: {\"into\": \"<scope id>\"}")
+        .and_then(|body| scope_id(&body.into))
+    {
+        Ok(into) => into,
+        Err(problem) => return problem.into_response(),
+    };
+    let cx = admin.context(cx);
+    match admin.scopes.merge(&from, &into, &cx).await {
+        Ok(merged) => Json(merged).into_response(),
         Err(e) => problem(e),
     }
 }

@@ -254,6 +254,18 @@
 //! The authorizer is also the [`DelegableTemplates`](jenny_core::port::DelegableTemplates)
 //! the use cases ask: it lists the delegable templates in force, with their
 //! `@description` and text, and never any other policy.
+//!
+//! ### Merging scopes
+//!
+//! [`ScopeAdmin::merge`](jenny_core::scopes::ScopeAdmin::merge) refuses to merge scope A
+//! while a policy names `Scope::"A"`, or while a `forbid` names an ancestor of A that the
+//! target is not under. The authorizer is the
+//! [`ScopePolicies`](jenny_core::port::ScopePolicies) it asks: it reads the entity
+//! literals of every static policy, template and link in force through Cedar's API
+//! ([`cedar_policy::Policy::entity_literals`], and a link's slot values), never by
+//! searching their text, so a scope id that only appears in a string or a comment does
+//! not count. Scope ids are qualified by the [namespace](CedarAuthorizer::in_namespace)
+//! as everywhere else.
 
 mod links;
 pub mod scopes;
@@ -4531,5 +4543,171 @@ mod tests {
             "{logged}"
         );
         assert!(reads(&authorizer, &principal("u-emea", &[]), "sales").await);
+    }
+
+    // Merging (ADR-025, #47).
+
+    #[tokio::test]
+    async fn the_policies_naming_a_scope_are_found_through_cedars_literals_not_its_text() {
+        use jenny_core::port::{PolicyReference, ScopePolicies};
+        let (_log, _guard) = Captured::install();
+        let policies = r#"
+            @id("head") permit (principal, action, resource in Scope::"sales");
+            @id("body") forbid (principal, action, resource) when { principal in Scope::"sales" };
+            @id("text") permit (principal, action, resource) when { context.path == "Scope::\"sales\"" };
+            @id("other") forbid (principal, action, resource in Scope::"acme");
+            @id("template") @delegable
+            permit (principal in ?principal, action, resource in ?resource)
+              unless { resource in Scope::"sales" };
+        "#;
+        let (_scopes, links, authorizer) = linked_authorizer(policies).await;
+        links
+            .insert(link(
+                "link-1",
+                "template",
+                "acme",
+                "sales",
+                Some(Grantee::user("u-emea")),
+            ))
+            .await
+            .unwrap();
+        authorizer.refresh_scopes().await.unwrap();
+        let reference = |policy: &str, scope: &str, forbid: bool| PolicyReference {
+            policy: policy.to_string(),
+            scope: sid(scope),
+            forbid,
+        };
+        let naming = authorizer
+            .policies_naming(&[sid("sales")].into_iter().collect())
+            .await
+            .unwrap();
+        assert_eq!(
+            naming,
+            [
+                reference("body", "sales", true),
+                reference("head", "sales", false),
+                reference("link-1", "sales", false),
+                reference("template", "sales", false),
+            ]
+        );
+        let both = authorizer
+            .policies_naming(&[sid("sales"), sid("acme")].into_iter().collect())
+            .await
+            .unwrap();
+        assert!(both.contains(&reference("other", "acme", true)), "{both:?}");
+
+        // A template whose id is what the throwaway link could have been is still read.
+        let tricky = CedarAuthorizer::new(
+            r#"@id("jenny::literals") permit (principal in ?principal, action, resource)
+                 when { resource in Scope::"sales" };"#,
+        )
+        .unwrap();
+        assert_eq!(
+            tricky
+                .policies_naming(&[sid("sales")].into_iter().collect())
+                .await
+                .unwrap(),
+            [reference("jenny::literals", "sales", false)]
+        );
+
+        // In a namespace, `Shop::Scope` is the type that counts.
+        let namespaced = CedarAuthorizer::new(
+            r#"@id("ns") permit (principal, action, resource in Shop::Scope::"sales");
+               @id("bare") permit (principal, action, resource in Scope::"sales");"#,
+        )
+        .unwrap()
+        .in_namespace("Shop");
+        assert_eq!(
+            namespaced
+                .policies_naming(&[sid("sales")].into_iter().collect())
+                .await
+                .unwrap(),
+            [reference("ns", "sales", false)]
+        );
+    }
+
+    fn merging_admin(
+        scopes: Arc<StoreScopes>,
+        authorizer: &Arc<CedarAuthorizer>,
+    ) -> jenny_core::scopes::ScopeAdmin {
+        jenny_core::scopes::ScopeAdmin::new(
+            scopes,
+            jenny_core::port::Events::new(Arc::new(jenny_core::testing::RecordedEvents::default())),
+        )
+        .with_listener(authorizer.clone())
+        .with_scope_policies(authorizer.clone())
+    }
+
+    fn anyone_may() -> jenny_core::port::Context {
+        jenny_core::port::Context::new()
+            .with_principal(principal("admin", &[]))
+            .with_authorizer(Arc::new(
+                CedarAuthorizer::new("permit (principal, action, resource);").unwrap(),
+            ))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn after_a_merge_a_policy_on_b_covers_as_former_members_and_child_scopes_at_once() {
+        let (_log, _guard) = Captured::install();
+        let scopes = stored_scopes().await;
+        // `acme` ⊃ `sales` ⊃ `emea`; `my-notes/tasks` is a member of `sales`.
+        let policies = r#"
+            @id("partners") permit (principal, action == Action::"read", resource)
+              when { principal in Scope::"partners" && resource in Scope::"partners" };
+        "#;
+        let authorizer = Arc::new(scoped_authorizer(policies, scopes.clone()).await);
+        let admin = merging_admin(scopes.clone(), &authorizer);
+        let tasks = Principal::system("my-notes", "tasks");
+        // `emea` is in `partners` already, but `tasks` is not.
+        assert!(!reads(&authorizer, &tasks, "emea").await);
+
+        admin
+            .merge(&sid("sales"), &sid("partners"), &anyone_may())
+            .await
+            .unwrap();
+        assert!(reads(&authorizer, &tasks, "emea").await, "at once");
+        assert!(reads(&authorizer, &tasks, "partners").await);
+        // A resource that still names `sales` is the service's to migrate.
+        assert!(!reads(&authorizer, &tasks, "sales").await);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_merge_is_refused_while_a_forbid_guards_an_ancestor_b_is_not_under() {
+        let (_log, _guard) = Captured::install();
+        let scopes = stored_scopes().await;
+        let policies = r#"
+            @id("acme-guard") forbid (principal, action, resource in Scope::"acme")
+              when { principal has id && principal.id == "u-banned" };
+            @id("acme-readers") permit (principal, action == Action::"read", resource in Scope::"acme");
+        "#;
+        let authorizer = Arc::new(scoped_authorizer(policies, scopes.clone()).await);
+        let admin = merging_admin(scopes.clone(), &authorizer);
+        let cx = anyone_may();
+        let refused = admin.merge(&sid("sales"), &sid("partners"), &cx).await;
+        let Err(jenny_core::domain::DomainError::Conflict { detail }) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(
+            detail.contains("acme-guard on Scope::\"acme\"") && !detail.contains("acme-readers"),
+            "{detail}"
+        );
+        assert!(
+            Store::<Scope>::find(scopes.as_ref(), &sid("sales"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // With `partners` nested under `acme`, the forbid still covers what moves.
+        admin
+            .add_parent(&sid("partners"), sid("acme"), None, &cx)
+            .await
+            .unwrap();
+        admin
+            .merge(&sid("sales"), &sid("partners"), &cx)
+            .await
+            .unwrap();
+        assert!(!reads(&authorizer, &principal("u-banned", &[]), "emea").await);
+        assert!(reads(&authorizer, &principal("u-other", &[]), "emea").await);
     }
 }

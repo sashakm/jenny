@@ -53,7 +53,7 @@ permit (
   principal in Role::"Admin",
   action in [
     Action::"create-scope", Action::"read-scope", Action::"update-scope",
-    Action::"delete-scope", Action::"add-member", Action::"remove-member",
+    Action::"delete-scope", Action::"add-member", Action::"remove-member", Action::"merge-scope",
     Action::"link-policy", Action::"unlink-policy", Action::"read-policy-links"
   ],
   resource is Scope

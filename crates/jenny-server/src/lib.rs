@@ -50,7 +50,8 @@
 //!   group ([`scopes`]). Policy links of delegable Cedar templates live beside them
 //!   (`jenny_policy_links`, `<namespace>-policy-links`, or `JennyServer::with_policy_links`
 //!   after `with_scopes`), with `JennyServer::policy_delegation` and the link routes under
-//!   `<framework_path>/scopes/{id}/links`.
+//!   `<framework_path>/scopes/{id}/links`. `<framework_path>/scopes/{id}/merge` merges a
+//!   scope into another (`ScopeAdmin::merge`).
 //! - **Scheduling** — [`ScheduledTask`](jenny_core::task::ScheduledTask)s driven in the
 //!   background, each run as `System[<service_name>/tasks]` with the
 //!   [authorizer](JennyServer::with_authorizer) (ADR-033); with `tasks.lease`, each slot
