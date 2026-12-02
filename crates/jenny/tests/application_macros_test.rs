@@ -317,3 +317,43 @@ async fn skipped_private_and_synchronous_methods_are_left_alone() {
         "{seen:?}"
     );
 }
+
+#[tokio::test]
+async fn the_event_feed_is_reachable_from_the_facade() {
+    use futures::StreamExt;
+    use jenny::{EventFeed, FeedFilter, FeedItem, FeedRequest, MemoryFeed, ScopeTree};
+
+    let feed = MemoryFeed::new().with_scope_tree(std::sync::Arc::new(jenny::ExactScopes));
+    let port: &dyn EventFeed = &feed;
+    let mut followed = port
+        .subscribe(
+            FeedRequest::new(["note.filed"], FeedFilter::Resource("7".into())).unwrap(),
+            &Context::new(),
+        )
+        .await
+        .unwrap();
+    let raised = jenny::EventEnvelope::event(&NoteFiled {
+        note: 7,
+        scopes: [scope("acme")].into(),
+    })
+    .unwrap();
+    feed.publish(&raised);
+    assert!(matches!(
+        followed.next().await,
+        Some(FeedItem::Event { .. })
+    ));
+    assert_eq!(
+        jenny::ExactScopes.is_within(&scope("acme"), &scope("acme")),
+        Ok(true)
+    );
+    let _: Option<jenny::CredentialExpiry> = None;
+    let _: Option<jenny::ScopesStale> = None;
+    let _: Option<jenny::Feed> = None;
+}
+
+#[cfg(feature = "messaging")]
+#[test]
+fn the_stream_hub_is_reachable_from_the_facade() {
+    let hub = jenny::StreamHub::on_bus("facade", |_| Ok(())).with_capacity(3);
+    assert_eq!(hub.capacity(), 3);
+}
