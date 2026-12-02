@@ -1,6 +1,6 @@
 # ADR-005: The HTTP Adapter — axum and tower
 
-**Status:** Accepted — the JSON Patch mode and conditional requests are ADR-014; the derive's protobuf message, and `Body` in place of `Json`, are ADR-021
+**Status:** Accepted — the JSON Patch mode and conditional requests are ADR-014; the derive's protobuf message, and `Body` in place of `Json`, are ADR-021; gRPC does not inherit REST's layers after all: it is routed ahead of them by `content-type` and brings its own request id, span, metrics and gate (ADR-021, #18)
 **Date:** 2026-08-24
 
 ## Context
@@ -228,7 +228,8 @@ an air-gapped cluster and under a restrictive CSP.
 
 ## Consequences
 
-- A gRPC adapter can be added beside REST and inherit the middleware stack.
+- A gRPC adapter can be added beside REST, on the same hyper server. (As built, it is
+  routed ahead of REST's layers and has its own: ADR-021.)
 - Exposing a resource is a function call; there is no framework trait in the way.
 - All HTTP failures — handler, extractor, routing — share one shape.
 - A collection endpoint gets paging, sorting and filtering by adding one argument.

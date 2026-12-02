@@ -370,6 +370,7 @@ cargo jenny new my-notes --features persistence,messaging
 cargo jenny add resource order
 cargo jenny add idp keycloak   # a dev identity provider, and tokens on the API
 cargo jenny dev          # inside the project: the service and its dependencies, in containers
+cargo jenny proto        # with --features grpc: write proto/<package>.proto; --check compares
 ```
 
 `new` writes a project that compiles and passes `cargo test` immediately — the full
@@ -378,7 +379,9 @@ ring structure, a starter resource, `Cargo.toml`, `config.yaml`, `justfile`,
 `deploy/helm/<name>/` with cert-manager certificates for the listeners, NATS and Postgres, a `compose.yaml` with
 the services your features actually need plus the service itself under an `app` profile,
 a `.devcontainer/devcontainer.json` for that same service, and an end-to-end test that
-boots the real composition root.
+boots the real composition root. With `--features grpc` the resource is served over gRPC
+too, on the same port and under the same Cedar resource, with a committed `.proto` that
+`cargo jenny proto` rewrites and a contract test that fails on a breaking change (ADR-021).
 
 `dev` runs the project's `compose.yaml` with the `app` profile (ADR-034): the service is
 built from the `Containerfile`'s `dev` stage, runs from the mounted sources and restarts
@@ -415,9 +418,34 @@ when run again, refuses a second provider, and prints the `src/lib.rs` wiring, l
 it and the tests to you.
 
 `add resource` stubs a vertical slice across every ring — aggregate, store port, use
-cases, REST routes, tests — inserts the `mod` declarations, and prints the wiring
+cases, REST routes (and in a `grpc` project its gRPC service), tests — inserts the `mod` declarations, and prints the wiring
 snippet rather than editing `src/lib.rs`, because the composition root is the one file
 worth reading top to bottom.
+
+### gRPC beside REST
+
+With the `grpc` feature, the same use cases answer gRPC (ADR-021), over the same `Dto`
+types and with no generated code:
+
+```rust
+let grpc = GrpcAdapter::new("my-notes")?          // the REST adapter's name
+    .contract(notes_contract())                    // ProtoContract::new("notes.v1").message::<…>()
+    .mount("notes", GrpcRoutes::service("notes.v1.Notes")
+        .unary("Get", get)                         // async fn(State<Notes>, Context, NoteRef) -> GrpcResult<…>
+        .with_state(notes))?                       // the REST resource's name: one Cedar Resource
+    .authenticate(Authentication::required(authenticator))
+    .authorize(Authorization::new(authorizer));
+let server = server.register_grpc(grpc)?;
+```
+
+It shares the API port, where `content-type: application/grpc` reaches it before REST,
+unless `server.grpc.address` (with `server.grpc.tls`) gives it one of its own. Calls get
+the same credentials, Cedar (`Action::"/notes.v1.Notes/Get"` on
+`GrpcService::"notes.v1.Notes"` in `Resource::"urn:my-notes:notes"`, merged into the
+schema for you), request ids, trace context and `DomainError` statuses as requests. An
+update carries `expected_version` as a field, and a listing REST's filter syntax in
+string fields (`jenny::grpc::listing`). `examples/basic/adapter/inbound/grpc.rs` is the
+whole of it; `cargo jenny new --features grpc` generates it.
 
 ## What the runtime gives you
 
@@ -454,9 +482,12 @@ They come in groups, each configured under `server.endpoints.<group>`:
 | `keys` | `POST /j/keys`, `DELETE /j/keys/{jti}` | mint a signed API key (the same, with an authenticator and an authorizer); revoke one, with `security.signed_keys.revocation` |
 | `profile` | `GET`, `PATCH /j/me/profile` | the caller's own `user_editable` attributes (`security`, with `with_profiles`, an authenticator and an authorizer) |
 | `scopes` | `POST /j/scopes`, `GET`/`DELETE /j/scopes/{id}`, `PUT /j/scopes/{id}/parents`, `PUT`/`DELETE /j/scopes/{id}/members/{principal}`, `POST /j/scopes/{id}/merge`, `GET`/`POST /j/scopes/{id}/links`, `DELETE /j/scopes/{id}/links/{link}` | stored scopes, their members and the policy links delegated in them, each asking Cedar (`security`, with `with_scopes` or `security.scopes.store`, an authenticator and an authorizer; the links with `with_policy_links` or `security.scopes.store`) |
+| `grpc_health` | none: `grpc.health.v1.Health` | `Check` and `Watch`, from the same readiness as `ready` (`grpc`) |
+| `grpc_reflection` | none: `grpc.reflection.v1` and `v1alpha` | the services' descriptors, for `grpcurl` (`grpc`); off by default, and anonymous: it hands out the whole contract |
 
-Every group has `enabled`, `listener` (`api` or `management`), `path` (replacing the
-default) and `log_requests`; probes, status, public status, metrics and jwks are not
+Every group has `enabled`, `listener` (`api` or `management`, and `grpc` for the gRPC
+groups), `path` (replacing the default; not on the gRPC groups, as gRPC fixes each
+method's) and `log_requests`; probes, status, public status, metrics and jwks are not
 access-logged unless that is turned on. With `server.management.address` set (`[::]:8081`,
 say), the groups move to a listener of their own at the same paths, and the API's port
 answers `/j/…` with 404 whatever sits in front of it, except `jwks`, `keys`,
@@ -567,6 +598,7 @@ never carries a value:
 |---|---|
 | use cases | `jenny.usecase.duration` by use case and outcome |
 | REST | `http.server.request.duration`, `http.server.active_requests`, body sizes, by method, route template (`/api/notes/{id}`) and status |
+| gRPC | `rpc.server.call.duration` by service, method (`other` for an undeclared one) and status code |
 | Postgres | `db.client.operation.duration` by statement name and table, `db.client.connection.count` (idle, used) |
 | outbox | `jenny.outbox.lag`, `jenny.outbox.delivered`, `jenny.outbox.failed` |
 | stores | `jenny.store.operation.duration` by table, bucket or graph, operation and outcome |
@@ -641,19 +673,20 @@ reads every key to list; see above.)
 | Crate | Ring | Role |
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `Delegation` use cases, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()`; with `protobuf`, `proto` (`ProtoContract`, the descriptors, ADR-021) |
+| `jenny-core` | domain + ports | the credential lifting both driving adapters call (`credentials`), the listing parser (`Criteria::from_query`), `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `Delegation` use cases, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()`; with `protobuf`, `proto` (`ProtoContract`, the descriptors, ADR-021) |
+| `jenny-grpc` | driving adapter | tonic, no generated code: `GrpcRoutes` (unary and server-streaming methods over the same DTOs), `GrpcAdapter` (services under the REST resource names, one Cedar `Resource` for both), `GrpcRouter` (request ids, spans, `rpc.server.call.duration`, the same credentials and Cedar gate as REST), `GrpcError`, health and reflection (ADR-021) |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Body` (JSON, and binary protobuf with `protobuf`, ADR-021), `Problem`, auth layers (an `Authorization` header, else a client certificate a trusted proxy forwarded or the connection verified) |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
 | `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced (`CedarAuthorizer`, policies from a `PolicySource` such as `PolicyFiles`, swapped atomically on reload), the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases), stored scopes as Cedar entity parents (`CedarAuthorizer::with_scopes`, `ScopesCheck`, ADR-025; `@delegable` templates linked within a scope, `with_policy_links`, `link_ids`), `userinfo` (`Userinfo`) and token introspection of opaque tokens (`Introspection`) with per-token caches |
-| `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), `security.identity.userinfo` and `security.identity.introspection` (`introspection()`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`), Cedar policies from `security.policies` (`policies()`), reloaded until shutdown, and stored scopes (`with_scopes` or `security.scopes`, `scope_admin`, `<framework_path>/scopes`, the `scopes` readiness check) and policy links (`with_policy_links`, `policy_delegation`, `<framework_path>/scopes/{id}/links`) |
+| `jenny-server` | composition root | runtime, the service identity, config, with `grpc` `register_grpc` (gRPC beside REST or on `server.grpc.address`, the `grpc_health`/`grpc_reflection` groups), the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), `security.identity.userinfo` and `security.identity.introspection` (`introspection()`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`), Cedar policies from `security.policies` (`policies()`), reloaded until shutdown, and stored scopes (`with_scopes` or `security.scopes`, `scope_admin`, `<framework_path>/scopes`, the `scopes` readiness check) and policy links (`with_policy_links`, `policy_delegation`, `<framework_path>/scopes/{id}/links`) |
 | `jenny-macros` | — | `Dto` (validation; the OpenAPI schema with `openapi`; with `protobuf`, a `prost::Message` and descriptor, ADR-021), `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding, and `cargo jenny dev` |
 
 Features: `rest`, `server` (implies `rest`), `messaging`, `persistence`, `graph` (implies
-`persistence`), `objects`, `security`, `openapi`, `protobuf`, `swagger-ui`,
-`telemetry-otlp` / `telemetry-prometheus`, `full`.
+`persistence`), `objects`, `security`, `openapi`, `protobuf`, `grpc` (implies `protobuf`
+and `server`), `swagger-ui`, `telemetry-otlp` / `telemetry-prometheus`, `full`.
 
 ## Events
 
@@ -859,7 +892,7 @@ a JWT claim of that name sets the same attribute, so tell the two apart in code 
 `ClientCertificate::forwarded_by` or the credential's kind). On routes behind
 `Authentication`, the header from any other peer, or while disabled, is answered 401
 with a warning, and a malformed one too, such as an XFCC without `Cert` (Envoy and
-Istio forward the certificate only when configured to). Only the API listener reads it.
+Istio forward the certificate only when configured to). Only the API listener, and gRPC's own listener when `server.grpc.address` is set, read it.
 jenny does not verify the certificate again: the proxy did, so `trusted_proxies` is the
 security boundary. Keep it to the proxies' own addresses, never a cluster-wide range
 that every pod can connect from, and have the proxy replace a header the caller sent.
@@ -1084,7 +1117,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | ADR | What | Builds on |
 |---|---|---|
 | **Day 2** | | |
-| [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON: the derive and a committed `.proto` guarded by a contract check, one `Body<T>` for JSON and binary protobuf, `jenny-grpc` on the API listener or its own (accepted; the derive, `ProtoContract` and the contract check are built by [#16](https://github.com/sashakm/jenny/issues/16); `Body<T>` by [#17](https://github.com/sashakm/jenny/issues/17); `jenny-grpc` to be built by [#18](https://github.com/sashakm/jenny/issues/18); protobuf event payloads, client and bidi streaming later) | ADR-005, ADR-011, ADR-020, ADR-023, ADR-026 |
+| [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON: the derive and a committed `.proto` guarded by a contract check, one `Body<T>` for JSON and binary protobuf, `jenny-grpc` on the API listener or its own (accepted; the derive, `ProtoContract` and the contract check are built by [#16](https://github.com/sashakm/jenny/issues/16); `Body<T>` by [#17](https://github.com/sashakm/jenny/issues/17); `jenny-grpc`, `cargo jenny proto` and the `grpc` scaffold by [#18](https://github.com/sashakm/jenny/issues/18) (implemented); protobuf event payloads, client and bidi streaming later) | ADR-005, ADR-011, ADR-020, ADR-023, ADR-026 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45), delegation through templates by [#46](https://github.com/sashakm/jenny/issues/46), merging scopes by [#47](https://github.com/sashakm/jenny/issues/47); implemented, with free-form delegated policies deferred) | ADR-011, ADR-023, ADR-024 |

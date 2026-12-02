@@ -1,6 +1,6 @@
 # ADR-026: Observability for Day 2 — Meters, Instrumentation, Log Modes
 
-**Status:** Accepted — built, except exemplars and the gRPC and stream rows (ADR-021, ADR-022)
+**Status:** Accepted — built, except exemplars and the stream rows (ADR-022); the gRPC rows built by #18 (ADR-021)
 **Date:** 2026-11-20
 
 ## Context
@@ -87,6 +87,7 @@ containing `123`.
 |---|---|---|---|---|
 | `jenny.usecase.duration` | `s` | histogram | `use_case`, `outcome` | the `#[use_cases]` method name; `ok` or a `DomainError::kind` |
 | `http.server.request.duration` | `s` | histogram | `http.request.method`, `http.route`, `http.response.status_code` | the nine RFC 9110/5789 methods or `_OTHER`; axum's `MatchedPath` template, or `unmatched`; the status |
+| `rpc.server.call.duration` | `s` | histogram | `rpc.system`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code` | `grpc`; the registered service and method names, or `other` for one no service declares; the numeric gRPC status, `1` (`CANCELLED`) when the client went away first (ADR-021) |
 | `http.server.active_requests` | `{request}` | up-down counter | `http.request.method`, `http.route` | as above |
 | `http.server.request.body.size` | `By` | histogram | as the duration | as above; recorded when `Content-Length` is declared |
 | `http.server.response.body.size` | `By` | histogram | as the duration | as above; recorded when the size is known before streaming |
@@ -123,9 +124,10 @@ Where they come from:
   and record nothing.
 - **Authentication.** `AuthenticationConfig` reads the reason off the JWT, JWKS and
   API-key errors (`FailureReason`) without changing their types. The REST
-  authentication layer counts the `missing`, `malformed` and `untrusted_proxy` (a
-  forwarded client certificate from a peer outside `trusted_proxies`, ADR-023) it
-  refuses before any authenticator runs. An `Authenticator` of your own counts its refusals with
+  authentication layer and the gRPC adapter count the `missing`, `malformed` and
+  `untrusted_proxy` (a forwarded client certificate from a peer outside
+  `trusted_proxies`, ADR-023) they refuse before any authenticator runs; the reasons
+  come from `jenny_core::credentials`, which both call. An `Authenticator` of your own counts its refusals with
   `jenny_security::authentication::count_failure` and a `FailureReason`.
   Calls to the identity provider's introspection and `userinfo` endpoints (ADR-024) are
   timed as `jenny.identity.source.duration`; answers served from their per-token cache
@@ -138,9 +140,12 @@ Where they come from:
   prints nor exports them. Task runs are `info`, as use cases are. Which sink gets
   which level is the log-modes part below.
 
-gRPC (`rpc.server.call.duration`, ADR-021) and streams (open streams, messages, drops,
-ADR-022) get their rows when those adapters land; what gRPC records is fixed by ADR-021's
-Decisions, 12.
+gRPC calls are measured by `jenny_grpc::GrpcRouter` for the application's services (not
+health or reflection), when the response body ends, and traced in a `debug` span `call`
+per call, named `<service>/<method>`, with `rpc.system`, `rpc.service`, `rpc.method`,
+`rpc.grpc.status_code` and `request_id` (ADR-021, as built by #18). On the shared
+listener a gRPC call gets that span instead of the HTTP request span, not both. Streams
+(open streams, messages, drops, ADR-022) get their rows when that adapter lands.
 
 ### Trace context across boundaries
 
@@ -195,8 +200,9 @@ On NATS, header names are matched exactly, so a publisher that is not jenny must
 `traceparent` and `tracestate` in lower case, as W3C Trace Context recommends; HTTP
 headers are case-insensitive as always.
 
-gRPC and stream extraction come with those adapters (ADR-021, ADR-022), and outbound
-HTTP clients are left to the service.
+A gRPC call's span continues the `traceparent`/`tracestate` of its metadata through
+`continue_from`, as the REST request span does (ADR-021). Stream extraction comes with
+ADR-022, and outbound HTTP clients are left to the service.
 
 ### Log modes per sink
 
@@ -280,6 +286,6 @@ telemetry:
 
 ## Not built yet
 
-- Trace context on gRPC and streams (ADR-021, ADR-022) and outbound HTTP clients.
+- Trace context on streams (ADR-022) and outbound HTTP clients.
 - TLS to an OTLP collector over gRPC.
-- gRPC and stream metrics (ADR-021, ADR-022), exemplars.
+- Stream metrics (ADR-022), exemplars.

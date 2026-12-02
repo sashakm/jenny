@@ -89,6 +89,12 @@ authorization layer could not see it. `RestAdapter::into_router` therefore insta
 A request without a principal is answered 401 rather than 403: "may an unknown caller do
 this" has no useful answer, and the client's remedy is to authenticate.
 
+The gRPC gate (ADR-021, Decisions 9) asks the same way about a declared method:
+`Action::"/notes.v1.Notes/Get"` on `GrpcService::"notes.v1.Notes"` in the same
+`Resource` and `Adapter` URNs, so `resource in Resource::"urn:…"` covers both protocols.
+Its entity type and actions are merged into a service's schema by `jenny-server`
+(`CedarAuthorizer::add_schema_fragment`).
+
 ### `CedarAuthorizer` maps the request onto Cedar entities
 
 | Cedar | Built from |

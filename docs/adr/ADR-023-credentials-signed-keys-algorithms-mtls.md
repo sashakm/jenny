@@ -288,7 +288,8 @@ or `ssl-client-cert` by format) and `trusted_proxies` (IPs or CIDRs; enabled wit
 an entry that parses as neither, or a bad header name stops `bind` before any backend;
 unknown keys are refused). `jenny-server` puts the connection's peer address into every
 request as axum's `ConnectInfo<SocketAddr>` on both listeners (plain and TLS), and the
-built `ForwardedClientCertificates` as an extension on the API listener only. The
+built `ForwardedClientCertificates` as an extension on the API listener, and on gRPC's own listener (`server.grpc.address`,
+ADR-021), never on the management listener. The
 peer is the TCP connection's, never `X-Forwarded-For` or `Forwarded`; an IPv4-mapped
 IPv6 peer counts as its IPv4 address. `credentials_from_request` checks the header
 first, before the `Authorization` header: from a peer outside `trusted_proxies`, or

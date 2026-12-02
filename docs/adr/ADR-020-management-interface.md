@@ -53,7 +53,7 @@ ends up broken in exactly one environment, and every tool takes a path.
 ### Each endpoint group is configured on its own
 
 `server.endpoints.<group>` decides, per group, whether it is served (`enabled`), where
-(`listener: api | management`), at which path (`path`), and whether it is access-logged
+(`listener: api | management`, and `grpc` for the gRPC groups), at which path (`path`), and whether it is access-logged
 (`log_requests`). A key left out keeps the group's default:
 
 | Group | Routes (default path) | `enabled` | `log_requests` |
@@ -68,11 +68,23 @@ ends up broken in exactly one environment, and every tool takes a path.
 | `keys` | `POST <fp>/keys`: mint a signed API key; with a revocation store, `DELETE <fp>/keys/{jti}` revokes one (ADR-023) | true (the same, with an authenticator and an authorizer) | true |
 | `profile` | `GET`, `PATCH <fp>/me/profile`: the caller's own `user_editable` attributes (ADR-024) | true (with `security`, `with_profiles`, an authenticator and an authorizer) | true |
 | `scopes` | `<fp>/scopes`, a prefix: `POST`, `GET`/`DELETE /{id}`, `PUT /{id}/parents`, `PUT`/`DELETE /{id}/members/{principal}`, `POST /{id}/merge`, `GET`/`POST /{id}/links`, `DELETE /{id}/links/{link}` (ADR-025) | true (with `security`, stored scopes, an authenticator and an authorizer) | true |
+| `grpc_health` | none: `grpc.health.v1.Health` (`Check`, `Watch`), from the readiness `probes` reports (ADR-021) | true (with `grpc`) | false |
+| `grpc_reflection` | none: `grpc.reflection.v1` and `v1alpha`, from the registered contracts (ADR-021) | **false** (with `grpc`) | true |
 
 `<fp>` is `server.framework_path`. Without `management` every group defaults to the API
 listener; with it, to the management listener. `swagger` is one exception: unset, it goes
 wherever `openapi` is. `jwks`, `keys`, `profile` and `scopes` are the others: unset, they stay on
 the API listener.
+
+The gRPC groups (#18) choose a listener but no path, since gRPC fixes each method's: a
+`path` on them is a startup error, and so are `listener: grpc` without
+`server.grpc.address` and `listener: grpc` on an HTTP group. Unset, `grpc_health` goes
+where `probes` would, except that without a management listener it goes to gRPC's own
+when `server.grpc.address` is set; `grpc_reflection` goes where the services are (gRPC's
+own listener, else the API's), which is where `grpcurl` looks. A listener that serves a
+gRPC group routes `application/grpc…` requests to it. Neither gRPC group takes credentials, as
+`probes` does not: reflection hands out the whole contract, so place it where only
+trusted callers reach.
 
 ```yaml
 server:
@@ -189,7 +201,7 @@ business. An old key is now an unknown key, ignored like any other.
 - Whether the management listener is on by default in the Helm chart was ADR-027's
   call: it is (`management.enabled: true`). The generated `config.yaml` still leaves it
   commented out, so `cargo run` keeps one port.
-- gRPC health and reflection become groups like these with ADR-021.
+- gRPC health and reflection became groups like these with ADR-021 (#18): see above.
 
 ### Alternatives considered
 

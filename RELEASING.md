@@ -65,7 +65,7 @@ commit, or squash-merge PRs under a conventional title that carries the `!`.
       store it as the `CARGO_REGISTRY_TOKEN` repository secret.
    2. Uncomment the `CARGO_REGISTRY_TOKEN` line in the `release` job.
    3. Merge the release PR for `0.1.0`.
-5. **Switch to trusted publishing.** For each of the ten crates on crates.io: Settings →
+5. **Switch to trusted publishing.** For each of the eleven crates on crates.io: Settings →
    Trusted Publishing → add GitHub, repository `sashakm/jenny`, workflow
    `release-plz.yml`, environment `release`. Then delete the `CARGO_REGISTRY_TOKEN`
    secret, comment the line out again, and revoke the token. From then on the job

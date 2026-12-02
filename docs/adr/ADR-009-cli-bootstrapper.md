@@ -68,6 +68,14 @@ the `app` service's `NO_PROXY`. As with `add resource`, the `src/lib.rs` wiring 
 printed, not written, and so are a missing `security` feature in `Cargo.toml` and the
 dev container's `runServices` entry.
 
+### `cargo jenny proto`, and the `grpc` option
+
+`cargo jenny new --features grpc` serves the starter resource over gRPC too, with a
+committed `proto/<project>.v1.proto` and a contract test; `add resource` in such a
+project adds the resource's gRPC module and prints its wiring. `cargo jenny proto` runs
+the project's contract test with `UPDATE_PROTO=1` to rewrite the file, `--check` without
+it. See ADR-021's *As built (#18)*.
+
 ### A template renderer, not a template engine
 
 Two constructs: `{{name}}` and `{{#if flag}}…{{else}}…{{/if}}`. A real engine would bring
