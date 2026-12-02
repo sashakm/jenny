@@ -134,20 +134,29 @@ pub(crate) mod utils;
 /// - **Serde options** the contract cannot describe do not compile: supported are, on the
 ///   container, `rename_all`, `default`, `deny_unknown_fields`, `rename`, `bound`,
 ///   `crate` and `expecting`; on fields `rename`, `default`, `skip`,
-///   `skip_serializing_if`, `alias`, `bound` and `borrow`; on variants `rename`,
-///   `alias` and `bound`. `rename` and `rename_all` must name both directions the same.
+///   `skip_serializing_if`, `alias`, `bound`, `borrow` and jenny's JSON helpers (below)
+///   as `with`; on variants `rename`, `alias`, `bound` and the same helpers. `rename` and `rename_all` must name both directions the same.
 ///   `skip_serializing_if` must only skip what proto3 would read back as the same value
 ///   (`Option::is_none`, `Vec::is_empty`, a zero): a proto3 JSON reader takes a missing
 ///   field as its zero.
 /// - Generic types, and enums with unit and data variants mixed, are refused.
 ///
-/// serde writes `Vec<u8>` as an array of numbers where proto3 JSON expects base64, and
-/// 64-bit integers as numbers where proto3 JSON writes strings (it reads both); JSON
-/// clients of such fields should know. A `DateTime` outside the years 1 to 9999 encodes,
-/// but no proto3 parser, jenny's included, accepts it.
+/// - **Bytes and 64-bit integers** need jenny's JSON helper, since serde alone would
+///   write bytes as an array of numbers where proto3 JSON has base64, and not read the
+///   strings proto3 JSON may write for 64-bit integers. A `Vec<u8>` or `bytes::Bytes`
+///   field, alone or in an `Option`, a `Vec` or a map's values, needs
+///   `#[serde(with = "jenny::proto::json::bytes")]`, and an `i64` or `u64` one
+///   `#[serde(with = "jenny::proto::json::int64")]`; an `Option` one also serde's
+///   `default`. These are the only `with` allowed. `serde` is a helper attribute of
+///   `Dto` as well, so a type without serde derives can carry them.
+///
+/// A `DateTime` outside the years 1 to 9999 encodes, but no proto3 parser, jenny's
+/// included, accepts it.
 ///
 /// [`ProtoContract`]: https://docs.rs/jenny/latest/jenny/proto/struct.ProtoContract.html
-#[proc_macro_derive(Dto, attributes(dto))]
+// `serde` is a helper attribute too, as it is for schemars: a DTO that only protobuf
+// reads can still carry the `#[serde(with = …)]` its JSON would need.
+#[proc_macro_derive(Dto, attributes(dto, serde))]
 pub fn derive_dto(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     crate::dto::derive_dto_impl(input)
 }

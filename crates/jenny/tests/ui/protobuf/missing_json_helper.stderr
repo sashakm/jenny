@@ -1,0 +1,5 @@
+error: with protobuf, `content` needs `#[serde(with = "jenny::proto::json::bytes")]`: serde writes bytes as an array of numbers, proto3 JSON as base64
+ --> tests/ui/protobuf/missing_json_helper.rs:6:5
+  |
+6 |     content: Vec<u8>,
+  |     ^^^^^^^

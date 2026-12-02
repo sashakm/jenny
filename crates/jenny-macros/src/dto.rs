@@ -15,7 +15,7 @@ use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Lit, Type, parse_macro_input};
 
-use crate::serde_attrs::{self, SerdeContainer, SerdeField};
+use crate::serde_attrs::{self, JsonHelper, SerdeContainer, SerdeField};
 use crate::utils::apply_casing;
 
 /// What this build of the derive emits besides validation.
@@ -869,6 +869,94 @@ fn proto_member_checks(
     }
 }
 
+/// The proto3 JSON helper a field of this type needs: serde writes bytes as an array of
+/// numbers where proto3 JSON has base64, and reads 64-bit integers only as numbers where
+/// proto3 JSON writes strings.
+fn json_helper_needed(ty: &Type) -> Option<JsonHelper> {
+    let leaf = match shape(ty) {
+        Shape::Singular(leaf) | Shape::Optional(leaf) | Shape::Repeated(leaf) => leaf,
+        Shape::Map(_, value) => value,
+    };
+    if let Some((ident, args)) = generic_args(leaf)
+        && ident == "Vec"
+        && matches!(args.as_slice(), [inner] if is_u8(inner))
+    {
+        return Some(JsonHelper::Bytes);
+    }
+    let Type::Path(path) = leaf else { return None };
+    let last = path.path.segments.last()?;
+    if !last.arguments.is_empty() {
+        return None;
+    }
+    match last.ident.to_string().as_str() {
+        "Bytes" => Some(JsonHelper::Bytes),
+        "i64" | "u64" if path.path.segments.len() == 1 => Some(JsonHelper::Int64),
+        _ => None,
+    }
+}
+
+/// Under protobuf, a bytes or 64-bit field carries jenny's JSON helper, and nothing else
+/// does, so that serde's JSON stays the contract's JSON.
+fn json_helper_checks(
+    ident: &syn::Ident,
+    ty: Option<&Type>,
+    serde: &SerdeField,
+    has_default: bool,
+    errors: &mut darling::error::Accumulator,
+) {
+    let needed = ty.and_then(json_helper_needed);
+    match (needed, serde.json_helper) {
+        (Some(needed), None) => errors.push(
+            darling::Error::custom(format!(
+                "with protobuf, `{ident}` needs `#[serde(with = \"{}\")]`: {}",
+                needed.path(),
+                match needed {
+                    JsonHelper::Bytes => {
+                        "serde writes bytes as an array of numbers, proto3 JSON as base64"
+                    }
+                    JsonHelper::Int64 => {
+                        "proto3 JSON may write a 64-bit integer as a string, which serde alone \
+                         does not read"
+                    }
+                }
+            ))
+            .with_span(ident),
+        ),
+        (Some(needed), Some((given, span))) if needed != given => errors.push(
+            darling::Error::custom(format!(
+                "with protobuf, this field needs `{}`, not `{}`",
+                needed.path(),
+                given.path()
+            ))
+            .with_span(&span),
+        ),
+        (None, Some((given, span))) => errors.push(
+            darling::Error::custom(format!(
+                "`{}` is for {} fields, alone or in an Option, a Vec or a map's values",
+                given.path(),
+                match given {
+                    JsonHelper::Bytes => "`Vec<u8>` and `bytes::Bytes`",
+                    JsonHelper::Int64 => "`i64` and `u64`",
+                }
+            ))
+            .with_span(&span),
+        ),
+        _ => {}
+    }
+    if let (Some(ty), Some((_, span))) = (ty, serde.json_helper)
+        && matches!(shape(ty), Shape::Optional(_))
+        && !has_default
+    {
+        errors.push(
+            darling::Error::custom(
+                "with `with`, serde no longer reads a missing Option as None, and proto3 \
+                     JSON leaves unset fields out: add `default` to this `#[serde(…)]`",
+            )
+            .with_span(&span),
+        );
+    }
+}
+
 /// Check the `#[dto(tag = n)]` of each member against protobuf's rules and the
 /// container's reservations. Returns the numbers, in member order, once all are valid.
 fn proto_numbers(
@@ -1095,6 +1183,13 @@ fn proto_struct(container: &Container, model: &[FieldModel]) -> darling::Result<
     let fields: Vec<&FieldModel> = model.iter().filter(|field| !field.serde.skip).collect();
     for field in &fields {
         proto_member_checks("field", field.ident, &field.serde, &mut errors);
+        json_helper_checks(
+            field.ident,
+            Some(field.ty),
+            &field.serde,
+            field.serde.default || container.serde.default,
+            &mut errors,
+        );
     }
     let members: Vec<_> = fields
         .iter()
@@ -1275,6 +1370,7 @@ fn proto_enum(container: &Container, model: &[VariantModel]) -> darling::Result<
     proto_container_checks(container, &mut errors, &["tag", "content", "untagged"]);
     for variant in model {
         proto_member_checks("variant", variant.ident, &variant.serde, &mut errors);
+        json_helper_checks(variant.ident, None, &variant.serde, true, &mut errors);
         if !is_proto_identifier(&variant.wire_name) {
             errors.push(
                 darling::Error::custom(format!(
@@ -1403,6 +1499,13 @@ fn proto_oneof(container: &Container, model: &[VariantModel]) -> darling::Result
     let mut names = Vec::new();
     for variant in model {
         proto_member_checks("variant", variant.ident, &variant.serde, &mut errors);
+        json_helper_checks(
+            variant.ident,
+            variant.payload,
+            &variant.serde,
+            true,
+            &mut errors,
+        );
         let ty = variant.payload.expect("a variant with data");
         if !matches!(shape(ty), Shape::Singular(_)) {
             errors.push(
@@ -1799,6 +1902,54 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("clashes with the oneof"), "{message}");
+    }
+
+    #[test]
+    fn bytes_and_64_bit_fields_need_jenny_s_json_helper() {
+        let message = error(
+            parse_quote! {
+                struct Upload {
+                    #[dto(tag = 1)] content: Vec<u8>,
+                    #[dto(tag = 2)] size: Option<u64>,
+                    #[dto(tag = 3)] #[serde(with = "jenny::proto::json::int64")] raw: bytes::Bytes,
+                    #[dto(tag = 4)] #[serde(with = "jenny::proto::json::bytes")] name: String,
+                    #[dto(tag = 5)] #[serde(with = "jenny::proto::json::int64")] when: Option<i64>,
+                    #[dto(tag = 6)] #[serde(with = "jenny::proto::json::bytes")] parts: Vec<Vec<u8>>,
+                    #[dto(tag = 7)] #[serde(with = "jenny::proto::json::int64", default)] sizes: std::collections::BTreeMap<String, i64>,
+                }
+            },
+            PROTOBUF,
+        );
+        for expected in [
+            "`content` needs `#[serde(with = \\\"jenny::proto::json::bytes\\\")]`",
+            "`size` needs `#[serde(with = \\\"jenny::proto::json::int64\\\")]`",
+            "needs `jenny::proto::json::bytes`, not `jenny::proto::json::int64`",
+            "is for `Vec<u8>` and `bytes::Bytes` fields",
+            "add `default` to this",
+        ] {
+            assert!(message.contains(expected), "{expected}\nnot in\n{message}");
+        }
+        assert!(!message.contains("`parts`"), "{message}");
+        assert!(!message.contains("`sizes`"), "{message}");
+    }
+
+    #[test]
+    fn helpers_satisfy_the_rule() {
+        let input: DeriveInput = parse_quote! {
+            enum Payload {
+                #[dto(tag = 1)] #[serde(with = "jenny::proto::json::bytes")] Raw(Vec<u8>),
+                #[dto(tag = 2)] #[serde(with = "::jenny_core::proto::json::int64")] Count(u64),
+            }
+        };
+        expand(&input, PROTOBUF).unwrap();
+        // Without protobuf, nothing is asked for.
+        let input: DeriveInput = parse_quote!(
+            struct Plain {
+                content: Vec<u8>,
+                size: u64,
+            }
+        );
+        expand(&input, PLAIN).unwrap();
     }
 
     #[test]

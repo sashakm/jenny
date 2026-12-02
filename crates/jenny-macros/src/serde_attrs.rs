@@ -43,8 +43,9 @@ const VARIANT_SUPPORTED: &[&str] = &["rename", "alias", "bound"];
 /// and error messages.
 pub(crate) const SUPPORTED_SUMMARY: &str = "on the container `rename_all`, `default`, \
      `deny_unknown_fields`, `rename`, `bound`, `crate`, `expecting`; on fields `rename`, \
-     `default` (without a path), `skip`, `skip_serializing_if`, `alias`, `bound`, `borrow`; on variants \
-     `rename`, `alias`, `bound`";
+     `default` (without a path), `skip`, `skip_serializing_if`, `alias`, `bound`, `borrow`, and \
+     `with` naming `jenny::proto::json::bytes` or `int64`; on variants `rename`, `alias`, \
+     `bound` and the same `with`";
 
 /// Container-level serde options.
 #[derive(Default)]
@@ -70,6 +71,38 @@ pub(crate) struct SerdeField {
     pub(crate) skip: bool,
     /// Options protobuf cannot express, with where they were written.
     pub(crate) unsupported: Vec<(String, Span)>,
+    /// `with = "…::proto::json::bytes"` or `"…::proto::json::int64"`: the one `with`
+    /// protobuf allows, naming jenny's proto3 JSON helper for the field.
+    pub(crate) json_helper: Option<(JsonHelper, Span)>,
+}
+
+/// jenny's serde helpers for the fields whose JSON serde and proto3 write differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JsonHelper {
+    Bytes,
+    Int64,
+}
+
+impl JsonHelper {
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            JsonHelper::Bytes => "jenny::proto::json::bytes",
+            JsonHelper::Int64 => "jenny::proto::json::int64",
+        }
+    }
+
+    /// Any path ending in `proto::json::bytes` or `proto::json::int64`, so that a crate
+    /// on `jenny_core` directly can name it too.
+    fn from_path(path: &str) -> Option<Self> {
+        let path = path.trim().replace(' ', "");
+        if path.ends_with("proto::json::bytes") {
+            Some(JsonHelper::Bytes)
+        } else if path.ends_with("proto::json::int64") {
+            Some(JsonHelper::Int64)
+        } else {
+            None
+        }
+    }
 }
 
 pub(crate) fn container(attrs: &[Attribute]) -> syn::Result<SerdeContainer> {
@@ -105,6 +138,14 @@ fn member(attrs: &[Attribute], supported: &[&str]) -> syn::Result<SerdeField> {
     let mut options = SerdeField::default();
     for attr in serde_attrs(attrs) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("with") && meta.input.peek(Token![=]) {
+                let path = meta.value()?.parse::<LitStr>()?;
+                match JsonHelper::from_path(&path.value()) {
+                    Some(helper) => options.json_helper = Some((helper, path.span())),
+                    None => options.unsupported.push(("with".to_string(), path.span())),
+                }
+                return Ok(());
+            }
             record_unsupported(&meta, supported, &mut options.unsupported);
             if meta.path.is_ident("rename") {
                 let names = names(&meta)?;
@@ -251,6 +292,22 @@ mod tests {
         assert_eq!(parsed_container.rename_all.as_deref(), Some("camelCase"));
         assert!(parsed_container.default);
         assert!(parsed_container.unsupported.is_empty());
+    }
+
+    #[test]
+    fn jenny_s_json_helpers_are_the_one_with_allowed() {
+        let parsed =
+            field(&[parse_quote!(#[serde(with = "jenny::proto::json::bytes", default)])]).unwrap();
+        assert_eq!(parsed.json_helper.map(|(h, _)| h), Some(JsonHelper::Bytes));
+        assert!(parsed.unsupported.is_empty());
+
+        let parsed =
+            variant(&[parse_quote!(#[serde(with = "::jenny_core::proto::json::int64")])]).unwrap();
+        assert_eq!(parsed.json_helper.map(|(h, _)| h), Some(JsonHelper::Int64));
+
+        let parsed = field(&[parse_quote!(#[serde(with = "chrono::serde::ts_seconds")])]).unwrap();
+        assert!(parsed.json_helper.is_none());
+        assert_eq!(unsupported(&parsed.unsupported), vec!["with"]);
     }
 
     #[test]

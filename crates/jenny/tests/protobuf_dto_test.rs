@@ -52,16 +52,19 @@ impl Default for Choice {
     }
 }
 
-/// Every mapped type, numbered as `protobuf/spike.v1.proto` numbers it.
+/// Every mapped type, numbered as `protobuf/spike.v1.proto` numbers it. It derives no
+/// serde, and still carries the JSON helpers the rule asks for.
 #[derive(Debug, Default, Clone, PartialEq, Dto)]
 struct Outer {
     #[dto(tag = 1)]
     inner: Inner,
     #[dto(tag = 2)]
+    #[serde(with = "jenny::proto::json::int64", default)]
     count: Option<i64>,
     #[dto(tag = 3)]
     numbers: Vec<i32>,
     #[dto(tag = 4)]
+    #[serde(with = "jenny::proto::json::int64")]
     counts: BTreeMap<String, i64>,
     #[dto(tag = 5)]
     at: DateTime<Utc>,
@@ -72,6 +75,7 @@ struct Outer {
     #[dto(tag = 8)]
     note: Option<String>,
     #[dto(tag = 9)]
+    #[serde(with = "jenny::proto::json::bytes")]
     blob: Vec<u8>,
     #[dto(tag = 10)]
     ratio: f64,
@@ -88,8 +92,10 @@ struct Outer {
     #[dto(tag = 16)]
     id: Uuid,
     #[dto(tag = 17)]
+    #[serde(with = "jenny::proto::json::bytes")]
     raw: Bytes,
     #[dto(tag = 18)]
+    #[serde(with = "jenny::proto::json::int64")]
     big: u64,
     #[dto(tag = 19)]
     small: f32,
@@ -468,6 +474,82 @@ fn enums_validate_their_payload() {
     assert_eq!(errors.to_string(), "Picked.name: must not be empty");
 
     assert!(Color::Green.validate().is_ok());
+}
+
+/// Bytes and 64-bit integers, whose JSON serde and proto3 write differently.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize, Dto)]
+struct Upload {
+    #[dto(tag = 1)]
+    #[serde(with = "jenny::proto::json::bytes")]
+    content: Vec<u8>,
+    #[dto(tag = 2)]
+    #[serde(with = "jenny::proto::json::int64", default)]
+    size: Option<u64>,
+    #[dto(tag = 3)]
+    #[serde(with = "jenny::proto::json::int64", default)]
+    offsets: Vec<i64>,
+    #[dto(tag = 4)]
+    #[serde(with = "jenny::proto::json::bytes", default)]
+    parts: HashMap<String, Bytes>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize, Dto)]
+enum Payload {
+    #[dto(tag = 1)]
+    #[serde(with = "jenny::proto::json::bytes")]
+    Raw(Vec<u8>),
+    #[dto(tag = 2)]
+    #[serde(with = "jenny::proto::json::int64")]
+    Count(i64),
+}
+
+impl Default for Payload {
+    fn default() -> Self {
+        Payload::Count(0)
+    }
+}
+
+#[test]
+fn bytes_and_64_bit_integers_read_proto3_json_and_write_json_it_reads() {
+    // What a proto3 JSON writer (protobuf-java, Go's protojson) sends.
+    let proto3 = json!({
+        "content": "AQL/",
+        "size": "18446744073709551615",
+        "offsets": ["-1", 2],
+        "parts": {"a": "aGk="},
+    });
+    let upload: Upload = serde_json::from_value(proto3).unwrap();
+    assert_eq!(
+        upload,
+        Upload {
+            content: vec![1, 2, 255],
+            size: Some(u64::MAX),
+            offsets: vec![-1, 2],
+            parts: HashMap::from([("a".into(), Bytes::from_static(b"hi"))]),
+        }
+    );
+    // What serde writes: base64, and integers as numbers, which proto3 readers accept.
+    assert_eq!(
+        serde_json::to_value(&upload).unwrap(),
+        json!({
+            "content": "AQL/",
+            "size": 18_446_744_073_709_551_615u64,
+            "offsets": [-1, 2],
+            "parts": {"a": "aGk="},
+        })
+    );
+    // Unset fields, as proto3 JSON leaves them out.
+    let empty: Upload = serde_json::from_value(json!({"content": ""})).unwrap();
+    assert_eq!(empty, Upload::default());
+
+    assert_eq!(
+        serde_json::to_value(Payload::Raw(vec![255])).unwrap(),
+        json!({"Raw": "/w=="})
+    );
+    let payload: Payload = serde_json::from_value(json!({"Count": "-7"})).unwrap();
+    assert_eq!(payload, Payload::Count(-7));
+    let bytes = payload.encode_to_vec();
+    assert_eq!(Payload::decode(bytes.as_slice()).unwrap(), payload);
 }
 
 /// A request named the way a JSON client sends it.
