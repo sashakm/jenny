@@ -50,8 +50,8 @@ pub use context::{Context, Extensions};
 pub use events::{Events, Raised};
 #[doc(inline)]
 pub use headers::{
-    CALLER_ACTOR, CALLER_SUBJECT, Caller, Enrich, Headers, SOURCE_SERVICE, SOURCE_VERSION, Source,
-    TRACEPARENT, TRACESTATE, TraceContext,
+    CALLER_ACTOR, CALLER_SUBJECT, Caller, EVENT_RESOURCE, EVENT_SCOPES, Enrich, Headers,
+    SOURCE_SERVICE, SOURCE_VERSION, Source, TRACEPARENT, TRACESTATE, TraceContext,
 };
 #[doc(inline)]
 pub use inbound::{EventCaller, InboundEvent, RestoredCaller};

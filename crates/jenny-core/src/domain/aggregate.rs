@@ -69,4 +69,16 @@ pub trait Aggregate: Serialize + DeserializeOwned + Send + Sync + 'static {
     const KIND: &'static str;
 
     fn id(&self) -> Self::Id;
+
+    /// The scopes the aggregate sits in directly (ADR-025). The `<kind>.updated` event a
+    /// change announces ([`Updated`](crate::port::Updated)) carries them, so a
+    /// scope-filtered [`EventFeed`](crate::port::EventFeed) sees it (ADR-022). Empty by
+    /// default.
+    ///
+    /// `#[derive(Aggregate)]` sets it with `#[aggregate(scopes = <field>)]`, a field
+    /// holding a [`ScopeId`](super::scope::ScopeId), an `Option` of one or a collection
+    /// of them.
+    fn scopes(&self) -> Vec<super::scope::ScopeId> {
+        Vec::new()
+    }
 }

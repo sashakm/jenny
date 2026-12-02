@@ -47,7 +47,9 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::domain::{Aggregate, Changes, Criteria, DomainError, DomainEvent, DomainResult};
+use crate::domain::{
+    Aggregate, Changes, Criteria, DomainError, DomainEvent, DomainResult, ScopeId,
+};
 
 use super::context::Context;
 use super::events::{Events, Raised};
@@ -505,7 +507,7 @@ where
 
     // Encoded before the write: an event that cannot be encoded is a bug, and the
     // change must not be saved without it.
-    let updated = Updated::new::<A>(&aggregate.id(), aggregate.version().next(), changes.clone());
+    let updated = Updated::new(&*aggregate, aggregate.version().next(), changes.clone());
     let envelopes = encode(&outcome, Some(&updated))?;
     let (aggregate, unsent) = match store.save_raising(aggregate, envelopes).await {
         // Read at the expected version, but someone saved since: still stale.
@@ -605,8 +607,8 @@ impl<A: Aggregate, T> Changed<A, T> {
         if self.changes.is_empty() {
             return None;
         }
-        Some(Updated::new::<A>(
-            &self.aggregate.id(),
+        Some(Updated::new(
+            &*self.aggregate,
             self.aggregate.version(),
             self.changes.clone(),
         ))
@@ -619,6 +621,10 @@ impl<A: Aggregate, T> Changed<A, T> {
 /// { "id": "4b0c…", "version": 3,
 ///   "changes": [{ "op": "replace", "path": "/title", "value": "Groceries" }] }
 /// ```
+///
+/// Its [`resource`](DomainEvent::resource) is the id, and its
+/// [`scopes`](DomainEvent::scopes) are the aggregate's
+/// [`scopes`](crate::domain::Aggregate::scopes) as the change left them (ADR-022).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Updated {
     #[serde(skip)]
@@ -626,15 +632,18 @@ pub struct Updated {
     pub id: String,
     pub version: Version,
     pub changes: Changes,
+    #[serde(skip)]
+    scopes: Vec<ScopeId>,
 }
 
 impl Updated {
-    fn new<A: Aggregate>(id: &A::Id, version: Version, changes: Changes) -> Self {
+    fn new<A: Aggregate>(aggregate: &A, version: Version, changes: Changes) -> Self {
         Self {
             name: format!("{}.updated", A::KIND),
-            id: id.to_string(),
+            id: aggregate.id().to_string(),
             version,
             changes,
+            scopes: aggregate.scopes(),
         }
     }
 }
@@ -642,5 +651,13 @@ impl Updated {
 impl DomainEvent for Updated {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn resource(&self) -> Option<String> {
+        Some(self.id.clone())
+    }
+
+    fn scopes(&self) -> Vec<ScopeId> {
+        self.scopes.clone()
     }
 }

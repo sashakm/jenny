@@ -212,6 +212,12 @@ impl Aggregate for Scope {
     fn id(&self) -> ScopeId {
         self.id.clone()
     }
+
+    /// The scope itself: Cedar's `in` is reflexive, and the scopes above it are reached
+    /// through the stored parents, so a feed on any of them sees its changes (ADR-022).
+    fn scopes(&self) -> Vec<ScopeId> {
+        vec![self.id.clone()]
+    }
 }
 
 /// Whether a member is a user or the service itself. The kind is part of a membership's
@@ -376,6 +382,12 @@ impl Aggregate for Membership {
     fn id(&self) -> Member {
         self.member.clone()
     }
+
+    /// The scopes the member belongs to, as [`Membership::scopes`] (the inherent method
+    /// a call on a `Membership` resolves to) lists them (ADR-022).
+    fn scopes(&self) -> Vec<ScopeId> {
+        self.scopes.iter().cloned().collect()
+    }
 }
 
 /// `scope.created`: a scope was created.
@@ -464,6 +476,21 @@ mod tests {
 
     fn id(id: &str) -> ScopeId {
         ScopeId::new(id).unwrap()
+    }
+
+    #[test]
+    fn scopes_and_memberships_say_where_they_sit_for_feeds() {
+        let scope = Scope::new(id("acme.eu")).with_parent(id("acme"));
+        assert_eq!(Aggregate::scopes(&scope), [id("acme.eu")], "itself");
+
+        let mut membership = Membership::new(Member::user("u-1"));
+        assert!(Aggregate::scopes(&membership).is_empty());
+        membership.join(id("globex"));
+        membership.join(id("acme"));
+        assert_eq!(Aggregate::scopes(&membership), [id("acme"), id("globex")]);
+        // The inherent method a call resolves to says the same.
+        let inherent: Vec<ScopeId> = membership.scopes().iter().cloned().collect();
+        assert_eq!(inherent, Aggregate::scopes(&membership));
     }
 
     #[test]

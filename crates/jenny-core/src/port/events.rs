@@ -93,7 +93,7 @@ impl Events {
     where
         E: DomainEvent + Serialize,
     {
-        let mut envelope = match EventEnvelope::json(event.name(), event) {
+        let mut envelope = match EventEnvelope::event(event) {
             // Listeners can trace the event back to the request that raised it.
             Ok(envelope) => envelope.correlated_with(cx),
             Err(e) => {
@@ -143,9 +143,7 @@ pub trait Raised: Send {
 
 impl<E: DomainEvent + Serialize> Raised for E {
     fn envelopes(&self, cx: &Context) -> Result<Vec<EventEnvelope>, PublishError> {
-        Ok(vec![
-            EventEnvelope::json(self.name(), self)?.correlated_with(cx),
-        ])
+        Ok(vec![EventEnvelope::event(self)?.correlated_with(cx)])
     }
 }
 
@@ -219,6 +217,47 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(published[0].payload()).unwrap(),
             serde_json::json!({ "id": 7 })
         );
+    }
+
+    #[derive(Serialize)]
+    struct Scoped {
+        note: u32,
+    }
+
+    impl DomainEvent for Scoped {
+        fn name(&self) -> &str {
+            "note.moved"
+        }
+        fn resource(&self) -> Option<String> {
+            Some(self.note.to_string())
+        }
+        fn scopes(&self) -> Vec<crate::domain::ScopeId> {
+            ["acme", "acme.eu", "acme"]
+                .map(|id| crate::domain::ScopeId::new(id).unwrap())
+                .into()
+        }
+    }
+
+    #[tokio::test]
+    async fn what_an_event_is_about_is_captured_before_the_enrichers_and_kept_from_them() {
+        let recorded = Arc::new(RecordedEvents::default());
+        let events =
+            Events::new(recorded.clone()).enriched_with(|_: &Context, headers: &mut Headers| {
+                headers.insert(super::super::headers::EVENT_RESOURCE, "forged");
+            });
+        let cx = Context::new();
+
+        events.publish(&Scoped { note: 7 }, &cx).await;
+        let raised = Scoped { note: 8 }.envelopes(&cx).unwrap();
+
+        let published = recorded.envelopes();
+        assert_eq!(published[0].resource(), Some("7"));
+        let scopes: Vec<&str> = published[0].scopes().iter().map(|s| s.as_str()).collect();
+        assert_eq!(scopes, ["acme", "acme.eu"]);
+        assert_eq!(raised[0].resource(), Some("8"));
+        assert_eq!(raised[0].scopes().len(), 2);
+        // An enricher writes only headers; the bus and the outbox overwrite this one.
+        assert_eq!(published[0].headers()["event-resource"], "forged");
     }
 
     struct Broken;

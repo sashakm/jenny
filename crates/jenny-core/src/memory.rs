@@ -617,6 +617,10 @@ mod tests {
         fn id(&self) -> u32 {
             self.id
         }
+        /// Notes sit in a scope per priority, so a change can move one.
+        fn scopes(&self) -> Vec<crate::domain::ScopeId> {
+            vec![crate::domain::ScopeId::new(format!("p{}", self.priority)).unwrap()]
+        }
     }
 
     impl Note {
@@ -904,6 +908,13 @@ mod tests {
                 "version": 2,
                 "changes": [{ "op": "replace", "path": "/priority", "value": 7 }],
             })]
+        );
+        // About the note, in the scopes the change left it in.
+        let updated = &recorded.envelopes()[0];
+        assert_eq!(updated.resource(), Some("1"));
+        assert_eq!(
+            updated.scopes(),
+            [crate::domain::ScopeId::new("p7").unwrap()]
         );
 
         // Nothing changed, so there is no patch to announce.

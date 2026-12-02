@@ -26,7 +26,9 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::domain::{AuthenticationError, AuthorizationError, Credentials, Principal};
+use crate::domain::{
+    AuthenticationError, AuthorizationError, Credentials, DomainEvent, Principal, ScopeId,
+};
 use crate::port::Context;
 
 /// Publishing an event failed.
@@ -49,7 +51,7 @@ impl PublishError {
 /// A domain event, encoded and ready to leave the process.
 ///
 /// The domain defines events as plain types (see
-/// [`DomainEvent`](crate::domain::DomainEvent)); the application layer turns one into
+/// [`DomainEvent`]); the application layer turns one into
 /// an envelope on its way to the [`EventPublisher`]. That conversion is where serde
 /// enters — one ring out from the domain, mirroring how a DTO is converted into a
 /// command on the way in.
@@ -57,7 +59,10 @@ impl PublishError {
 /// Besides the payload an envelope carries what a consumer needs to correlate and
 /// deduplicate: a unique [`id`](Self::id), when it [occurred](Self::timestamp), the
 /// [correlation id](Self::correlation_id) of the request that caused it, and free-form
-/// [headers](Self::headers) (a `traceparent`, a tenant). They are metadata rather than
+/// [headers](Self::headers) (a `traceparent`, a tenant), and what the event is about and
+/// where: its [resource](Self::resource) and [scopes](Self::scopes), which
+/// [`EventEnvelope::event`] takes from the [`DomainEvent`] and no enricher can change
+/// (ADR-022). They are metadata rather than
 /// arguments to [`EventPublisher::publish`] so that an outbox can store and replay an
 /// envelope unchanged.
 ///
@@ -80,6 +85,8 @@ pub struct EventEnvelope {
     occurred_at: DateTime<Utc>,
     correlation_id: Option<Uuid>,
     headers: BTreeMap<String, String>,
+    resource: Option<String>,
+    scopes: Vec<ScopeId>,
     payload: Vec<u8>,
 }
 
@@ -92,8 +99,18 @@ impl EventEnvelope {
             occurred_at: Utc::now(),
             correlation_id: None,
             headers: BTreeMap::new(),
+            resource: None,
+            scopes: Vec::new(),
             payload: payload.into(),
         }
+    }
+
+    /// Encode `event` as JSON and wrap it, with its [`resource`](DomainEvent::resource)
+    /// and [`scopes`](DomainEvent::scopes) captured before any enricher runs (ADR-022).
+    pub fn event<E: DomainEvent + Serialize>(event: &E) -> Result<Self, PublishError> {
+        Ok(Self::json(event.name(), event)?
+            .with_resource(event.resource())
+            .with_scopes(event.scopes()))
     }
 
     /// Encode `payload` as JSON and wrap it.
@@ -130,6 +147,36 @@ impl EventEnvelope {
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.insert(name.into(), value.into());
         self
+    }
+
+    /// Say what the event is about: its `event-resource` header (ADR-022).
+    pub fn with_resource(mut self, resource: Option<String>) -> Self {
+        self.resource = resource;
+        self
+    }
+
+    /// Say which scopes what it is about sits in directly: its `event-scopes` header
+    /// (ADR-022). Each scope is kept once, in order.
+    pub fn with_scopes(mut self, scopes: impl IntoIterator<Item = ScopeId>) -> Self {
+        self.scopes.clear();
+        for scope in scopes {
+            if !self.scopes.contains(&scope) {
+                self.scopes.push(scope);
+            }
+        }
+        self
+    }
+
+    /// What the event is about, such as an aggregate's id: the
+    /// [`EVENT_RESOURCE`](super::headers::EVENT_RESOURCE) header.
+    pub fn resource(&self) -> Option<&str> {
+        self.resource.as_deref()
+    }
+
+    /// The scopes what it is about sits in directly: the
+    /// [`EVENT_SCOPES`](super::headers::EVENT_SCOPES) header.
+    pub fn scopes(&self) -> &[ScopeId] {
+        &self.scopes
     }
 
     /// Unique per event, and kept across a replay.
