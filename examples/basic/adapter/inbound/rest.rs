@@ -82,6 +82,32 @@ pub struct Created {
     id: Uuid,
 }
 
+#[cfg(feature = "grpc")]
+impl NoteList {
+    pub fn new(items: Vec<NoteResponse>) -> Self {
+        Self { items }
+    }
+}
+
+#[cfg(feature = "grpc")]
+impl Created {
+    pub fn new(id: Uuid) -> Self {
+        Self { id }
+    }
+}
+
+/// The `notes.v1` protobuf package as the REST DTOs make it up (ADR-021); with `grpc`,
+/// the gRPC adapter adds its own messages and the service (`grpc::contract`).
+#[cfg(feature = "protobuf")]
+pub fn contract() -> jenny::proto::ProtoContract {
+    jenny::proto::ProtoContract::new("notes.v1")
+        .message::<NoteRequest>()
+        .message::<NoteResponse>()
+        .message::<NoteList>()
+        .message::<Created>()
+        .message::<LinksResponse>()
+}
+
 /// The notes a note refers to, and the notes that refer to it.
 #[derive(Debug, Default, Serialize, Dto)]
 pub struct LinksResponse {

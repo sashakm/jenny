@@ -6,7 +6,7 @@ use axum::extract::FromRequestParts;
 use http::{Method, request::Parts};
 use uuid::Uuid;
 
-use jenny_core::domain::{Criteria, DomainError, MAX_PAGE_SIZE, Page, Principal, Urn};
+use jenny_core::domain::{Criteria, Principal, Urn};
 use jenny_core::port::Context;
 
 use crate::problem::Problem;
@@ -172,7 +172,9 @@ impl<S: Send + Sync> FromRequestParts<S> for RouteId {
 /// `sort=` would be silently dropped. Any parameter this does not recognise is left
 /// alone, so a handler can take both `Listing` and its own `Query<T>`.
 ///
-/// Malformed input is a [`Problem`] with the reason, never a silent misparse.
+/// Malformed input is a [`Problem`] with the reason, never a silent misparse. The
+/// parsing is [`Criteria::from_query`], in the core, so every driving adapter reads the
+/// same syntax.
 ///
 /// ```
 /// # use std::sync::Arc;
@@ -193,43 +195,6 @@ impl Listing {
     pub fn into_inner(self) -> Criteria {
         self.0
     }
-
-    /// Parse listing parameters out of a raw query string.
-    ///
-    /// Public because the same spelling is worth reusing from a driving adapter this
-    /// crate does not own.
-    pub fn parse(query: &str) -> Result<Self, DomainError> {
-        let mut criteria = Criteria::new();
-        let mut number = None;
-        let mut size = None;
-
-        for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-            match key.as_ref() {
-                "page" => number = Some(parse_number(&key, &value)?),
-                "page_size" => {
-                    let requested = parse_number(&key, &value)?;
-                    if !(1..=MAX_PAGE_SIZE).contains(&requested) {
-                        return Err(DomainError::invalid(format!(
-                            "`page_size` must be between 1 and {MAX_PAGE_SIZE}, got {requested}"
-                        )));
-                    }
-                    size = Some(requested);
-                }
-                "sort" => criteria.sort.push(value.parse()?),
-                "filter" => criteria.filter.push(value.parse()?),
-                // Not ours — the handler may have its own parameters.
-                _ => {}
-            }
-        }
-
-        Ok(Self(criteria.with_page(Page::new(number, size))))
-    }
-}
-
-fn parse_number(key: &str, value: &str) -> Result<u32, DomainError> {
-    value
-        .parse()
-        .map_err(|_| DomainError::invalid(format!("`{key}` must be a whole number, got `{value}`")))
 }
 
 impl Deref for Listing {
@@ -250,7 +215,9 @@ impl<S: Send + Sync> FromRequestParts<S> for Listing {
     type Rejection = Problem;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        Listing::parse(parts.uri.query().unwrap_or_default()).map_err(Problem::from)
+        Criteria::from_query(parts.uri.query().unwrap_or_default())
+            .map(Listing)
+            .map_err(Problem::from)
     }
 }
 
@@ -261,7 +228,6 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::routing::get;
     use http::StatusCode;
-    use jenny_core::domain::{Check, Ordering};
     use tower::ServiceExt;
 
     async fn call(router: Router, request: http::Request<Body>) -> (StatusCode, serde_json::Value) {
@@ -348,51 +314,6 @@ mod tests {
             Urn::root("shop").unwrap().child("orders").unwrap(),
         );
         assert_eq!(id.to_string(), "urn:shop:orders#GET");
-    }
-
-    #[test]
-    fn listing_parses_paging_sorting_and_filtering() {
-        let listing = Listing::parse(
-            "page=2&page_size=20&sort=-created_at&sort=title\
-             &filter=status:eq:active&filter=title:contains:milk",
-        )
-        .unwrap();
-
-        assert_eq!(listing.page.number(), Some(2));
-        assert_eq!(listing.page.size(), Some(20));
-        assert_eq!(listing.page.offset(), 20);
-
-        assert_eq!(listing.sort.len(), 2);
-        assert_eq!(listing.sort[0].path(), "created_at");
-        assert_eq!(listing.sort[0].ordering(), Ordering::Desc);
-        assert_eq!(listing.sort[1].ordering(), Ordering::Asc);
-
-        assert_eq!(listing.filter.len(), 2);
-        assert_eq!(listing.filter[0].check(), Check::Eq);
-        assert_eq!(listing.filter[1].check(), Check::Contains);
-        assert_eq!(listing.filter[1].value(), "milk");
-    }
-
-    #[test]
-    fn an_empty_query_is_an_empty_listing() {
-        let listing = Listing::parse("").unwrap();
-        assert!(listing.page.is_unset());
-        assert!(listing.sort.is_empty());
-        assert!(listing.filter.is_empty());
-    }
-
-    #[test]
-    fn unrecognised_parameters_are_left_for_the_handler() {
-        let listing = Listing::parse("q=milk&tenant=acme&sort=title").unwrap();
-        assert_eq!(listing.sort.len(), 1);
-        assert!(listing.filter.is_empty());
-    }
-
-    #[test]
-    fn percent_encoded_values_are_decoded() {
-        let listing = Listing::parse("filter=title%3Acontains%3Ahello%20world").unwrap();
-        assert_eq!(listing.filter[0].path(), "title");
-        assert_eq!(listing.filter[0].value(), "hello world");
     }
 
     #[tokio::test]

@@ -130,7 +130,7 @@ jobs:
       - name: Run tests
         run: just test
       - name: Run the example against Postgres
-        run: cargo test -p jenny --features server,persistence --example basic
+        run: cargo test -p jenny --features server,persistence,grpc --example basic
         env:
           JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5432/jenny
       - name: Run the example against a NATS key-value bucket

@@ -43,6 +43,7 @@
 //!               arrows of dependency all point toward the centre
 //! ```
 
+pub mod credentials;
 pub mod delegation;
 pub mod domain;
 pub mod memory;

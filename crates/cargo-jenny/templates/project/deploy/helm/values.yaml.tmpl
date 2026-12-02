@@ -130,6 +130,20 @@ networkPolicy:
   enabled: true
   # The peers allowed to reach the API port. None: from anywhere.
   apiFrom: []
+{{#if grpc}}
+
+# gRPC (ADR-021). By default it shares the API port, routed by content-type, which
+# takes HTTP/2 to the pod: the `http` port's appProtocol is then `kubernetes.io/h2c`
+# (`https` with tls.listeners), which the Gateway API reads. ingress-nginx wants
+# `nginx.ingress.kubernetes.io/backend-protocol: GRPC` (`GRPCS` with TLS) in
+# route.annotations, which then applies to the REST routes too: give gRPC a port of its
+# own for such an ingress.
+grpc:
+  # A port of its own (`server.grpc.address`): a `grpc` container and Service port, with
+  # the API port's TLS, which the route does not publish (ADR-027); expose it with a
+  # GRPCRoute or an Ingress of your own. 0: shared with the API port.
+  port: 0
+{{/if}}
 {{#if persistence}}
 
 persistence:

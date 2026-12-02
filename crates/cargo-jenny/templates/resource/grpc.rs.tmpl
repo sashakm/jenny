@@ -1,0 +1,158 @@
+//! The gRPC driving adapter for {{resource_plural}} (ADR-021).
+//!
+//! The same use cases as `rest::{{resource_snake}}`, over the same DTOs where the shapes
+//! agree, and a few messages of its own where gRPC needs them. It is mounted under the
+//! name the REST routes have, `{{resource_plural}}`, on an adapter named like the REST
+//! one, so both are the same `Resource` to Cedar, and one policy covers both protocols.
+//! Each method is an action of its own, `/<package>.{{resource_pascal}}s/Get` and so on.
+//!
+//! gRPC has no conditional requests: where REST takes `If-Match`, `Rename` takes the
+//! version it read as a field, `expected_version`, which `Get` returns beside the
+//! {{resource_snake}}. A listing carries REST's filter syntax in string fields.
+//!
+//! Every field's tag is its number in the committed `proto/<package>.proto`: never
+//! reuse one. After changing a message, `cargo jenny proto` rewrites the file, and
+//! `cargo jenny proto --check` fails on a change that would break clients.
+
+use jenny::grpc::{GrpcResult, GrpcRoutes, State};
+use jenny::port::Version;
+use jenny::proto::ProtoContract;
+use jenny::{Context, Dto};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::adapter::inbound::rest::{{resource_snake}}::{
+    {{resource_pascal}}Created, {{resource_pascal}}List, {{resource_pascal}}Request, {{resource_pascal}}Response,
+};
+use crate::application::{{resource_snake}}::{Rename{{resource_pascal}}, {{resource_pascal}}s};
+use crate::domain::model::{{resource_snake}}::{
+    {{resource_pascal}}Id, {{resource_pascal}}Name,
+};
+
+/// Which {{resource_snake}}.
+#[derive(Debug, Default, Deserialize, Dto)]
+pub struct {{resource_pascal}}Ref {
+    #[dto(tag = 1)]
+    id: Uuid,
+}
+
+/// A {{resource_snake}}, with the version a `Rename` names as `expected_version`.
+#[derive(Debug, Default, Serialize, Dto)]
+pub struct Versioned{{resource_pascal}} {
+    #[dto(tag = 1)]
+    {{resource_snake}}: {{resource_pascal}}Response,
+    #[dto(tag = 2)]
+    #[serde(with = "jenny::proto::json::int64")]
+    version: u64,
+}
+
+/// A new name, written only while the {{resource_snake}} is still at `expected_version`
+/// when that is set.
+#[derive(Debug, Default, Deserialize, Dto)]
+pub struct Rename{{resource_pascal}}Request {
+    #[dto(tag = 1)]
+    id: Uuid,
+    #[dto(tag = 2, not_empty, max_len = 120)]
+    name: String,
+    /// The version `Get` returned; left out, the rename is unconditional.
+    #[dto(tag = 3)]
+    #[serde(default, with = "jenny::proto::json::int64")]
+    expected_version: Option<u64>,
+}
+
+/// A page of {{resource_plural}}, in REST's syntax: `sort` like `-name`, `filter` like
+/// `name:begins:f`; 0 leaves `page` and `page_size` at their defaults.
+#[derive(Debug, Default, Deserialize, Dto)]
+#[serde(default)]
+pub struct {{resource_pascal}}Listing {
+    #[dto(tag = 1)]
+    page: u32,
+    #[dto(tag = 2)]
+    page_size: u32,
+    #[dto(tag = 3)]
+    sort: Vec<String>,
+    #[dto(tag = 4)]
+    filter: Vec<String>,
+}
+
+async fn get(
+    State(service): State<{{resource_pascal}}s>,
+    cx: Context,
+    request: {{resource_pascal}}Ref,
+) -> GrpcResult<Versioned{{resource_pascal}}> {
+    let entity = service
+        .fetch({{resource_pascal}}Id::from_uuid(request.id), &cx)
+        .await?;
+    Ok(Versioned{{resource_pascal}} {
+        {{resource_snake}}: {{resource_pascal}}Response::from(&*entity),
+        version: entity.version().get(),
+    })
+}
+
+async fn create(
+    State(service): State<{{resource_pascal}}s>,
+    cx: Context,
+    request: {{resource_pascal}}Request,
+) -> GrpcResult<{{resource_pascal}}Created> {
+    let id = service.create(request.try_into()?, &cx).await?;
+    Ok({{resource_pascal}}Created::new(id.as_uuid()))
+}
+
+async fn rename(
+    State(service): State<{{resource_pascal}}s>,
+    cx: Context,
+    request: Rename{{resource_pascal}}Request,
+) -> GrpcResult<Versioned{{resource_pascal}}> {
+    let id = {{resource_pascal}}Id::from_uuid(request.id);
+    let rename = Rename{{resource_pascal}} {
+        name: {{resource_pascal}}Name::new(request.name)?,
+    };
+    service
+        .rename(id, rename, request.expected_version.map(Version::new), &cx)
+        .await?;
+    get(State(service), cx, {{resource_pascal}}Ref { id: request.id }).await
+}
+
+async fn list(
+    State(service): State<{{resource_pascal}}s>,
+    cx: Context,
+    request: {{resource_pascal}}Listing,
+) -> GrpcResult<{{resource_pascal}}List> {
+    let criteria = jenny::grpc::listing(
+        request.page,
+        request.page_size,
+        &request.sort,
+        &request.filter,
+    )?;
+    let found = service.list(&criteria, &cx).await?;
+    Ok({{resource_pascal}}List::new(
+        found.iter().map({{resource_pascal}}Response::from).collect(),
+    ))
+}
+
+/// This resource's messages, added to the package's contract.
+pub fn messages(contract: ProtoContract) -> ProtoContract {
+    contract
+        .message::<{{resource_pascal}}Request>()
+        .message::<{{resource_pascal}}Created>()
+        .message::<{{resource_pascal}}List>()
+        .message::<{{resource_pascal}}Ref>()
+        .message::<Versioned{{resource_pascal}}>()
+        .message::<Rename{{resource_pascal}}Request>()
+        .message::<{{resource_pascal}}Listing>()
+}
+
+/// The service's methods, before they are given the use cases.
+pub fn methods() -> GrpcRoutes<{{resource_pascal}}s> {
+    GrpcRoutes::service(format!("{}.{{resource_pascal}}s", super::PACKAGE))
+        .describe("Create, read, rename and list {{resource_plural}}.")
+        .unary("Get", get)
+        .unary("Create", create)
+        .unary("Rename", rename)
+        .unary("List", list)
+}
+
+/// The service, ready to mount.
+pub fn service(service: {{resource_pascal}}s) -> GrpcRoutes {
+    methods().with_state(service)
+}

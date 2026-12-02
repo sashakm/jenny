@@ -2,10 +2,11 @@
 //!
 //! Everything HTTP-shaped lives here and nowhere else: the DTOs, the conversions into
 //! domain commands, and the status codes. `Body` reads and writes JSON. The DTOs going
-//! out derive `Dto` like those coming in, and a list or an id is wrapped in one, so that
-//! turning on jenny's `protobuf` feature, which makes `Body` speak binary protobuf too,
-//! changes no handler: it only asks for `#[dto(tag = n)]` on every field and `Default`
-//! on every DTO (ADR-021). Each handler is a few lines — extract,
+//! out derive `Dto` like those coming in, and a list or an id is wrapped in one; every
+//! field has a `#[dto(tag = n)]` and every DTO a `Default`, so turning on jenny's
+//! `protobuf` feature, which makes `Body` speak binary protobuf too, changes no handler:
+//! the tags are the protobuf contract's field numbers (ADR-021), and must never be
+//! reused. Each handler is a few lines — extract,
 //! convert, call — because anything longer would be business logic in the wrong ring.
 //!
 //! There is no PATCH handler, and the adapter still answers PATCH: it accepts JSON
@@ -36,9 +37,9 @@ use crate::domain::model::{{resource_snake}}::{
 /// `#[derive(Dto)]` turns these attributes into a `Validate` impl and, with the
 /// `openapi` feature, the matching schema. One place to change a bound, and the
 /// documentation cannot drift from what the code enforces.
-#[derive(Debug, Deserialize, Dto)]
+#[derive(Debug, Default, Deserialize, Dto)]
 pub struct {{resource_pascal}}Request {
-    #[dto(not_empty, max_len = 120, example = "first")]
+    #[dto(tag = 1, not_empty, max_len = 120, example = "first")]
     name: String,
 }
 
@@ -56,25 +57,44 @@ pub struct {{resource_pascal}}Api;
 
 {{/if}}
 /// What this protocol returns.
-#[derive(Debug, Serialize, Dto)]
+#[derive(Debug, Default, Serialize, Dto)]
 pub struct {{resource_pascal}}Response {
+    #[dto(tag = 1)]
     id: Uuid,
+    #[dto(tag = 2)]
     name: String,
+    #[dto(tag = 3)]
     archived: bool,
 }
 
 /// A page of {{resource_plural}}: an object rather than a bare array, so it can grow fields
 /// (and be a protobuf message, which cannot be an array).
-#[derive(Debug, Serialize, Dto)]
+#[derive(Debug, Default, Serialize, Dto)]
 pub struct {{resource_pascal}}List {
+    #[dto(tag = 1)]
     items: Vec<{{resource_pascal}}Response>,
 }
 
 /// The id of a {{resource_snake}} just created.
-#[derive(Debug, Serialize, Dto)]
+#[derive(Debug, Default, Serialize, Dto)]
 pub struct {{resource_pascal}}Created {
+    #[dto(tag = 1)]
     id: Uuid,
 }
+{{#if grpc}}
+
+impl {{resource_pascal}}List {
+    pub fn new(items: Vec<{{resource_pascal}}Response>) -> Self {
+        Self { items }
+    }
+}
+
+impl {{resource_pascal}}Created {
+    pub fn new(id: Uuid) -> Self {
+        Self { id }
+    }
+}
+{{/if}}
 
 impl From<&{{resource_pascal}}> for {{resource_pascal}}Response {
     fn from(entity: &{{resource_pascal}}) -> Self {

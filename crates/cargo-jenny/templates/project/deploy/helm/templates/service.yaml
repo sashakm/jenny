@@ -19,6 +19,9 @@ spec:
       protocol: TCP
       {{- if include "jenny.listenerTls" (list . "api") }}
       appProtocol: https
+      {{- else if and (hasKey .Values "grpc") (not (include "jenny.grpcPort" .)) }}
+      # gRPC shares this port: gateways must speak HTTP/2 to the pod.
+      appProtocol: kubernetes.io/h2c
       {{- end }}
     {{- if .Values.management.enabled }}
     - name: management
@@ -27,5 +30,16 @@ spec:
       protocol: TCP
       {{- if include "jenny.listenerTls" (list . "management") }}
       appProtocol: https
+      {{- end }}
+    {{- end }}
+    {{- with include "jenny.grpcPort" . }}
+    - name: grpc
+      port: {{ . }}
+      targetPort: grpc
+      protocol: TCP
+      {{- if include "jenny.listenerTls" (list $ "api") }}
+      appProtocol: https
+      {{- else }}
+      appProtocol: kubernetes.io/h2c
       {{- end }}
     {{- end }}

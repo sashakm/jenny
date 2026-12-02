@@ -4,6 +4,10 @@
 //
 // Undeclared claims never reach a policy: with a schema, jenny keeps only the attributes
 // declared here.
+//
+// With gRPC (ADR-021), `jenny-server` merges `entity GrpcService in [Resource];` and one
+// action per method (`"/notes.v1.Notes/Get"`) into this schema when it loads: do not
+// declare them here.
 
 // A role may be a member of another role. The hierarchy comes from static entities.
 entity Role in [Role];

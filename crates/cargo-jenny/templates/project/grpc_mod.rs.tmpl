@@ -1,0 +1,34 @@
+//! gRPC in (ADR-021): one service per resource, in one protobuf package.
+//!
+//! The package is set here, in code, and never in configuration: the committed
+//! `proto/{{project_snake}}.v1.proto` must not change with the deployment. Every
+//! resource's messages are registered in [`contract`], explicitly, as the OpenAPI
+//! schemas are; [`GrpcAdapter::mount`](jenny::grpc::GrpcAdapter::mount) adds each
+//! service, and fails at startup on a message the contract does not hold.
+//!
+//! `cargo jenny proto` writes the `.proto` from [`rendered`]; `cargo jenny proto --check`
+//! (and `cargo test`) fails when the committed file is stale or a change would break
+//! clients. A resource added with `cargo jenny add resource` goes into both functions.
+
+use jenny::proto::{ProtoContract, ServiceDescriptor};
+
+pub mod {{resource_snake}};
+
+/// The protobuf package of every service here.
+pub const PACKAGE: &str = "{{project_snake}}.v1";
+
+/// Every resource's messages: what the adapter is given.
+pub fn contract() -> ProtoContract {
+    let contract = ProtoContract::new(PACKAGE);
+    {{resource_snake}}::messages(contract)
+}
+
+/// Every resource's service, as the committed `.proto` describes it.
+pub fn services() -> Vec<ServiceDescriptor> {
+    vec![{{resource_snake}}::methods().descriptor().clone()]
+}
+
+/// The whole contract, services included: what `proto/{{project_snake}}.v1.proto` holds.
+pub fn rendered() -> ProtoContract {
+    services().into_iter().fold(contract(), ProtoContract::service)
+}

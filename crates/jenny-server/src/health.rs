@@ -169,6 +169,12 @@ impl HealthRegistry {
         self.started_at.elapsed()
     }
 
+    /// What the `probes` group's `ready` answers, and `grpc.health.v1` with `grpc`:
+    /// started, not stopping, and every check up.
+    pub async fn is_ready(&self) -> bool {
+        self.started() && !self.stopping() && self.run_checks().await.iter().all(CheckReport::is_up)
+    }
+
     /// Run every check, each under its own timeout, and collect the reports.
     ///
     /// Checks run concurrently: they are independent I/O, and six two-second timeouts

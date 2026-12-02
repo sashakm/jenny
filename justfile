@@ -26,7 +26,8 @@ features:
   set -euo pipefail
   for f in "" telemetry-otlp telemetry-prometheus telemetry-otlp,telemetry-prometheus \
            persistence persistence,messaging objects objects,persistence security \
-           security,openapi security,persistence security,messaging; do
+           security,openapi security,persistence security,messaging \
+           grpc grpc,persistence grpc,security; do
     echo "==> jenny-server [${f:-none}]"
     cargo check -p jenny-server --no-default-features ${f:+--features "$f"}
   done
@@ -46,6 +47,9 @@ features:
     echo "==> jenny-core [${f:-none}]"
     cargo check -p jenny-core --no-default-features ${f:+--features "$f"}
   done
+  # The gRPC adapter on its own, the core and the derive only through it (ADR-021).
+  echo "==> jenny-grpc"
+  cargo check -p jenny-grpc --tests
   # `Body`'s bound and negotiation change with `protobuf` (ADR-021).
   for f in "" openapi protobuf openapi,protobuf; do
     echo "==> jenny-rest [${f:-none}]"
@@ -55,7 +59,7 @@ features:
            openapi,protobuf rest,protobuf server,protobuf server,openapi server,swagger-ui server,messaging \
            server,messaging,openapi \
            server,persistence server,graph server,objects server,telemetry-otlp \
-           server,telemetry-prometheus server,security full; do
+           server,telemetry-prometheus server,security grpc grpc,security grpc,persistence full; do
     echo "==> jenny [${f:-none}]"
     cargo check -p jenny --no-default-features ${f:+--features "$f"}
   done
@@ -135,19 +139,38 @@ test-cli-features:
   cargo build -p cargo-jenny
   # One target dir for every generated project, so dependencies build once.
   export CARGO_TARGET_DIR="$workdir/target"
-  for features in persistence graph messaging objects security openapi swagger-ui telemetry \
-                  persistence,graph,messaging,objects,security,swagger-ui,telemetry; do
+  for features in persistence graph messaging objects security openapi swagger-ui telemetry grpc \
+                  persistence,graph,messaging,objects,security,swagger-ui,telemetry,grpc; do
     name="svc-${features//,/-}"
     echo "==> cargo jenny new --features $features"
     "$root/target/debug/cargo-jenny" jenny new "$name" --features "$features" \
         --path "$workdir/$name" --jenny-path "$root"
     compose_config "$workdir/$name"
     (cd "$workdir/$name" && cargo test && cargo clippy --all-targets -- -D warnings)
+    # A gRPC project's committed contract (ADR-021): `cargo jenny proto --check` passes on
+    # it, fails once it is stale, and `cargo jenny proto` writes it again.
+    if [[ ",$features," == *,grpc,* ]]; then
+      (cd "$workdir/$name" \
+        && "$root/target/debug/cargo-jenny" jenny proto --check \
+        && echo "// stale" >> "proto/${name//-/_}.v1.proto" \
+        && ! "$root/target/debug/cargo-jenny" jenny proto --check \
+        && "$root/target/debug/cargo-jenny" jenny proto \
+        && "$root/target/debug/cargo-jenny" jenny proto --check) \
+        || { echo "cargo jenny proto misbehaved in $name" >&2; exit 1; }
+      # A resource added to it gets a gRPC module too, which compiles before it is wired;
+      # wiring it (printed, not written) is what changes the contract.
+      (cd "$workdir/$name" \
+        && "$root/target/debug/cargo-jenny" jenny add resource order \
+        && test -f src/adapter/inbound/grpc/order.rs \
+        && grep -q '^pub mod order;' src/adapter/inbound/grpc/mod.rs \
+        && cargo clippy --all-targets -- -D warnings \
+        && "$root/target/debug/cargo-jenny" jenny proto --check)
+    fi
   done
   # Each dev identity provider (ADR-034), which implies `security`: the API then requires
   # its tokens, and the project's own tests authenticate otherwise. One with every
   # feature, for the `build_with` that takes a `mut` server.
-  for choice in :keycloak :dex persistence,graph,messaging,objects,swagger-ui,telemetry:zitadel; do
+  for choice in :keycloak :dex persistence,graph,messaging,objects,swagger-ui,telemetry,grpc:zitadel; do
     features="${choice%%:*}"
     idp="${choice##*:}"
     name="svc-idp-$idp"
@@ -340,7 +363,7 @@ test-chart:
     expect "select(.kind == \"ConfigMap\") | .data[\"config.yaml\"] | from_yaml | .service_name" "$name"
   }
 
-  for features in default persistence messaging persistence,graph,messaging,objects,security,swagger-ui,telemetry; do
+  for features in default persistence messaging persistence,graph,messaging,objects,security,swagger-ui,telemetry,grpc; do
     case "$features" in
       default|persistence|messaging) name="chart-$features" ;;
       *) name=chart-all ;;
@@ -383,6 +406,20 @@ test-chart:
     expect 'select(.kind == "HTTPRoute") | .spec.rules[0].backendRefs[0].port' 8000
     expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.management.address' '[::]:8081'
     expect 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "$name:0.1.0"
+
+    # gRPC (ADR-021) on the API port takes HTTP/2 to the pod; on a port of its own, a
+    # `grpc` container and Service port that the route does not publish.
+    if [ "$name" = chart-all ]; then
+      expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
+        "http=kubernetes.io/h2c,management="
+      render grpc-port --set grpc.port=50051
+      expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
+        "http=,management=,grpc=kubernetes.io/h2c"
+      expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.grpc.address' '[::]:50051'
+      expect 'select(.kind == "Deployment") | [.spec.template.spec.containers[0].ports[].name] | join(",")' http,management,grpc
+      expect 'select(.kind == "NetworkPolicy") | [.spec.ingress[0].ports[].port] | join(",")' http,grpc
+      expect 'select(.kind == "HTTPRoute") | .spec.rules[0].backendRefs[0].port' 8000
+    fi
 
     render ingress --set route.kind=ingress --set 'route.hostnames={api.example.com}'
     expect '[select(.kind == "Ingress" or .kind == "HTTPRoute") | .kind] | join(" ")' Ingress
@@ -429,6 +466,14 @@ test-chart:
       "https svc-$name-tls svc-$name.apps.svc"
     expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
       "http=https,management=https"
+
+    if [ "$name" = chart-all ]; then
+      render listeners-grpc "${listeners[@]}" --set grpc.port=50051
+      expect 'select(.kind == "Service") | [.spec.ports[] | .name + "=" + (.appProtocol // "")] | join(",")' \
+        "http=https,management=https,grpc=https"
+      expect 'select(.kind == "ConfigMap") | .data["config.yaml"] | from_yaml | .server.grpc.tls | [.cert, .key] | join(" ")' \
+        "/etc/tls/server/tls.crt /etc/tls/server/tls.key"
+    fi
 
     # From Secrets of your own, without TLS on the management port, and the API's
     # client CA from a ConfigMap.
@@ -896,7 +941,7 @@ test-postgres:
   # The example's end-to-end suite, with its notes in Postgres instead of memory, then
   # with their events going through the outbox to the bus.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
-      cargo test -p jenny --features server,persistence --example basic
+      cargo test -p jenny --features server,persistence,grpc --example basic
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
       cargo test -p jenny --features server,persistence,messaging --example basic
@@ -904,8 +949,9 @@ test-postgres:
   # security tests, which use ids of their own; the others list every note in the
   # table, and these leave notes behind, so this goes last.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
-      cargo test -p jenny --features server,persistence,security --example basic -- \
-      a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links
+      cargo test -p jenny --features server,persistence,security,grpc --example basic -- \
+      a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links \
+      a_grpc_method
 
 # The NATS tests read `JENNY_TEST_NATS_URL` and skip without it (fail, under CI). This
 # gives them one: a disposable NATS with JetStream on a free port, removed on exit. And
@@ -947,8 +993,9 @@ test-nats:
   # With `security` too: profiles, scopes and policy links in buckets beside the notes (the security
   # tests only, as for Postgres).
   JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" JENNY__MESSAGING__NAMESPACE="example-sec-$$" \
-      cargo test -p jenny --features server,messaging,security --example basic -- \
-      a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links
+      cargo test -p jenny --features server,messaging,security,grpc --example basic -- \
+      a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links \
+      a_grpc_method
 
 # The graph tests read `JENNY_TEST_AGE_URL` and skip without it (fail, under CI). This
 # gives them one, twice: Postgres 18 with Apache AGE preloaded, as the image ships it,

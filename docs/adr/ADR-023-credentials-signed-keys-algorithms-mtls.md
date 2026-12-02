@@ -259,8 +259,10 @@ connected.
 means "the transport verified this". `jenny-rest`'s `Authentication` layer uses it only
 when the request has no `Authorization` header: a header always wins, and a malformed one
 is still refused rather than falling back to the certificate
-(`credentials_from_request`; after #18 the lifting is protocol-neutral code in
-`jenny-core` that REST and gRPC both call, ADR-021 Decisions, 8).
+(`credentials_from_request`). Since #18 the lifting is `jenny_core::credentials::lift`,
+protocol-neutral code with no `http` types that REST's `credentials_from_request` and
+gRPC both call, with `ForwardedClientCertificates` and the header constants beside it
+(ADR-021 Decisions, 8).
 `AuthenticationConfig::with_certificates_enabled(
 CertificateAuthConfig)` turns it into a principal: the id from `principal_id`
 (`uri_san_or_common_name`, the default, so a SPIFFE id; or `uri_san`, `dns_san`,
@@ -280,13 +282,14 @@ behind `Authentication::optional` too, a connection presenting a certificate and
 header gets 401.
 
 Forwarded certificates, as built (`server.forwarded_client_cert`,
-`jenny_rest::security::ForwardedClientCertificates`): `enabled` (default `false`),
+`jenny_core::credentials::ForwardedClientCertificates`, re-exported by `jenny_rest::security`): `enabled` (default `false`),
 `format: xfcc | nginx` (default `xfcc`), `header` (default `x-forwarded-client-cert`
 or `ssl-client-cert` by format) and `trusted_proxies` (IPs or CIDRs; enabled with none,
 an entry that parses as neither, or a bad header name stops `bind` before any backend;
 unknown keys are refused). `jenny-server` puts the connection's peer address into every
 request as axum's `ConnectInfo<SocketAddr>` on both listeners (plain and TLS), and the
-built `ForwardedClientCertificates` as an extension on the API listener only. The
+built `ForwardedClientCertificates` as an extension on the API listener, and on gRPC's own listener (`server.grpc.address`,
+ADR-021), never on the management listener. The
 peer is the TCP connection's, never `X-Forwarded-For` or `Forwarded`; an IPv4-mapped
 IPv6 peer counts as its IPv4 address. `credentials_from_request` checks the header
 first, before the `Authorization` header: from a peer outside `trusted_proxies`, or

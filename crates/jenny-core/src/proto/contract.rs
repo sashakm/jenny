@@ -5,11 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display, Write as _};
 use std::path::Path;
 
-use super::descriptor::{EnumDescriptor, FieldType, Label, MessageDescriptor};
+use super::descriptor::{EnumDescriptor, FieldType, Label, MessageDescriptor, ServiceDescriptor};
 use super::{ProtoEnum, ProtoMessage};
 
-/// The messages and enums of one protobuf package, registered explicitly, as OpenAPI
-/// schemas are.
+/// The messages, enums and services of one protobuf package, registered explicitly, as
+/// OpenAPI schemas are.
+///
+/// Services come from the gRPC adapter's builders (`jenny_grpc::GrpcRoutes`), which
+/// register a [`ServiceDescriptor`] per service; their request and response types must
+/// have been registered as messages first.
 ///
 /// The package is set here, in code, and never in configuration: the committed file
 /// must not change with the deployment (ADR-021, Decisions 2).
@@ -18,7 +22,20 @@ pub struct ProtoContract {
     package: String,
     messages: BTreeMap<&'static str, &'static MessageDescriptor>,
     enums: BTreeMap<&'static str, &'static EnumDescriptor>,
+    services: BTreeMap<String, ServiceDescriptor>,
 }
+
+/// Why a [`ServiceDescriptor`] does not fit a [`ProtoContract`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractError(String);
+
+impl Display for ContractError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ContractError {}
 
 impl ProtoContract {
     /// An empty contract for `package`, such as `"notes.v1"`.
@@ -27,6 +44,7 @@ impl ProtoContract {
             package: package.into(),
             messages: BTreeMap::new(),
             enums: BTreeMap::new(),
+            services: BTreeMap::new(),
         }
     }
 
@@ -54,9 +72,81 @@ impl ProtoContract {
         self
     }
 
+    /// Add a gRPC service. It must sit in this package, and its methods' request and
+    /// response messages must have been registered with [`message`](Self::message):
+    /// the contract is the explicit list of what the service exposes (ADR-021,
+    /// Decisions 3), and a type that slipped past it would be a message no committed
+    /// `.proto` describes.
+    ///
+    /// Fails on a service of another package, a type missing from the contract, a
+    /// service registered twice, or a method declared twice.
+    pub fn try_service(mut self, service: ServiceDescriptor) -> Result<Self, ContractError> {
+        let fail = |message: String| Err(ContractError(message));
+        if service.package() != self.package {
+            return fail(format!(
+                "the gRPC service `{}` is not in the contract's package `{}`",
+                service.name, self.package
+            ));
+        }
+        if self.services.contains_key(&service.name) {
+            return fail(format!(
+                "the gRPC service `{}` is registered twice",
+                service.name
+            ));
+        }
+        let mut names = BTreeSet::new();
+        for method in &service.methods {
+            if !names.insert(method.name.as_str()) {
+                return fail(format!(
+                    "`{}` declares the method `{}` twice",
+                    service.name, method.name
+                ));
+            }
+            for (role, message) in [("request", method.input), ("response", method.output)] {
+                match self.messages.get(message.name) {
+                    Some(known) if std::ptr::eq(*known, message) => {}
+                    _ => {
+                        return fail(format!(
+                            "the {role} type `{}` of `/{}/{}` is not in the contract of `{}`: \
+                             register it with `.message::<{}>()`",
+                            message.name, service.name, method.name, self.package, message.name
+                        ));
+                    }
+                }
+            }
+        }
+        self.services.insert(service.name.clone(), service);
+        Ok(self)
+    }
+
+    /// [`try_service`](Self::try_service), for a test.
+    ///
+    /// # Panics
+    ///
+    /// When `try_service` fails.
+    pub fn service(self, service: ServiceDescriptor) -> Self {
+        self.try_service(service)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
     /// The package name.
     pub fn package(&self) -> &str {
         &self.package
+    }
+
+    /// Every registered message, by name.
+    pub fn messages(&self) -> impl Iterator<Item = &'static MessageDescriptor> + '_ {
+        self.messages.values().copied()
+    }
+
+    /// Every registered enum, by name.
+    pub fn enums(&self) -> impl Iterator<Item = &'static EnumDescriptor> + '_ {
+        self.enums.values().copied()
+    }
+
+    /// Every registered service, by name.
+    pub fn services(&self) -> impl Iterator<Item = &ServiceDescriptor> + '_ {
+        self.services.values()
     }
 
     fn add_message(&mut self, descriptor: &'static MessageDescriptor) {
@@ -165,14 +255,19 @@ impl ProtoContract {
                 Definition::Enum(descriptor) => render_enum(&mut out, descriptor),
             }
         }
+        for service in self.services.values() {
+            out.push('\n');
+            render_service(&mut out, service);
+        }
         out
     }
 
     /// Compare with a file [`render`](Self::render) wrote earlier, as `buf breaking`
     /// does: changing a field's number, type, label or names, removing a field or enum
     /// value without reserving both its number and its name, reusing a reserved number or name, dropping
-    /// a reservation, or removing a message or enum breaks the contract. Adding fields,
-    /// messages, enums and enum values does not.
+    /// a reservation, removing a message, enum, service or method, or changing a
+    /// method's request or response type or streaming breaks the contract. Adding
+    /// fields, messages, enums, enum values, services and methods does not.
     ///
     /// Only files `render` wrote are understood; this is not a `.proto` parser.
     pub fn check_compatible(&self, committed: &str) -> Result<(), Incompatible> {
@@ -365,6 +460,27 @@ fn render_enum(out: &mut String, descriptor: &EnumDescriptor) {
     out.push_str("}\n");
 }
 
+fn render_service(out: &mut String, service: &ServiceDescriptor) {
+    let doc: Vec<&str> = service.doc.iter().map(String::as_str).collect();
+    render_doc(out, "", &doc);
+    let _ = writeln!(out, "service {} {{", service.short_name());
+    let mut methods: Vec<_> = service.methods.iter().collect();
+    methods.sort_by(|a, b| a.name.cmp(&b.name));
+    for method in methods {
+        let stream = |streaming: bool| if streaming { "stream " } else { "" };
+        let _ = writeln!(
+            out,
+            "  rpc {}({}{}) returns ({}{});",
+            method.name,
+            stream(method.client_streaming),
+            method.input.name,
+            stream(method.server_streaming),
+            method.output.name
+        );
+    }
+    out.push_str("}\n");
+}
+
 // Reading a rendered file back, for the comparison.
 
 #[derive(Debug, Default)]
@@ -372,6 +488,9 @@ struct File {
     package: String,
     messages: BTreeMap<String, Message>,
     enums: BTreeMap<String, Enum>,
+    /// Each service's methods, by name, with their signature as written:
+    /// `(NoteId) returns (stream Note)`.
+    services: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Default)]
@@ -401,6 +520,7 @@ enum Block {
     Message(String),
     Oneof(String, String),
     Enum(String),
+    Service(String),
 }
 
 fn parse(text: &str) -> Result<File, String> {
@@ -430,6 +550,14 @@ fn parse(text: &str) -> Result<File, String> {
             }
             file.enums.insert(name.clone(), Enum::default());
             stack.push(Block::Enum(name));
+            continue;
+        }
+        if let Some(name) = block_name(line, "service ") {
+            if !stack.is_empty() {
+                return Err(at("nested service"));
+            }
+            file.services.insert(name.clone(), BTreeMap::new());
+            stack.push(Block::Service(name));
             continue;
         }
         if let Some(name) = block_name(line, "oneof ") {
@@ -471,6 +599,16 @@ fn parse(text: &str) -> Result<File, String> {
                     let (number, field) = parse_field(statement, oneof).map_err(|p| at(&p))?;
                     target.fields.insert(number, field);
                 }
+            }
+            Some(Block::Service(name)) => {
+                let (method, signature) = statement
+                    .strip_prefix("rpc ")
+                    .and_then(|rpc| rpc.split_once('('))
+                    .ok_or_else(|| at("expected `rpc Name(…) returns (…)`"))?;
+                file.services
+                    .get_mut(name)
+                    .expect("opened with its block")
+                    .insert(method.trim().to_string(), format!("({}", signature.trim()));
             }
             Some(Block::Enum(name)) => {
                 let target = file.enums.get_mut(name).expect("opened with its block");
@@ -599,6 +737,21 @@ fn compare(old: &File, new: &File) -> Vec<String> {
         match new.enums.get(name) {
             None => problems.push(format!("enum {name} was removed")),
             Some(new_enum) => compare_enum(name, old_enum, new_enum, &mut problems),
+        }
+    }
+    for (name, old_methods) in &old.services {
+        let Some(new_methods) = new.services.get(name) else {
+            problems.push(format!("service {name} was removed"));
+            continue;
+        };
+        for (method, signature) in old_methods {
+            match new_methods.get(method) {
+                None => problems.push(format!("method {name}.{method} was removed")),
+                Some(now) if now != signature => problems.push(format!(
+                    "method {name}.{method} changed from `{signature}` to `{now}`"
+                )),
+                Some(_) => {}
+            }
         }
     }
     problems
@@ -749,5 +902,138 @@ mod tests {
     fn an_unreadable_file_says_where() {
         let problem = parse("syntax = \"proto3\";\nmessage A {\n  what\n}\n").unwrap_err();
         assert!(problem.starts_with("line 3"), "{problem}");
+    }
+
+    use crate::proto::descriptor::{FieldDescriptor, MethodDescriptor, Scalar};
+
+    static ID_FIELDS: [FieldDescriptor; 1] = [FieldDescriptor {
+        name: "id",
+        json_name: "id",
+        number: 1,
+        label: Label::Singular,
+        ty: FieldType::Scalar(Scalar::String),
+        doc: &[],
+    }];
+    static NOTE_ID: MessageDescriptor = MessageDescriptor {
+        name: "NoteId",
+        doc: &[],
+        fields: &ID_FIELDS,
+        oneof: None,
+        reserved_numbers: &[],
+        reserved_names: &[],
+    };
+    static NOTE: MessageDescriptor = MessageDescriptor {
+        name: "Note",
+        doc: &[],
+        fields: &ID_FIELDS,
+        oneof: None,
+        reserved_numbers: &[],
+        reserved_names: &[],
+    };
+
+    fn method(name: &str, output: &'static MessageDescriptor, stream: bool) -> MethodDescriptor {
+        MethodDescriptor {
+            name: name.to_string(),
+            input: &NOTE_ID,
+            output,
+            client_streaming: false,
+            server_streaming: stream,
+        }
+    }
+
+    fn contract(methods: Vec<MethodDescriptor>) -> ProtoContract {
+        let mut contract = ProtoContract::new("notes.v1");
+        contract.add_message(&NOTE_ID);
+        contract.add_message(&NOTE);
+        contract.service(ServiceDescriptor {
+            name: "notes.v1.Notes".to_string(),
+            doc: vec!["Notes over gRPC.".to_string()],
+            methods,
+        })
+    }
+
+    #[test]
+    fn services_render_with_their_methods_sorted_and_streams_marked() {
+        let rendered = contract(vec![
+            method("Watch", &NOTE, true),
+            method("Get", &NOTE, false),
+        ])
+        .render();
+        assert!(
+            rendered.ends_with(
+                "\n// Notes over gRPC.\nservice Notes {\n  \
+                 rpc Get(NoteId) returns (Note);\n  \
+                 rpc Watch(NoteId) returns (stream Note);\n}\n"
+            ),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn removing_or_changing_a_method_breaks_and_adding_one_does_not() {
+        let committed = contract(vec![
+            method("Get", &NOTE, false),
+            method("Watch", &NOTE, true),
+        ])
+        .render();
+        let added = contract(vec![
+            method("Get", &NOTE, false),
+            method("Watch", &NOTE, true),
+            method("Peek", &NOTE_ID, false),
+        ]);
+        assert_eq!(added.check_compatible(&committed), Ok(()));
+
+        let changed = contract(vec![
+            method("Get", &NOTE_ID, false),
+            method("Watch", &NOTE, false),
+        ]);
+        let problems = changed.check_compatible(&committed).unwrap_err().problems;
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("Notes.Get changed"), "{problems:?}");
+
+        let removed = contract(vec![method("Get", &NOTE, false)]);
+        let problems = removed.check_compatible(&committed).unwrap_err().problems;
+        assert_eq!(problems, ["method Notes.Watch was removed"]);
+
+        let mut gone = ProtoContract::new("notes.v1");
+        gone.add_message(&NOTE_ID);
+        gone.add_message(&NOTE);
+        let problems = gone.check_compatible(&committed).unwrap_err().problems;
+        assert_eq!(problems, ["service Notes was removed"]);
+    }
+
+    #[test]
+    fn a_service_outside_the_package_or_with_unregistered_types_is_refused() {
+        let mut only_ids = ProtoContract::new("notes.v1");
+        only_ids.add_message(&NOTE_ID);
+        let service = |name: &str, methods| ServiceDescriptor {
+            name: name.to_string(),
+            doc: Vec::new(),
+            methods,
+        };
+        let error = only_ids
+            .clone()
+            .try_service(service("other.v1.Notes", vec![]))
+            .unwrap_err();
+        assert!(error.to_string().contains("not in the contract's package"));
+        let error = only_ids
+            .clone()
+            .try_service(service("notes.v1.Notes", vec![method("Get", &NOTE, false)]))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("response type `Note`"),
+            "{error}"
+        );
+        let error = contract(vec![])
+            .try_service(service(
+                "notes.v1.Other",
+                vec![method("Get", &NOTE, false), method("Get", &NOTE, false)],
+            ))
+            .unwrap_err();
+        assert!(error.to_string().contains("twice"), "{error}");
+        let error = contract(vec![])
+            .try_service(service("notes.v1.Notes", vec![]))
+            .unwrap_err();
+        assert!(error.to_string().contains("registered twice"), "{error}");
     }
 }

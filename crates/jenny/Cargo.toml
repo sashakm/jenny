@@ -19,6 +19,7 @@ jenny-security = { workspace = true, optional = true }
 jenny-messaging = { workspace = true, optional = true }
 jenny-objects = { workspace = true, optional = true }
 jenny-rest = { workspace = true, optional = true }
+jenny-grpc = { workspace = true, optional = true }
 jenny-server = { workspace = true, optional = true }
 
 [features]
@@ -51,13 +52,17 @@ openapi = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi
 # message descriptor, and `jenny::proto::ProtoContract` renders and checks the `.proto`;
 # with `rest`, `jenny::rest::Body` also reads and writes `application/protobuf`.
 protobuf = ["jenny-macros/protobuf", "jenny-core/protobuf", "jenny-rest?/protobuf"]
+# The gRPC driving adapter (ADR-021): `jenny::grpc::GrpcRoutes` services over the same
+# DTOs, served by the runtime beside REST or on `server.grpc.address`, with
+# `grpc.health.v1` and reflection. Implies `protobuf` and `server`.
+grpc = ["dep:jenny-grpc", "protobuf", "server", "jenny-server/grpc"]
 # A browsable Swagger UI, assets compiled in.
 swagger-ui = ["openapi", "jenny-server?/swagger-ui"]
 # Telemetry backends, started by the server runtime (so they imply it).
 telemetry-otlp = ["server", "jenny-server/telemetry-otlp"]
 telemetry-prometheus = ["server", "jenny-server/telemetry-prometheus"]
 # Everything.
-full = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi", "protobuf"]
+full = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi", "protobuf", "grpc"]
 
 [dev-dependencies]
 anyhow = { workspace = true }
@@ -80,6 +85,13 @@ tracing = { workspace = true }
 trybuild = { workspace = true }
 utoipa = { workspace = true }
 uuid = { workspace = true }
+# The example test's gRPC client: tonic's client over an h2c connection, no generated code.
+http = { workspace = true }
+hyper = { workspace = true, features = ["client", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tower = { workspace = true }
 
 [[example]]
 name = "basic"

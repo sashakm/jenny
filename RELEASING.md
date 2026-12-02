@@ -19,8 +19,9 @@ whether the pushed commit belongs to a merged PR from a `release-plz-` branch, w
 the test release-plz itself applies with `release_always = false`. On any other push the
 release job is skipped.
 
-All ten crates (`jenny`, `jenny-core`, `jenny-macros`, `jenny-rest`, `jenny-server`,
-`jenny-messaging`, `jenny-persistence`, `jenny-objects`, `jenny-security`, `cargo-jenny`)
+All eleven crates (`jenny`, `jenny-core`, `jenny-macros`, `jenny-rest`, `jenny-grpc`,
+`jenny-server`, `jenny-messaging`, `jenny-persistence`, `jenny-objects`, `jenny-security`,
+`cargo-jenny`)
 share one version,
 `[workspace.package] version` in `Cargo.toml`. They are released together, even when only
 one of them changed (ADR-002).
@@ -64,7 +65,7 @@ commit, or squash-merge PRs under a conventional title that carries the `!`.
       store it as the `CARGO_REGISTRY_TOKEN` repository secret.
    2. Uncomment the `CARGO_REGISTRY_TOKEN` line in the `release` job.
    3. Merge the release PR for `0.1.0`.
-5. **Switch to trusted publishing.** For each of the ten crates on crates.io: Settings →
+5. **Switch to trusted publishing.** For each of the eleven crates on crates.io: Settings →
    Trusted Publishing → add GitHub, repository `sashakm/jenny`, workflow
    `release-plz.yml`, environment `release`. Then delete the `CARGO_REGISTRY_TOKEN`
    secret, comment the line out again, and revoke the token. From then on the job

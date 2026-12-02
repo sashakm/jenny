@@ -18,8 +18,8 @@ eventually reaches is a query language. That is the whole problem this ADR is ab
 ### One vocabulary, in the core
 
 `Criteria` — a `Page`, a list of `Sort`s and a list of `Filter`s — lives in
-`jenny_core::domain::query`, not in the REST adapter. A gRPC adapter would produce the
-identical thing, and a repository should accept it once rather than once per transport.
+`jenny_core::domain::query`, not in the REST adapter. The gRPC adapter produces the
+identical thing (`jenny_grpc::listing`, through the core parser `Criteria::from_params`), and a repository should accept it once rather than once per transport.
 
 ### The wire spelling
 
@@ -79,8 +79,8 @@ the right question to be asked; the documentation answers it where the wrapper a
 ### Every listing is paged, in a total order
 
 A `Page` without a size is `DEFAULT_PAGE_SIZE` (50) entries, and no size exceeds
-`MAX_PAGE_SIZE` (1000); the REST parser answers a `page_size` outside `1..=1000` with
-400 rather than silently clamping it. `SqlCriteria` therefore always emits `LIMIT` and
+`MAX_PAGE_SIZE` (1000); the core parser (`Criteria::from_query`, `from_params`), which REST and gRPC both call,
+answers a `page_size` outside `1..=1000` with 400 (`INVALID_ARGUMENT` over gRPC) rather than silently clamping it. `SqlCriteria` therefore always emits `LIMIT` and
 `OFFSET`. An unbounded default would turn a growing table into a full scan per request,
 shipped over the wire.
 

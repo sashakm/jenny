@@ -5,6 +5,7 @@
 //! application/     use cases — orchestration, and nothing else
 //! adapter/
 //!   inbound/rest   HTTP in: DTOs, TryFrom, status codes
+//!   inbound/grpc   gRPC in, with the `grpc` feature: the same use cases, on the same port
 //!   inbound/events events in, from the bus and JetStream, as System[basic-example/events]
 //!   inbound/tasks  the clock in: a scheduled task, as System[basic-example/tasks]
 //!   outbound/      the driven side: an event publisher and the links between notes
@@ -160,6 +161,17 @@
 //! curl -X POST localhost:8000/api/notes/$ID/archive   # 409, already archived
 //! curl -X POST localhost:8000/api/notes -H 'content-type: application/json' \
 //!   -d '{"title": "  "}'                              # 400, title must not be empty
+//! ```
+//!
+//! With the `grpc` feature the same notes answer gRPC on the same port (`adapter::inbound::grpc`,
+//! ADR-021). With `JENNY__SERVER__ENDPOINTS__GRPC_REFLECTION__ENABLED=true`, `grpcurl`
+//! finds the service by itself:
+//!
+//! ```sh
+//! grpcurl -plaintext localhost:8000 list
+//! grpcurl -plaintext -d "{\"id\": \"$ID\"}" localhost:8000 notes.v1.Notes/Get
+//! grpcurl -plaintext -d "{\"id\": \"$ID\", \"title\": \"Shopping\", \"expected_version\": 1}" \
+//!   localhost:8000 notes.v1.Notes/Update        # FAILED_PRECONDITION once it moved on
 //! ```
 
 mod adapter;
@@ -454,12 +466,18 @@ fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
     // It accepts JSON Patch, so every route with a GET and a PUT also answers PATCH,
     // derived from those two. Drop that line and the adapter is plainly
     // representational: PUT replaces, PATCH is 405.
+    #[cfg(feature = "grpc")]
+    let grpc_notes = notes.clone();
     let rest = RestAdapter::new("my-notes")?
         .describe("Note taking")
         .accept_json_patch()?
         .mount(adapter::inbound::rest::routes(notes))?;
     // Layered after mounting, and the authorization layer first, so it runs inside
     // authentication and sees the principal.
+    #[cfg(all(feature = "security", feature = "grpc"))]
+    let grpc_gate = security
+        .as_ref()
+        .map(|gate| (gate.authenticator.clone(), gate.authorizer.clone()));
     #[cfg(feature = "security")]
     let rest = match security {
         Some(gate) => {
@@ -473,6 +491,26 @@ fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
                 ))
         }
         None => rest,
+    };
+
+    #[cfg(feature = "grpc")]
+    let server = {
+        // The same adapter and resource names as the REST routes: one `Resource` entity,
+        // so one Cedar policy, for both protocols. Served on the API's port, routed by
+        // `content-type: application/grpc`, unless `server.grpc.address` is set.
+        let grpc = jenny::grpc::GrpcAdapter::new("my-notes")?
+            .contract(adapter::inbound::grpc::contract())
+            .mount("notes", adapter::inbound::grpc::service(grpc_notes))?;
+        #[cfg(feature = "security")]
+        let grpc = match grpc_gate {
+            Some((authenticator, authorizer)) => grpc
+                .authenticate(jenny::grpc::security::Authentication::required(
+                    authenticator,
+                ))
+                .authorize(jenny::grpc::security::Authorization::new(authorizer)),
+            None => grpc,
+        };
+        server.register_grpc(grpc)?
     };
 
     server.register(rest)

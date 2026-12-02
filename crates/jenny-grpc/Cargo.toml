@@ -1,0 +1,44 @@
+[package]
+name = "jenny-grpc"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "The gRPC driving adapter of the jenny framework, on tonic, without generated code"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
+jenny-core = { workspace = true, features = ["protobuf"] }
+percent-encoding = { workspace = true }
+prost = { workspace = true, features = ["derive"] }
+prost-types = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tonic-types = { workspace = true }
+tower = { workspace = true, features = ["util"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+jenny-macros = { workspace = true, features = ["protobuf"] }
+serde = { workspace = true }
+# `#[derive(Dto)]` emits `::utoipa` impls when anything turns on `jenny-macros/openapi`.
+utoipa = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+tower = { workspace = true, features = ["util"] }
+tracing-subscriber = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true

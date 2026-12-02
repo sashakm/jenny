@@ -12,10 +12,16 @@ spec:
   # Ingress only: what the service connects to is the cluster's business.
   policyTypes: [Ingress]
   ingress:
-    # The API port, from whatever networkPolicy.apiFrom allows (empty: from anywhere).
+    # The API port (and gRPC's, when it has one), from whatever networkPolicy.apiFrom
+    # allows (empty: from anywhere).
     - ports:
         - port: http
           protocol: TCP
+        {{- if include "jenny.grpcPort" . }}
+        # gRPC's own port faces the same callers.
+        - port: grpc
+          protocol: TCP
+        {{- end }}
       {{- with .Values.networkPolicy.apiFrom }}
       from:
         {{- toYaml . | nindent 8 }}

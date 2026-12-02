@@ -95,7 +95,20 @@ server:
   #     auth:
   #       username: prometheus
   #       password: change-me
-
+{{#if grpc}}
+  # gRPC (ADR-021) shares `address`: a request whose content-type is application/grpc
+  # goes to the gRPC services, over HTTP/2 (h2c here, ALPN h2 with `tls`). A port of its
+  # own, for load balancers that need one, with TLS of its own (the API's then answers
+  # the services UNIMPLEMENTED):
+  # grpc:
+  #   address: "[::]:50051"
+  #   tls: { cert: /etc/tls/tls.crt, key: /etc/tls/tls.key }
+  #   max_message_size: 4194304   # bytes; defaults to body_limit
+  # gRPC's groups choose a listener (api | management | grpc) but no path:
+  # endpoints:
+  #   grpc_health: { listener: api }        # grpc.health.v1; on, placed like probes
+  #   grpc_reflection: { enabled: true }    # for grpcurl; off by default
+{{/if}}
 telemetry:
   # service_name and service_version default to the ones above; set them here to
   # rename the service in telemetry only.

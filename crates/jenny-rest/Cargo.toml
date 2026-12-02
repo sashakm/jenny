@@ -16,14 +16,9 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
-form_urlencoded = { workspace = true }
 http = { workspace = true }
-# The trusted proxies of forwarded client certificates, as CIDRs.
-ipnet = { workspace = true }
 jenny-core = { workspace = true }
 json-patch = { workspace = true }
-# Forwarded client certificates arrive URL-encoded.
-percent-encoding = { workspace = true }
 serde = { workspace = true }
 serde_ignored = { workspace = true }
 serde_json = { workspace = true }
@@ -51,6 +46,8 @@ jenny-security = { workspace = true }
 # Test bodies that are protobuf messages with or without the feature.
 prost = { workspace = true, features = ["derive"] }
 tower = { workspace = true, features = ["util"] }
+# Forwarded client certificates in the tests arrive URL-encoded.
+percent-encoding = { workspace = true }
 
 # Everything is feature-gated, so docs.rs would otherwise show next to nothing.
 [package.metadata.docs.rs]

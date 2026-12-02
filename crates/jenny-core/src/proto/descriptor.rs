@@ -173,3 +173,69 @@ impl FieldType {
         matches!(self, FieldType::Message(_) | FieldType::WellKnown(_))
     }
 }
+
+/// A gRPC service, as a driving adapter's builder (`jenny_grpc::GrpcRoutes`) registers it
+/// into a [`ProtoContract`](super::ProtoContract), so the rendered `.proto` contains it.
+///
+/// Built at runtime, unlike the message descriptors: the methods come from code, not
+/// from a derive.
+#[derive(Clone, Debug)]
+pub struct ServiceDescriptor {
+    /// The full name, `<package>.<Service>`: `notes.v1.Notes`.
+    pub name: String,
+    /// Doc comment lines, rendered above the service.
+    pub doc: Vec<String>,
+    /// Every method, in the order they were declared.
+    pub methods: Vec<MethodDescriptor>,
+}
+
+/// One method of a [`ServiceDescriptor`].
+#[derive(Clone, Debug)]
+pub struct MethodDescriptor {
+    /// The method's name in the service: `Get`.
+    pub name: String,
+    /// The request message.
+    pub input: &'static MessageDescriptor,
+    /// The response message, or each message of a response stream.
+    pub output: &'static MessageDescriptor,
+    pub client_streaming: bool,
+    pub server_streaming: bool,
+}
+
+impl ServiceDescriptor {
+    /// A service with no methods yet. `name` is the full name, package included.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            doc: Vec::new(),
+            methods: Vec::new(),
+        }
+    }
+
+    /// The package part of the name: `notes.v1` of `notes.v1.Notes`, empty without one.
+    pub fn package(&self) -> &str {
+        self.name
+            .rsplit_once('.')
+            .map_or("", |(package, _)| package)
+    }
+
+    /// The name inside the package: `Notes`.
+    pub fn short_name(&self) -> &str {
+        self.name
+            .rsplit_once('.')
+            .map_or(&self.name, |(_, name)| name)
+    }
+
+    /// The method named `name`, if there is one.
+    pub fn method(&self, name: &str) -> Option<&MethodDescriptor> {
+        self.methods.iter().find(|method| method.name == name)
+    }
+}
+
+impl MethodDescriptor {
+    /// The method's path on the wire, `/<package>.<Service>/<Method>`, which is also the
+    /// action Cedar is asked about (ADR-021, Decisions 9).
+    pub fn path(&self, service: &ServiceDescriptor) -> String {
+        format!("/{}/{}", service.name, self.name)
+    }
+}

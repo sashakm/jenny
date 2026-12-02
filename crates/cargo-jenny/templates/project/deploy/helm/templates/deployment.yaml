@@ -73,6 +73,11 @@ spec:
               containerPort: {{ .Values.ports.management }}
               protocol: TCP
             {{- end }}
+            {{- with include "jenny.grpcPort" . }}
+            - name: grpc
+              containerPort: {{ . }}
+              protocol: TCP
+            {{- end }}
           {{- if or $postgresUrl $trust .Values.extraEnv }}
           env:
             {{- with $postgresUrl }}

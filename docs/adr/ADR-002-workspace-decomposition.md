@@ -19,8 +19,9 @@ rather than along topics.
 
 | Crate | Ring | Contains |
 |---|---|---|
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `DomainEvent`, `Changes`, `Validate`, `Principal`, `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Label`, `Criteria`; `Store`/`StoreExt`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`), `Context` and its inbound extensions, `PrincipalKind`, `EventPublisher`, `Authenticator`, `Authorizer`, `Lease`/`HeldLease`/`TaskLease`, `Profile` and `Profiles` with `StoreProfiles` over any store, `Scope`, `Membership` and `Scopes` with `StoreScopes` over any two stores, the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` and `PolicyLinks` with `StorePolicyLinks` over any store, `DelegableTemplates`, the `Delegation` use cases; `Memory`, `Queryable`, `Blobs`, `MemoryBlobs`, `MemoryLease`; tasks; `service!()` |
+| `jenny-core` | domain + ports | the credential lifting both driving adapters call (`credentials`) and the listing parser (`Criteria::from_query`, ADR-021), `Aggregate`, `DomainError`, `DomainEvent`, `Changes`, `Validate`, `Principal`, `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Label`, `Criteria`; `Store`/`StoreExt`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`), `Context` and its inbound extensions, `PrincipalKind`, `EventPublisher`, `Authenticator`, `Authorizer`, `Lease`/`HeldLease`/`TaskLease`, `Profile` and `Profiles` with `StoreProfiles` over any store, `Scope`, `Membership` and `Scopes` with `StoreScopes` over any two stores, the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` and `PolicyLinks` with `StorePolicyLinks` over any store, `DelegableTemplates`, the `Delegation` use cases; `Memory`, `Queryable`, `Blobs`, `MemoryBlobs`, `MemoryLease`; tasks; `service!()` |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter` (plain or JSON Patch mode), `Routes`, `Body` (JSON, and binary protobuf with `protobuf`; bound `Wire`), `Problem`, `Ctx`, `Versioned`/`IfMatch`, auth and CORS layers |
+| `jenny-grpc` | driving adapter | tonic's server side and codec over the DTOs, no generated code: `GrpcRoutes`, `GrpcAdapter`, `GrpcRouter`, `GrpcError`, health and reflection (ADR-021) |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter`, the `inbound` dispatch core and `consumer::JetStreamConsumer` (driving), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: the pool, `PgDocuments` and `PgTable` stores, `PgLease`, the outbox and its relay, criteria to SQL, Apache AGE graphs (feature `graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: the `Blobs` port over `object_store` (S3 and compatibles, files, memory) |
@@ -37,6 +38,7 @@ jenny (facade)
 ├── jenny-core                      (always)
 ├── jenny-macros                    (always; proc-macro only)
 ├── jenny-rest        → jenny-core
+├── jenny-grpc        → jenny-core (with `protobuf`)
 ├── jenny-messaging   → jenny-core
 ├── jenny-persistence → jenny-core, jenny-macros
 ├── jenny-objects     → jenny-core
@@ -46,6 +48,7 @@ jenny (facade)
                        → jenny-persistence (feature `persistence`)
                        → jenny-objects     (feature `objects`)
                        → jenny-security    (feature `security`)
+                       → jenny-grpc        (feature `grpc`)
 
 cargo-jenny                         (standalone binary; depends on none of the above)
 ```
@@ -63,7 +66,9 @@ that, and both are load-bearing:
 
 `jenny-core` keeps a deliberately small dependency set — `tokio`, `tokio-util`,
 `futures`, `async-trait`, `serde`, `serde_json`, `json-patch`, `uuid`, `chrono`,
-`thiserror`, `anyhow`, `tracing`, `cron` and `bytes`, plus `prost` and `prost-types`
+`thiserror`, `anyhow`, `tracing`, `cron` and `bytes`; `form_urlencoded`, `base64`,
+`ipnet` and `percent-encoding` for the listing parser and the credential lifting, which
+are protocol-neutral parsing (ADR-021); plus `prost` and `prost-types`
 behind its `protobuf` feature (ADR-021). No web framework, no
 database driver, no broker client, and no exporter: telemetry setup (the OTel SDK,
 `tracing-subscriber`, the backends) lives in `jenny-server`, the only crate that starts it.
@@ -81,9 +86,10 @@ objects      = ["dep:jenny-objects", "jenny-server?/objects"]
 security     = ["dep:jenny-security", "jenny-server?/security"]
 openapi      = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]
 protobuf     = ["jenny-macros/protobuf", "jenny-core/protobuf", "jenny-rest?/protobuf"]   # ADR-021
+grpc         = ["dep:jenny-grpc", "protobuf", "server", "jenny-server/grpc"]   # ADR-021
 swagger-ui   = ["openapi", "jenny-server?/swagger-ui"]
 telemetry-otlp / telemetry-prometheus   # each implies `server` (telemetry-loki went with ADR-026)
-full         = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi", "protobuf"]
+full         = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi", "protobuf", "grpc"]
 ```
 
 Nothing is on by default. Compile time and binary size stay proportional to what a
@@ -123,12 +129,6 @@ crates behind it do. All of them are published, and all on the same version:
 because the facade needs them there, not as separate entry points, and their API is
 whatever the facade re-exports. One version also means `cargo-jenny` can scaffold
 against its own version number and be right.
-
-### Not created yet
-
-- **`jenny-grpc`.** The design is settled — ADR-005 chose axum precisely so a tonic
-  adapter can share middleware with REST — but nothing is built. It gets its own ADR
-  when work starts.
 
 ## Consequences
 

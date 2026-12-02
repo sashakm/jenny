@@ -21,6 +21,13 @@
 service_name: basic-example
 server:
   address: "[::]:8000"
+  # With the `grpc` feature the notes are served over gRPC on this port too, routed by
+  # `content-type: application/grpc` (ADR-021). `grpc.address` gives gRPC a port of its
+  # own; reflection, for `grpcurl`, is off until enabled.
+  # grpc:
+  #   address: "[::]:50051"
+  # endpoints:
+  #   grpc_reflection: { enabled: true }
 telemetry:
   logs:
     stdout: { format: pretty, level: info }  # pretty | compact | json; RUST_LOG replaces the level

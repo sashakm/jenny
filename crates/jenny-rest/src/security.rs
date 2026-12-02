@@ -1,17 +1,19 @@
 //! HTTP-side security: lifting credentials, gating requests, CORS.
 //!
 //! The split here follows the rule that authentication is per-protocol but
-//! verification is not. Getting a bearer token out of an `Authorization` header is an
-//! HTTP concern and lives in this module; deciding whether that token is genuine is an
-//! [`Authenticator`] implementation in a driven adapter. That is why these layers take
+//! verification is not. Getting a bearer token out of an `Authorization` header is the
+//! same for REST and gRPC, so it is [`jenny_core::credentials`], which this module wraps
+//! for HTTP; deciding whether that token is genuine is an [`Authenticator`]
+//! implementation in a driven adapter. That is why these layers take
 //! the *port* — swapping JWT verification for something else never touches this file.
 
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
-use axum::extract::{MatchedPath, Request};
+use axum::extract::{ConnectInfo, MatchedPath, Request};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -22,15 +24,14 @@ use tower::{Layer, Service};
 use tower_http::cors::{Any, CorsLayer};
 use tracing::debug;
 
+use jenny_core::credentials::{Connection, MISSING, Refusal};
 use jenny_core::domain::{AuthenticationError, ClientCertificate, Credentials, Principal};
 use jenny_core::port::outbound::{AccessRequest, Authenticator, Authorizer, Resource};
 
 use crate::adapter::RouteTable;
 use crate::problem::Problem;
 
-mod forwarded;
-
-pub use forwarded::{
+pub use jenny_core::credentials::{
     ForwardedCertificateFormat, ForwardedClientCertificates, NGINX_HEADER, NoTrustedProxies,
     XFCC_HEADER,
 };
@@ -42,52 +43,34 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// `Ok(None)` when there is no `Authorization` header at all. A header that is present
 /// but unusable (an unknown scheme, nothing after the scheme, more than one header) is
 /// an error, so a typo in a scheme name is never mistaken for an anonymous request.
-/// Scheme names are matched case-insensitively, as RFC 9110 requires.
+/// Scheme names are matched case-insensitively, as RFC 9110 requires. The HTTP wrapper
+/// of [`jenny_core::credentials::from_authorization`].
 pub fn credentials_from_headers(
     headers: &header::HeaderMap,
 ) -> Result<Option<Credentials>, AuthenticationError> {
-    let malformed = |reason: &str| {
-        AuthenticationError::unauthenticated(format!("malformed credentials: {reason}"))
-    };
-
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let Some(value) = values.next() else {
-        return Ok(None);
-    };
-    if values.next().is_some() {
-        return Err(malformed("more than one Authorization header"));
-    }
-    let (scheme, secret) = value
-        .to_str()
-        .ok()
-        .and_then(|value| value.trim().split_once(' '))
-        .map(|(scheme, secret)| (scheme, secret.trim()))
-        .filter(|(_, secret)| !secret.is_empty())
-        .ok_or_else(|| malformed("expected `<scheme> <credentials>`"))?;
-
-    if scheme.eq_ignore_ascii_case("bearer") {
-        Ok(Some(Credentials::JsonWebToken(secret.to_string())))
-    } else if scheme.eq_ignore_ascii_case("apikey") {
-        Ok(Some(Credentials::ApiKey(secret.to_string())))
-    } else {
-        Err(malformed("the scheme is neither Bearer nor ApiKey"))
-    }
+    jenny_core::credentials::from_authorization(
+        headers
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .map(|value| value.as_bytes()),
+    )
 }
 
 /// The credentials a request presents: its `Authorization` header, else the client
 /// certificate a trusted proxy forwarded, else the one its connection's TLS handshake
 /// verified.
 ///
-/// The verified certificate is the [`ClientCertificate`] in the request's extensions,
-/// which `jenny-server` puts there for every request on a connection whose client
-/// presented a chain its `client_ca` verified (`server.tls`, ADR-023). A forwarded one
-/// comes from the header that [`ForwardedClientCertificates`] in the extensions names,
-/// and only when the connection's peer (`ConnectInfo<SocketAddr>`, never
-/// `X-Forwarded-For`) is one of its trusted proxies; then the connection's own
-/// certificate, the proxy's, is not used. The header from any other peer, or either
-/// default header (`x-forwarded-client-cert`, `ssl-client-cert`) without a
-/// [`ForwardedClientCertificates`], is an error with a warning naming the peer: see
-/// [`ForwardedClientCertificates`].
+/// The HTTP wrapper of [`jenny_core::credentials::lift`], which gRPC calls too, so the
+/// rules are the same for both. The verified certificate is the [`ClientCertificate`] in
+/// the request's extensions, which `jenny-server` puts there for every request on a
+/// connection whose client presented a chain its `client_ca` verified (`server.tls`,
+/// ADR-023). A forwarded one comes from the header that [`ForwardedClientCertificates`]
+/// in the extensions names, and only when the connection's peer
+/// (`ConnectInfo<SocketAddr>`, never `X-Forwarded-For`) is one of its trusted proxies;
+/// then the connection's own certificate, the proxy's, is not used. The header from any
+/// other peer, or either default header (`x-forwarded-client-cert`, `ssl-client-cert`)
+/// without a [`ForwardedClientCertificates`], is an error with a warning naming the
+/// peer: see [`ForwardedClientCertificates`].
 ///
 /// An `Authorization` header takes precedence over either certificate: a caller that
 /// sends a token or a key is authenticated by that, and no certificate is looked at. A
@@ -96,35 +79,31 @@ pub fn credentials_from_request(
     headers: &header::HeaderMap,
     extensions: &http::Extensions,
 ) -> Result<Option<Credentials>, AuthenticationError> {
-    lift(headers, extensions).map_err(|refusal| refusal.error)
+    lift(headers, extensions).map_err(Refusal::into_error)
 }
 
 /// [`credentials_from_request`], with the metric reason of a refusal.
 fn lift(
     headers: &header::HeaderMap,
     extensions: &http::Extensions,
-) -> Result<Option<Credentials>, forwarded::Refusal> {
-    // Before the Authorization header: a forwarded certificate from the wrong peer is
-    // refused whatever else the request carries.
-    let forwarded = forwarded::lift(headers, extensions)?;
-    if let Some(credentials) =
-        credentials_from_headers(headers).map_err(|error| forwarded::Refusal {
-            reason: "malformed",
-            error,
-        })?
-    {
-        return Ok(Some(credentials));
-    }
-    Ok(match forwarded {
-        forwarded::Forwarded::Certificate(certificate) => {
-            Some(Credentials::Certificate(certificate))
-        }
-        forwarded::Forwarded::FromProxy => None,
-        forwarded::Forwarded::Absent => extensions
-            .get::<ClientCertificate>()
-            .cloned()
-            .map(Credentials::Certificate),
-    })
+) -> Result<Option<Credentials>, Refusal> {
+    let connection = Connection {
+        peer: extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(address)| address.ip()),
+        certificate: extensions.get::<ClientCertificate>(),
+        forwarded: extensions.get::<ForwardedClientCertificates>(),
+    };
+    jenny_core::credentials::lift(
+        |name| {
+            headers
+                .get_all(name)
+                .iter()
+                .map(|value| value.as_bytes())
+                .collect()
+        },
+        connection,
+    )
 }
 
 /// Verifies credentials and puts the resulting [`Principal`] into the request
@@ -226,12 +205,12 @@ where
                 Ok(Some(credentials)) => credentials,
                 Ok(None) if !required => return inner.call(req).await,
                 Ok(None) => {
-                    jenny_core::metrics::framework::auth_failure("missing");
+                    jenny_core::metrics::framework::auth_failure(MISSING);
                     return Ok(Problem::unauthenticated("credentials required").into_response());
                 }
                 Err(refusal) => {
-                    jenny_core::metrics::framework::auth_failure(refusal.reason);
-                    return Ok(Problem::unauthenticated(refusal.error.to_string()).into_response());
+                    jenny_core::metrics::framework::auth_failure(refusal.reason());
+                    return Ok(Problem::unauthenticated(refusal.to_string()).into_response());
                 }
             };
 

@@ -45,6 +45,9 @@ jenny-messaging = { workspace = true, optional = true }
 async-nats = { workspace = true, optional = true }
 # Optional: a Postgres pool from `persistence.postgres`, prepared before serving.
 jenny-persistence = { workspace = true, optional = true }
+# Optional: gRPC beside REST (ADR-021), its health and reflection.
+jenny-grpc = { workspace = true, optional = true }
+tonic = { workspace = true, optional = true }
 # Optional: an object store from `objects`.
 jenny-objects = { workspace = true, optional = true }
 # Optional: signing keys from `security.signed_keys`, their JWKS, the mint endpoint and
@@ -79,6 +82,10 @@ objects = ["dep:jenny-objects"]
 # revoking at DELETE <framework_path>/keys/{jti}, and the `keys mint` and `keys revoke`
 # subcommands; Cedar policies from `security.policies`, reloaded until shutdown.
 security = ["dep:jenny-security", "dep:chrono"]
+# gRPC services (`register_grpc`) beside REST on the API listener, routed by
+# `content-type: application/grpc…`, or on `server.grpc.address`; `grpc.health.v1` and
+# reflection as the `grpc_health` and `grpc_reflection` endpoint groups (ADR-021).
+grpc = ["dep:jenny-grpc", "dep:tonic", "jenny-core/protobuf"]
 # Serve the OpenAPI document at <framework_path>/openapi.json.
 openapi = ["dep:utoipa", "jenny-rest/openapi"]
 # Serve a browsable Swagger UI, with its assets compiled in.
@@ -107,6 +114,9 @@ tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 utoipa = { workspace = true }
 uuid = { workspace = true }
+# gRPC test messages and an in-process client (`tests/grpc.rs`).
+jenny-macros = { workspace = true, features = ["protobuf"] }
+tonic-prost = { workspace = true }
 
 # Everything is feature-gated, so docs.rs would otherwise show next to nothing.
 [package.metadata.docs.rs]

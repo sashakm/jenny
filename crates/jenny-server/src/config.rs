@@ -40,7 +40,8 @@
 //!   management:           # optional: the framework's endpoints on a port of their own
 //!     address: "[::]:8081"
 //!     tls: { cert: /etc/tls/tls.crt, key: /etc/tls/tls.key }   # its own, if any
-//!   endpoints:            # per group: enabled, listener (api | management), path, log_requests
+//!   endpoints:            # per group: enabled, listener (api | management | grpc), path, log_requests
+//!   # grpc: { address: "[::]:50051", tls: {…}, max_message_size: 4194304 }   # with `grpc`
 //!     metrics:
 //!       auth:             # optional; omit to leave the scrape endpoint open
 //!         username: prometheus
@@ -230,6 +231,10 @@ pub struct HttpConfig {
     /// Which of the framework's endpoint groups are served, on which listener and at
     /// which path.
     pub endpoints: EndpointsConfig,
+    /// gRPC (ADR-021), with the `grpc` feature: a listener of its own, its TLS, and the
+    /// message size limit. Unset, gRPC shares [`address`](Self::address).
+    #[cfg(feature = "grpc")]
+    pub grpc: GrpcConfig,
     /// After `SIGTERM` (or `SIGINT`, or [`ServerHandle::shutdown`]), how long to keep
     /// accepting requests while `/health/ready` already reports the server as stopping.
     ///
@@ -257,6 +262,8 @@ impl Default for HttpConfig {
             forwarded_client_cert: ForwardedClientCertConfig::default(),
             management: None,
             endpoints: EndpointsConfig::default(),
+            #[cfg(feature = "grpc")]
+            grpc: GrpcConfig::default(),
             shutdown_delay_seconds: 0,
             shutdown_timeout_seconds: DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
         }
@@ -289,8 +296,8 @@ impl Default for HttpConfig {
 /// `set_current_client_cert_details: { cert: true }`, Istio's `forwardClientCertDetails`
 /// with `SANITIZE_SET` and a `Cert` in the details.
 ///
-/// Only the API listener reads the header; the management listener (`server.management`)
-/// refuses it as if disabled. Enabled with a custom `header` or the `nginx` format, the
+/// Only the API listener, and gRPC's own listener (`server.grpc.address`), read the
+/// header; the management listener (`server.management`) refuses it as if disabled. Enabled with a custom `header` or the `nginx` format, the
 /// other default name is not looked at.
 ///
 /// ```yaml
@@ -308,7 +315,7 @@ pub struct ForwardedClientCertConfig {
     pub enabled: bool,
     /// `xfcc` (Envoy, Istio: the last hop's `Cert`, the default) or `nginx`
     /// (ingress-nginx: the URL-encoded PEM).
-    pub format: jenny_rest::security::ForwardedCertificateFormat,
+    pub format: jenny_core::credentials::ForwardedCertificateFormat,
     /// The header, if not the format's default (`x-forwarded-client-cert`,
     /// `ssl-client-cert`). `authorization`, `cookie`, `host`, `x-forwarded-for` and
     /// `forwarded` are refused at startup.
@@ -324,7 +331,7 @@ impl ForwardedClientCertConfig {
     /// name that is not one.
     pub fn build(
         &self,
-    ) -> anyhow::Result<Option<jenny_rest::security::ForwardedClientCertificates>> {
+    ) -> anyhow::Result<Option<jenny_core::credentials::ForwardedClientCertificates>> {
         use anyhow::Context as _;
         if !self.enabled {
             return Ok(None);
@@ -346,14 +353,13 @@ impl ForwardedClientCertConfig {
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         let mut forwarded =
-            jenny_rest::security::ForwardedClientCertificates::new(self.format, proxies).map_err(
-                |_| {
+            jenny_core::credentials::ForwardedClientCertificates::new(self.format, proxies)
+                .map_err(|_| {
                     anyhow::anyhow!(
                         "`server.forwarded_client_cert.enabled` needs `trusted_proxies`: \
                          without them every forwarded certificate would be refused"
                     )
-                },
-            )?;
+                })?;
         if let Some(header) = &self.header {
             let name =
                 jenny_rest::header::HeaderName::try_from(header.trim()).with_context(|| {
@@ -371,7 +377,7 @@ impl ForwardedClientCertConfig {
                     "`server.forwarded_client_cert.header`: `{name}` carries something else"
                 );
             }
-            forwarded = forwarded.with_header(name);
+            forwarded = forwarded.with_header(name.as_str());
         }
         Ok(Some(forwarded))
     }
@@ -392,6 +398,39 @@ pub struct ManagementConfig {
     pub tls: Option<crate::tls::TlsConfig>,
 }
 
+/// `server.grpc`: where gRPC is served, with the `grpc` feature (ADR-021).
+///
+/// ```yaml
+/// server:
+///   grpc:
+///     address: "[::]:50051"        # unset: gRPC shares server.address, routed by content-type
+///     tls:                          # this listener's TLS, as server.tls
+///       cert: /tls/tls.crt
+///       key: /tls/tls.key
+///     max_message_size: 4194304     # bytes; unset: server.body_limit
+/// ```
+///
+/// By default REST and gRPC share the API listener: a request whose `content-type` is
+/// `application/grpc…` goes to the gRPC services before the REST router, over HTTP/2 (h2c
+/// on a plain listener, ALPN `h2` with `server.tls`). With `address`, gRPC gets a
+/// listener of its own, for load balancers that need one, and the API listener refuses
+/// the application's gRPC services (`UNIMPLEMENTED`). `server.forwarded_client_cert`
+/// applies to both, since an ingress forwards a certificate the same way whatever the
+/// protocol.
+#[cfg(feature = "grpc")]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GrpcConfig {
+    /// Socket address of a gRPC listener of its own. Port `0` picks a free one.
+    pub address: Option<String>,
+    /// TLS for that listener, with the keys and file reloading of `server.tls`. Only
+    /// with `address`. See [`crate::tls`].
+    pub tls: Option<crate::tls::TlsConfig>,
+    /// The largest request message accepted, in bytes; a larger one is
+    /// `RESOURCE_EXHAUSTED`. Defaults to [`HttpConfig::body_limit`].
+    pub max_message_size: Option<usize>,
+}
+
 /// Which listener an endpoint group is served on.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -400,6 +439,9 @@ pub enum Listener {
     Api,
     /// `server.management.address`.
     Management,
+    /// `server.grpc.address`, for the gRPC groups (`grpc_health`, `grpc_reflection`)
+    /// when gRPC has a listener of its own.
+    Grpc,
 }
 
 impl std::fmt::Display for Listener {
@@ -407,6 +449,7 @@ impl std::fmt::Display for Listener {
         f.write_str(match self {
             Listener::Api => "api",
             Listener::Management => "management",
+            Listener::Grpc => "grpc",
         })
     }
 }
@@ -469,6 +512,12 @@ pub struct MetricsEndpointConfig {
 /// | `keys` | `<framework_path>/keys` (`POST`; `DELETE …/{jti}` with `security.signed_keys.revocation`) | the same, and with an authenticator and an authorizer; on the API listener | yes |
 /// | `profile` | `<framework_path>/me/profile` (`GET`, `PATCH`) | with `security`, when `with_profiles` was called, with an authenticator and an authorizer; on the API listener | yes |
 /// | `scopes` | `<framework_path>/scopes`, a prefix (`POST /scopes`, `GET`/`DELETE /scopes/{id}`, `PUT /scopes/{id}/parents`, `PUT`/`DELETE /scopes/{id}/members/{principal}`, `POST /scopes/{id}/merge`, `GET`/`POST /scopes/{id}/links`, `DELETE /scopes/{id}/links/{link}`) | with `security`, when scopes are configured (`with_scopes` or `security.scopes.store`), with an authenticator and an authorizer; on the API listener | yes |
+/// | `grpc_health` | none: `grpc.health.v1.Health` | with `grpc`; placed like `probes`, or on the gRPC listener (`server.grpc.address`) without a management one | no |
+/// | `grpc_reflection` | none: `grpc.reflection.v1` and `v1alpha` | no, until enabled (with `grpc`); where the gRPC services are | yes |
+///
+/// The gRPC groups choose a listener but not a path, since gRPC fixes a method's path:
+/// a `path` on them is a startup error, and so is `listener: grpc` without
+/// `server.grpc.address` or on any other group.
 ///
 /// `jwks`, `keys`, `profile` and `scopes` stay on the API listener when
 /// `server.management` is set, unless given a `listener`: other services and end users
@@ -500,6 +549,14 @@ pub struct EndpointsConfig {
     /// Managing stored scopes and memberships (ADR-025).
     #[cfg(feature = "security")]
     pub scopes: EndpointConfig,
+    /// `grpc.health.v1.Health`, answered from the same readiness as `probes` (ADR-021).
+    #[cfg(feature = "grpc")]
+    pub grpc_health: EndpointConfig,
+    /// `grpc.reflection.v1` and `v1alpha`, from the registered contracts. Off by
+    /// default: it hands out the whole contract, to anyone who reaches its listener, as
+    /// it takes no credentials.
+    #[cfg(feature = "grpc")]
+    pub grpc_reflection: EndpointConfig,
 }
 
 impl Default for EndpointsConfig {
@@ -526,6 +583,10 @@ struct RawEndpoints {
     profile: RawEndpoint,
     #[cfg(feature = "security")]
     scopes: RawEndpoint,
+    #[cfg(feature = "grpc")]
+    grpc_health: RawEndpoint,
+    #[cfg(feature = "grpc")]
+    grpc_reflection: RawEndpoint,
 }
 
 #[derive(Default, Deserialize)]
@@ -591,6 +652,10 @@ impl From<RawEndpoints> for EndpointsConfig {
             profile: raw.profile.or(EndpointConfig::new(true, true)),
             #[cfg(feature = "security")]
             scopes: raw.scopes.or(EndpointConfig::new(true, true)),
+            #[cfg(feature = "grpc")]
+            grpc_health: raw.grpc_health.or(EndpointConfig::new(true, false)),
+            #[cfg(feature = "grpc")]
+            grpc_reflection: raw.grpc_reflection.or(EndpointConfig::new(false, true)),
         }
     }
 }

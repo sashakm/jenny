@@ -24,6 +24,10 @@ pub(crate) enum Group {
     Profile,
     #[cfg(feature = "security")]
     Scopes,
+    #[cfg(feature = "grpc")]
+    GrpcHealth,
+    #[cfg(feature = "grpc")]
+    GrpcReflection,
 }
 
 impl Group {
@@ -42,7 +46,20 @@ impl Group {
         Group::Profile,
         #[cfg(feature = "security")]
         Group::Scopes,
+        #[cfg(feature = "grpc")]
+        Group::GrpcHealth,
+        #[cfg(feature = "grpc")]
+        Group::GrpcReflection,
     ];
+
+    /// A group of gRPC services: it chooses a listener but not a path, which gRPC fixes.
+    pub(crate) fn is_grpc(self) -> bool {
+        match self {
+            #[cfg(feature = "grpc")]
+            Group::GrpcHealth | Group::GrpcReflection => true,
+            _ => false,
+        }
+    }
 
     /// Served on the API listener unless told otherwise, even with a management
     /// listener: other services and callers need it, operators do not.
@@ -70,6 +87,10 @@ impl Group {
             Group::Profile => "profile",
             #[cfg(feature = "security")]
             Group::Scopes => "scopes",
+            #[cfg(feature = "grpc")]
+            Group::GrpcHealth => "grpc_health",
+            #[cfg(feature = "grpc")]
+            Group::GrpcReflection => "grpc_reflection",
         }
     }
 
@@ -90,6 +111,8 @@ impl Group {
             Group::Profile => "/me/profile",
             #[cfg(feature = "security")]
             Group::Scopes => "/scopes",
+            #[cfg(feature = "grpc")]
+            Group::GrpcHealth | Group::GrpcReflection => "",
         }
     }
 
@@ -120,6 +143,10 @@ impl Group {
             Group::Profile => &endpoints.profile,
             #[cfg(feature = "security")]
             Group::Scopes => &endpoints.scopes,
+            #[cfg(feature = "grpc")]
+            Group::GrpcHealth => &endpoints.grpc_health,
+            #[cfg(feature = "grpc")]
+            Group::GrpcReflection => &endpoints.grpc_reflection,
         }
     }
 }
@@ -217,18 +244,38 @@ pub(crate) fn resolve(
 ) -> anyhow::Result<Layout> {
     let framework_path = normalize(&server.framework_path, true);
     let managed = server.management.is_some();
+    #[cfg(feature = "grpc")]
+    let separate = server.grpc.address.is_some();
+    #[cfg(not(feature = "grpc"))]
+    let separate = false;
 
     let mut placements = Vec::new();
     let listener_of = |group: Group| -> anyhow::Result<Listener> {
         let config = group.config(server);
         Ok(match (config.listener, managed) {
+            (Some(Listener::Grpc), _) if !group.is_grpc() => anyhow::bail!(
+                "`server.endpoints.{}.listener` is `grpc`, which serves the gRPC groups \
+                 (`grpc_health`, `grpc_reflection`) only",
+                group.key()
+            ),
+            (Some(Listener::Grpc), _) if !separate => anyhow::bail!(
+                "`server.endpoints.{}.listener` is `grpc`, but `server.grpc.address` is not \
+                 set: set it, or serve the group on `api` or `management`",
+                group.key()
+            ),
             (Some(Listener::Management), false) => anyhow::bail!(
                 "`server.endpoints.{}.listener` is `management`, but `server.management` is \
                  not set: set `server.management.address`, or serve the group on `api`",
                 group.key()
             ),
             (Some(listener), _) => listener,
+            // Reflection describes the services, so it goes where they are.
+            #[cfg(feature = "grpc")]
+            (None, _) if group == Group::GrpcReflection && separate => Listener::Grpc,
+            #[cfg(feature = "grpc")]
+            (None, _) if group == Group::GrpcReflection => Listener::Api,
             (None, true) if !group.is_public() => Listener::Management,
+            (None, _) if group.is_grpc() && separate => Listener::Grpc,
             (None, _) => Listener::Api,
         })
     };
@@ -243,6 +290,12 @@ pub(crate) fn resolve(
             _ => listener_of(group)?,
         };
         let path = match config.path.as_deref() {
+            Some(_) if group.is_grpc() => anyhow::bail!(
+                "`server.endpoints.{}.path` is set, but a gRPC group has no path: gRPC fixes \
+                 each method's; remove it",
+                group.key()
+            ),
+            None if group.is_grpc() => String::new(),
             Some(path) => {
                 // axum reads these as parameters, or panics on them.
                 if path.contains(['{', '}', '*'])
@@ -368,7 +421,7 @@ fn check_clashes(
     adapters: &[AdapterRoutes],
 ) -> anyhow::Result<()> {
     let mut claims = Vec::new();
-    for (group, placement) in placements {
+    for (group, placement) in placements.iter().filter(|(group, _)| !group.is_grpc()) {
         let owner = key_of(*group, server);
         let mut claim = |path: String, prefix: bool| {
             claims.push(Claim {
@@ -778,5 +831,84 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("clashes"), "{err}");
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn grpc_health_goes_where_the_probes_go_or_onto_grpcs_own_listener() {
+        let listener_of = |server: &HttpConfig, group: Group| {
+            resolve(server, EVERYTHING, &[])
+                .unwrap()
+                .get(group)
+                .map(|placement| (placement.listener, placement.path.clone()))
+        };
+        let plain = HttpConfig::default();
+        assert_eq!(
+            listener_of(&plain, Group::GrpcHealth),
+            Some((Listener::Api, String::new()))
+        );
+        assert_eq!(
+            listener_of(&plain, Group::GrpcReflection),
+            None,
+            "off by default"
+        );
+        assert_eq!(
+            listener_of(&managed(), Group::GrpcHealth),
+            Some((Listener::Management, String::new()))
+        );
+
+        let mut separate = HttpConfig::default();
+        separate.grpc.address = Some("127.0.0.1:0".into());
+        separate.endpoints.grpc_reflection.enabled = true;
+        assert_eq!(
+            listener_of(&separate, Group::GrpcHealth),
+            Some((Listener::Grpc, String::new()))
+        );
+        assert_eq!(
+            listener_of(&separate, Group::GrpcReflection),
+            Some((Listener::Grpc, String::new()))
+        );
+        // With a management listener, health goes there, and reflection stays with the
+        // services.
+        let mut both = managed();
+        both.grpc.address = Some("127.0.0.1:0".into());
+        both.endpoints.grpc_reflection.enabled = true;
+        assert_eq!(
+            listener_of(&both, Group::GrpcHealth).unwrap().0,
+            Listener::Management
+        );
+        assert_eq!(
+            listener_of(&both, Group::GrpcReflection).unwrap().0,
+            Listener::Grpc
+        );
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn a_grpc_group_with_a_path_or_on_a_missing_listener_is_refused() {
+        let mut server = HttpConfig::default();
+        server.endpoints.grpc_health.path = Some("/health".into());
+        let error = resolve(&server, EVERYTHING, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains("`server.endpoints.grpc_health.path`"),
+            "{error}"
+        );
+
+        let mut server = HttpConfig::default();
+        server.endpoints.grpc_health.listener = Some(Listener::Grpc);
+        let error = resolve(&server, EVERYTHING, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains("`server.grpc.address` is not set"),
+            "{error}"
+        );
+
+        let mut server = HttpConfig::default();
+        server.grpc.address = Some("127.0.0.1:0".into());
+        server.endpoints.status.listener = Some(Listener::Grpc);
+        let error = resolve(&server, EVERYTHING, &[]).unwrap_err().to_string();
+        assert!(
+            error.contains("`server.endpoints.status.listener` is `grpc`"),
+            "{error}"
+        );
     }
 }

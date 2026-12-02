@@ -34,6 +34,18 @@ permit (principal in Role::"Writer", action, resource in Adapter::"urn:my-notes"
 permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
 when { principal has email && principal.email like "*@example.com" };
 
+// Over gRPC each method is an action of its own, `/<service>/<method>`, on the same
+// `Resource::"urn:my-notes:notes"` as the REST routes (ADR-021): the readers may `Get`
+// and `List` the notes there, and not `Create` or `Update` them. The `writers` above
+// cover both protocols, since they name no action.
+@id("grpc-readers")
+permit (
+  principal,
+  action in [Action::"/notes.v1.Notes/Get", Action::"/notes.v1.Notes/List"],
+  resource in Resource::"urn:my-notes:notes"
+)
+when { principal has email && principal.email like "*@example.com" };
+
 // For the demonstration: what a user typed reaches a policy only as
 // `principal.claimed.<name>`. Grant on it only what anyone may claim for themselves.
 @id("named-readers")

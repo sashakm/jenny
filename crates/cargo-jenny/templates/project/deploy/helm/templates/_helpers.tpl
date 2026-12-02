@@ -219,6 +219,13 @@ the chart's values set, then `config:` from the values, each merged over the one
 {{- end }}
 {{- $_ := set $server "management" $management }}
 {{- end }}
+{{- with include "jenny.grpcPort" . }}
+{{- $grpc := dict "address" (printf "[::]:%v" .) }}
+{{- with include "jenny.listenerTlsConfig" (list $ "api") }}
+{{- $_ := set $grpc "tls" (fromYaml .) }}
+{{- end }}
+{{- $_ := set $server "grpc" $grpc }}
+{{- end }}
 {{- $chart := dict "server" $server }}
 {{- $nats := dict }}
 {{- with dig "messaging" "nats" "url" "" .Values.AsMap }}
@@ -238,6 +245,11 @@ the chart's values set, then `config:` from the values, each merged over the one
 {{- $_ := set $chart "telemetry" (dict "otlp" (dict "endpoint" .)) }}
 {{- end }}
 {{- mergeOverwrite $config $chart (deepCopy .Values.config) | toYaml }}
+{{- end }}
+
+{{/* gRPC's own port (`grpc.port`), or nothing when it shares the API port. */}}
+{{- define "jenny.grpcPort" -}}
+{{- with dig "grpc" "port" 0 .Values.AsMap }}{{ . }}{{ end }}
 {{- end }}
 
 {{/* The port the framework's endpoints (probes, metrics) are served on. */}}

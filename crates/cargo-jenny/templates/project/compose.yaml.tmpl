@@ -77,6 +77,10 @@ services:
       # The management listener, once `server.management.address` is set in config.yaml.
       # - "8081:8081"
 {{/if}}
+{{#if grpc}}
+      # gRPC shares 8000; this port once `server.grpc.address` is set (ADR-021).
+      # - "50051:50051"
+{{/if}}
     environment:
       # Dependencies are other hosts here, never a proxy's business.
       NO_PROXY: localhost,127.0.0.1,postgres,nats,objects,otel-collector,step-ca{{idp_no_proxy}}

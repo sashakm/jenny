@@ -29,6 +29,7 @@ changelog_include = [
     "jenny-core",
     "jenny-macros",
     "jenny-rest",
+    "jenny-grpc",
     "jenny-server",
     "jenny-messaging",
     "jenny-persistence",
@@ -51,6 +52,10 @@ version_group = "jenny"
 
 [[package]]
 name = "jenny-rest"
+version_group = "jenny"
+
+[[package]]
+name = "jenny-grpc"
 version_group = "jenny"
 
 [[package]]

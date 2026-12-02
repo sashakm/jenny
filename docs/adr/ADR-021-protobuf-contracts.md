@@ -1,7 +1,7 @@
 # ADR-021: Protobuf Contracts, over gRPC, Binary HTTP and JSON
 
-**Status:** Accepted — partly built: the derive and contract (#16) and REST negotiation (`Body<T>`, #17); gRPC (`jenny-grpc`, `cargo jenny proto`, #18) is not yet
-**Date:** 2026-11-20 (accepted 2026-12-02; derive and contract built 2026-12-02; `Body<T>` built 2026-12-02)
+**Status:** Accepted — implemented: the derive and contract (#16), REST negotiation (`Body<T>`, #17), and gRPC (`jenny-grpc`, `cargo jenny proto`, the `grpc` scaffold, #18)
+**Date:** 2026-11-20 (accepted 2026-12-02; derive and contract built 2026-12-02; `Body<T>` built 2026-12-02; gRPC built 2026-12-02)
 
 ## Context
 
@@ -377,6 +377,163 @@ jenny writes no paths; services annotate handlers with `utoipa::path`, whose
 (`content((T = "application/json"), (T = "application/protobuf"))`), as `Body`'s rustdoc
 shows. Nothing in jenny changed for it.
 
+## As built (#18)
+
+### Two refactors first
+
+- **The listing parser is core code**: `Criteria::from_query` (a urlencoded query) and
+  `Criteria::from_params` (names and values already split), with REST's error messages
+  and `MAX_PAGE_SIZE`. `jenny_rest::Listing` calls the first; `Listing::parse` is gone.
+  `jenny_grpc::listing(page, page_size, &sort, &filter)` calls the second, with `0`
+  meaning "not given" for the two numbers, since proto3 cannot tell an unset number from
+  zero.
+- **Credential lifting is core code** (Decisions, 8): `jenny_core::credentials::lift`
+  takes a lookup returning every value of a header by its lowercase name, as raw bytes
+  (a value that is not visible ASCII is unusable, as `HeaderValue::to_str` has it), and a
+  `Connection` (the peer, the verified `ClientCertificate`, `ForwardedClientCertificates`).
+  It returns a `Refusal` with the counter's reason (`malformed`, `untrusted_proxy`;
+  `MISSING` is the caller's). `ForwardedClientCertificates` stores its header name as a
+  lowercase `String`. `jenny_rest::security::credentials_from_request` and
+  `credentials_from_headers` are wrappers, and `jenny_rest::security` re-exports the
+  types. `base64`, `ipnet` and `percent-encoding` are plain dependencies of the core, all
+  without `std`-only platform code.
+
+### The crate
+
+`jenny-grpc` depends on `jenny-core` (with `protobuf`), tonic 0.14 without default
+features (its `server`, `codec` and `client` modules need none), `tonic-prost` and
+`tonic-types`; never on `jenny-rest` or `jenny-server`.
+
+- **`GrpcRoutes<S>`** registers each method's `MethodDescriptor` (input, output, the
+  streaming flags) and a type-erased method. Handlers are `async fn(State<S>, Context,
+  Req) -> GrpcResult<Resp>`; `State` is jenny-grpc's own newtype, as axum's is for REST.
+  `with_state` binds the state, after which a service can be mounted. Each method is a
+  `tower::service_fn` handed to `tonic::server::Grpc::unary` or `server_streaming`.
+- **The codec** is `tonic_prost::ProstCodec` with its decoder's `INTERNAL` mapped to
+  `INVALID_ARGUMENT`. tonic answers an oversized message with `OUT_OF_RANGE` and only
+  after its length prefix arrived; jenny wraps the request body to check each prefix as
+  it passes and fail with `RESOURCE_EXHAUSTED` at once (tonic turns a body error that is a
+  `Status` into that status). The limit is `server.grpc.max_message_size`, else
+  `server.body_limit`, unless the adapter sets its own. Compression is not accepted.
+- **`GrpcAdapter::new(name).contract(c).mount(resource, service)`**: the service's package
+  must have a contract, given first; `ProtoContract::try_service` refuses a service
+  outside the package, a request or response type the contract does not hold, a service
+  registered twice and a duplicate method, and `mount` refuses a resource name taken on
+  the adapter. These are errors of `mount`, so of the composition root, before `bind`.
+  Registering the messages explicitly and having `mount` add only the service is what
+  makes "a type the contract does not contain" a startup error rather than silently
+  added.
+- **`GrpcRouter`** is one `tower::Service` per listener, dispatching by path. It answers
+  `UNIMPLEMENTED` for an undeclared service or method, and per call: the request id
+  (`x-request-id`, minted when absent or not a UUID, echoed in the response headers); a
+  `debug` span `call` named `<service>/<method>` with `rpc.system`, `rpc.service`,
+  `rpc.method`, `rpc.grpc.status_code` and `request_id`, continued from `traceparent`
+  right after it is made; `rpc.server.call.duration` (seconds; labels `rpc.system`,
+  `rpc.service`, `rpc.method`, `rpc.grpc.status_code` as the numeric code; an undeclared
+  method is `other`, an unknown service `other` too), recorded when the response body
+  ends, from the trailers' `grpc-status` or a trailers-only response's header, and
+  `CANCELLED` when the client goes away first; then authentication and authorization.
+- **Authentication** lifts credentials from the call's headers (gRPC metadata is HTTP/2
+  headers), the `Peer` extension `jenny-server` puts in from `ConnectInfo`, the
+  connection's `ClientCertificate` and `ForwardedClientCertificates`, counts `missing`,
+  `malformed` and `untrusted_proxy` as REST does, and calls the `Authenticator` port.
+  `AuthenticationError::Unavailable` is `UNAVAILABLE`, its hint both in the message
+  (`retry after 2s`, whole seconds as REST's `Retry-After`) and as
+  `grpc-retry-pushback-ms` metadata, which gRPC's retry policy (A6) reads.
+- **Authorization** asks about `/<service>/<method>` on `GrpcService::"<service>"` in
+  `Resource::"urn:<adapter>:<resource>"` in `Adapter::"urn:<adapter>"`, context `path`.
+  Without a principal it is `UNAUTHENTICATED`; an undeclared method, a denial or a
+  failed evaluation `PERMISSION_DENIED`. On success the authorizer goes into the
+  `Context`.
+- **Failures**: `GrpcError` (with `GrpcResult`) converts from `DomainError`,
+  `ValidationErrors`, `AuthenticationError` and `Status`. `Invalid` lists its issues in
+  the message and as `google.rpc.BadRequest` field violations (`tonic-types`).
+  `Internal` logs `report()` and sends `internal error`. Request messages are validated
+  before the handler.
+- **Server streams** end with `UNAVAILABLE` when the router's stop signal turns, and at
+  their first error.
+- **Health** (`GrpcHealth`): `Check` and `Watch` over a readiness closure;
+  `jenny-server` gives it `HealthRegistry::is_ready`, what the `probes` group's `ready`
+  answers, so it is `NOT_SERVING` once shutdown begins. An empty name, the health service
+  and each served service are known; any other name is `NOT_FOUND` (`Check`) or
+  `SERVICE_UNKNOWN` (`Watch`). `Watch` looks again each second. `tonic-health` was not
+  used: it keeps a status per name that something would have to keep in step.
+- **Reflection** (`GrpcReflection`): `grpc.reflection.v1` and `v1alpha`, implemented
+  directly (the method is bidirectional, which `tonic::server::Grpc::streaming` serves).
+  Each contract becomes a `FileDescriptorProto` named `<package>.proto`, with map entries,
+  proto3 `optional` as synthetic oneofs, reserved ranges and services; the well-known
+  types jenny uses are described by hand, as `prost-types` ships no descriptors. Symbols
+  and files are answered with their dependencies; extensions are `NOT_FOUND`.
+  `tonic-reflection` was not used: it takes encoded descriptor sets and would bring
+  generated types of its own for what is a short match.
+- **Health and reflection take no credentials**, like the `probes` group, wherever they
+  are placed. Reflection hands out the whole contract, hence off by default; enabled,
+  it belongs on a listener only trusted callers reach, or where the contract is public
+  anyway. Health's readiness is computed at most once a second however many `Check`s
+  and `Watch` streams ask, so open streams cannot multiply the checks' load on the
+  backends. A method no service declares is `UNIMPLEMENTED` without an authorizer,
+  `PERMISSION_DENIED` with one, as REST answers 404 or 403.
+- **Cedar** (Decisions, 9): `security::cedar_schema` renders `entity GrpcService in
+  [Resource];` and one action per method, applying to `User` on `GrpcService` with
+  `{ path: String }`. `CedarAuthorizer::add_schema_fragment` merges such declarations
+  into the service's schema whenever one loads, inside the namespace when there is one,
+  as the identity schema's `User` is merged; `jenny-server` adds the fragment of every
+  adapter that authorizes before `security.policies` first loads. A service schema then
+  declares `User`, `Resource` and `Adapter` (as `docs/data/cedar/http.cedarschema` does)
+  and must not declare `GrpcService` or the methods itself. A signed key's `actions`
+  name methods by their path (`keys mint --action /notes.v1.Notes/Get`).
+
+### The runtime
+
+- **Content-type routing**: `jenny-server`'s `grpc` feature wraps each listener's router
+  in a steer that sends `application/grpc`, `application/grpc+…` and
+  `application/grpc;…` (not `grpc-web`) to the listener's `GrpcRouter` before any REST
+  layer, so a call gets the gRPC span, request id and metrics, never the HTTP ones as
+  well. The extensions (`ConnectInfo`, `ClientCertificate`, `ForwardedClientCertificates`)
+  are added outside the steer, so both sides see them. axum already serves HTTP/1.1, h2c
+  and ALPN `h2`; no `hyper-util` auto builder was needed.
+- **`server.grpc`**: `address` (a listener of its own; the API listener then answers the
+  application's services `UNIMPLEMENTED`), `tls` (only with `address`, as `server.tls`),
+  `max_message_size`. The gRPC listener reads `server.forwarded_client_cert` as the API
+  listener does, and answers anything but gRPC with `415`. It closes with the API
+  listener and drains beside it; the stop signal that ends server streams turns when the
+  listeners close, after `shutdown_delay`.
+- **Endpoint groups** (Decisions, 11): `grpc_health` and `grpc_reflection` in `Group`,
+  with an empty path and no clash check. A `path` on them, `listener: grpc` without
+  `server.grpc.address`, and `listener: grpc` on an HTTP group are startup errors naming
+  the key. `grpc_health` is on, on the management listener when there is one, else on
+  gRPC's own listener when there is one, else the API's; `grpc_reflection` is off, and
+  goes where the services are. Both exist only with the `grpc` feature. A group on a
+  listener makes that listener's steer route gRPC to it.
+
+### CLI and scaffold
+
+- `cargo jenny new --features grpc` gives every REST DTO `#[dto(tag = n)]` and `Default`
+  (tags are written without `grpc` too: they are ignored without `protobuf`, and a
+  project turning it on later needs them), and generates
+  `src/adapter/inbound/grpc/{mod.rs,<resource>.rs}` (the package `<project>.v1` in code,
+  `contract()`, `services()`, `rendered()`; per resource `Get`, `Create`, `Rename` with
+  `expected_version`, `List`), the wiring in `lib.rs` under the REST resource's name,
+  `proto/<project>.v1.proto`, `tests/contract_test.rs` and `tests/grpc_test.rs` (tonic's
+  client over h2c). The starter `.proto` is rendered by the CLI (`proto::starter`), sorted
+  as `render` sorts, so `cargo test` passes on a new project; `just test-cli-features`
+  says when it drifts from the templates. `add resource` in a project whose `jenny`
+  dependency has `grpc` adds the resource's gRPC module and prints the lines for
+  `contract()`, `services()` and `lib.rs`.
+- `cargo jenny proto` runs `cargo test --test contract_test` with `UPDATE_PROTO=1`;
+  `--check` runs it with `UPDATE_PROTO` removed, so it fails on a stale file and lists
+  the breaking changes. A test, not a `bin`: the contract needs the service's own types,
+  and the test is already how the example and the projects check it.
+- Deployment: the chart's values get `grpc.port` (0: shared). Shared, the `http` port's
+  `appProtocol` is `kubernetes.io/h2c` (`https` with TLS, as before), which the Gateway
+  API reads; ingress-nginx's `backend-protocol: GRPC`/`GRPCS` is documented in the
+  values, since on a shared port it applies to REST too. With a port, a `grpc` container
+  and Service port, `server.grpc.address` and the API listener's TLS in the ConfigMap,
+  and the NetworkPolicy's API rule; the route stays API-only (ADR-027). The HTTP probes
+  are unchanged; native gRPC probes were left out, since they cannot speak TLS to a
+  listener that has it. The Containerfile `EXPOSE`s 50051 and compose.yaml has the port
+  commented, for a project that sets `server.grpc.address`.
+
 ## Consequences
 
 - One derive, one set of types, one handler signature, whichever protocols are on.
@@ -398,8 +555,6 @@ shows. Nothing in jenny changed for it.
 
 ## Not built yet
 
-- `jenny-grpc`, service descriptors in `ProtoContract`, reflection and `cargo jenny
-  proto` (#18).
 - Client and bidirectional streaming; the series builds unary and server-streaming methods.
 - gRPC-Web (ADR-028).
 - Protobuf event payloads (ADR-006; Decisions, 4).
@@ -408,3 +563,7 @@ shows. Nothing in jenny changed for it.
 - Protobuf in `jenny-client` (ADR-028).
 - `Problem` bodies in protobuf: failures stay `application/problem+json`.
 - Ending server streams when a credential expires (ADR-022, #51).
+- Compression of gRPC messages.
+- `grpc-timeout`: tonic's transport enforces a call's deadline, and jenny uses only its
+  server-side codec, so a deadline the client sends is not applied on the server.
+- Native Kubernetes gRPC probes in the chart.
