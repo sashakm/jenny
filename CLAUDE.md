@@ -96,7 +96,9 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   service needs no direct `prost` or `prost-types` dependency (`jenny::proto::Message` is
   prost's trait). Every field needs `#[dto(tag = n)]`; a message needs `Default`. Serde's
   `flatten`, `with`, `untagged`, `tag`/`content`, `transparent`, `from`/`into`,
-  one-directional `rename`, `skip_serializing`/`skip_deserializing`, `default = "path"` and any other option the `.proto` cannot describe are
+  one-directional `rename`, `skip_serializing`/`skip_deserializing`, `default = "path"`,
+  any `with` but jenny's (`Vec<u8>`/`Bytes` fields need `with = "jenny::proto::json::bytes"`,
+  `i64`/`u64` ones `"…::int64"`, an `Option` one `default` too) and any other option the `.proto` cannot describe are
   compile errors there (allowlists in `serde_attrs.rs`), not ignored. Since `--all-features`
   turns `protobuf` on for every `Dto` in the workspace, test DTOs need tags and supported
   types too. prost's `encoding` module and `DecodeError::new` (deprecated since 0.14.2)

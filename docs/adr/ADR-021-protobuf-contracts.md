@@ -295,10 +295,19 @@ an upgrade that changes the wire says so. prost 0.15 needs a look at `DecodeErro
 - **Serde options** are allowlisted (`serde_attrs.rs`); everything else is a compile
   error under `protobuf`, and `rename`/`rename_all` must name both directions alike.
 - Generic DTOs are refused: a message has one name.
-- Known JSON divergences, documented on the derive: serde writes `Vec<u8>` as an array
-  of numbers where proto3 JSON uses base64, and 64-bit integers as numbers where proto3
-  JSON writes strings (and reads both). `Value` numbers are doubles; an integral double
-  within 2^53 decodes as an integer.
+- **Bytes and 64-bit integers** are where serde's JSON and proto3's differ: serde writes
+  bytes as an array of numbers (proto3: base64) and reads 64-bit integers only as
+  numbers (proto3 may write strings). Such a field, alone or in an `Option`, a `Vec` or
+  a map's values, must carry `#[serde(with = "jenny::proto::json::bytes")]` or
+  `"…::int64"`, the only `with` allowed; an `Option` one needs serde's `default` too.
+  `bytes` writes base64 and reads base64 in either alphabet, padded or not, or the old
+  array; `int64` writes numbers, which proto3 readers accept, and reads numbers or
+  strings. Writing 64-bit integers as strings, exactly as proto3 does, was the
+  alternative; it would change every existing REST response for JavaScript clients that
+  read numbers, for no reader's gain. `serde` is a helper attribute of `Dto`, as schemars
+  makes it of its derive, so a type without serde derives can carry them. Making serde
+  write proto3 JSON by wrapping types was rejected: the DTO would stop being plain Rust.
+- `Value` numbers are doubles; an integral double within 2^53 decodes as an integer.
 
 ### The contract
 
