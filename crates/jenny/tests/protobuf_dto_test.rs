@@ -621,6 +621,16 @@ fn additions_are_compatible() {
 }
 
 #[test]
+fn a_removal_with_number_and_name_reserved_is_compatible() {
+    // The committed file still has field 3, `legacyName`, which SignUp now reserves.
+    let older = SIGNUP_V1.replace(
+        "  reserved 3, 9;\n  reserved \"legacyName\";\n",
+        "  string legacyName = 3 [json_name = \"legacyName\"];\n  reserved 9;\n",
+    );
+    assert_eq!(problems(&older), Vec::<String>::new());
+}
+
+#[test]
 fn each_breaking_change_is_named() {
     let cases = [
         (
@@ -654,8 +664,19 @@ fn each_breaking_change_is_named() {
             "enum Color value 2 changed from BLUE to GREEN",
         ),
         (
+            SIGNUP_V1.replace(
+                "  reserved 3, 9;",
+                "  string gone = 12 [json_name = \"gone\"];\n  reserved 3, 9;",
+            ),
+            "SignUp.gone (field 12) was removed without reserving the name \"gone\"",
+        ),
+        (
             SIGNUP_V1.replace("  RED = 1;\n", "  RED = 1;\n  AMBER = 3;\n"),
             "enum Color value AMBER (3) was removed without reserving 3",
+        ),
+        (
+            SIGNUP_V1.replace("  RED = 1;\n", "  RED = 1;\n  AMBER = 3;\n"),
+            "enum Color value AMBER (3) was removed without reserving the name \"AMBER\"",
         ),
         (
             format!("{SIGNUP_V1}\nmessage Gone {{\n}}\n"),

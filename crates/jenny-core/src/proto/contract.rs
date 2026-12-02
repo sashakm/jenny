@@ -170,7 +170,7 @@ impl ProtoContract {
 
     /// Compare with a file [`render`](Self::render) wrote earlier, as `buf breaking`
     /// does: changing a field's number, type, label or names, removing a field or enum
-    /// value without reserving its number, reusing a reserved number or name, dropping
+    /// value without reserving both its number and its name, reusing a reserved number or name, dropping
     /// a reservation, or removing a message or enum breaks the contract. Adding fields,
     /// messages, enums and enum values does not.
     ///
@@ -213,6 +213,8 @@ impl ProtoContract {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => panic!("cannot read {}: {error}", path.display()),
         };
+        // A checkout with `autocrlf` must not fail a file that only differs in line ends.
+        let committed = committed.map(|text| text.replace("\r\n", "\n"));
         if committed.as_deref() == Some(rendered.as_str()) {
             return;
         }
@@ -610,11 +612,21 @@ fn compare_message(name: &str, old: &Message, new: &Message, problems: &mut Vec<
                     "{name}.{} moved from field {number} to {moved_to}",
                     field.name
                 ));
-            } else if !new.reserved_numbers.contains(number) {
-                problems.push(format!(
-                    "{name}.{} (field {number}) was removed without reserving {number}",
-                    field.name
-                ));
+            } else {
+                // Both, as `buf breaking` asks: the number for the binary format, the
+                // name for JSON, where a new field under the old name would be misread.
+                if !new.reserved_numbers.contains(number) {
+                    problems.push(format!(
+                        "{name}.{} (field {number}) was removed without reserving {number}",
+                        field.name
+                    ));
+                }
+                if !new.reserved_names.contains(&field.name) {
+                    problems.push(format!(
+                        "{name}.{} (field {number}) was removed without reserving the name \"{}\"",
+                        field.name, field.name
+                    ));
+                }
             }
             continue;
         };
@@ -666,10 +678,19 @@ fn compare_enum(name: &str, old: &Enum, new: &Enum, problems: &mut Vec<String>) 
             Some(now) => problems.push(format!(
                 "enum {name} value {number} changed from {value} to {now}"
             )),
-            None if new.reserved_numbers.contains(&(*number as u32)) => {}
-            None => problems.push(format!(
-                "enum {name} value {value} ({number}) was removed without reserving {number}"
-            )),
+            None => {
+                if !new.reserved_numbers.contains(&(*number as u32)) {
+                    problems.push(format!(
+                        "enum {name} value {value} ({number}) was removed without reserving {number}"
+                    ));
+                }
+                if !new.reserved_names.contains(value) {
+                    problems.push(format!(
+                        "enum {name} value {value} ({number}) was removed without reserving the \
+                         name \"{value}\""
+                    ));
+                }
+            }
         }
     }
     for number in &old.reserved_numbers {
