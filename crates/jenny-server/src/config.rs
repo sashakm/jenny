@@ -308,7 +308,7 @@ pub struct ForwardedClientCertConfig {
     pub enabled: bool,
     /// `xfcc` (Envoy, Istio: the last hop's `Cert`, the default) or `nginx`
     /// (ingress-nginx: the URL-encoded PEM).
-    pub format: jenny_rest::security::ForwardedCertificateFormat,
+    pub format: jenny_core::credentials::ForwardedCertificateFormat,
     /// The header, if not the format's default (`x-forwarded-client-cert`,
     /// `ssl-client-cert`). `authorization`, `cookie`, `host`, `x-forwarded-for` and
     /// `forwarded` are refused at startup.
@@ -324,7 +324,7 @@ impl ForwardedClientCertConfig {
     /// name that is not one.
     pub fn build(
         &self,
-    ) -> anyhow::Result<Option<jenny_rest::security::ForwardedClientCertificates>> {
+    ) -> anyhow::Result<Option<jenny_core::credentials::ForwardedClientCertificates>> {
         use anyhow::Context as _;
         if !self.enabled {
             return Ok(None);
@@ -346,14 +346,13 @@ impl ForwardedClientCertConfig {
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
         let mut forwarded =
-            jenny_rest::security::ForwardedClientCertificates::new(self.format, proxies).map_err(
-                |_| {
+            jenny_core::credentials::ForwardedClientCertificates::new(self.format, proxies)
+                .map_err(|_| {
                     anyhow::anyhow!(
                         "`server.forwarded_client_cert.enabled` needs `trusted_proxies`: \
                          without them every forwarded certificate would be refused"
                     )
-                },
-            )?;
+                })?;
         if let Some(header) = &self.header {
             let name =
                 jenny_rest::header::HeaderName::try_from(header.trim()).with_context(|| {
@@ -371,7 +370,7 @@ impl ForwardedClientCertConfig {
                     "`server.forwarded_client_cert.header`: `{name}` carries something else"
                 );
             }
-            forwarded = forwarded.with_header(name);
+            forwarded = forwarded.with_header(name.as_str());
         }
         Ok(Some(forwarded))
     }

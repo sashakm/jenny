@@ -6,9 +6,9 @@
 //! `ssl-client-cert` from ingress-nginx. Anyone can send that header, so it means
 //! something only from the proxy itself. [`ForwardedClientCertificates`] names the
 //! format, the header and the proxies' addresses; `jenny-server` builds one from
-//! `server.forwarded_client_cert` and puts it into every request on the API listener,
-//! together with the connection's peer address (axum's [`ConnectInfo`]), and
-//! [`credentials_from_request`](super::credentials_from_request) does the rest:
+//! `server.forwarded_client_cert` and hands it, with the connection's peer address, to
+//! every request on the API listener (and a gRPC listener of its own), and
+//! [`lift`](super::lift) does the rest:
 //!
 //! - From a peer in `trusted_proxies`, the header becomes a
 //!   [`Credentials::Certificate`](jenny_core::domain::Credentials::Certificate) whose
@@ -17,9 +17,9 @@
 //!   own TLS connection presented (the proxy's) is not used: it names the proxy, not the
 //!   caller.
 //! - From any other peer, or with no [`ForwardedClientCertificates`] at all (the feature
-//!   disabled, where both default header names count), the header fails the request with
-//!   401 and a warning naming the peer. It is never ignored.
-//! - A header that does not parse fails with 401 too, never as anonymous.
+//!   disabled, where both default header names count), the header fails the request
+//!   (401, `UNAUTHENTICATED`) with a warning naming the peer. It is never ignored.
+//! - A header that does not parse fails too, never as anonymous.
 //!
 //! With a [`ForwardedClientCertificates`], only its header is looked at: the other
 //! default name is neither read nor refused. The peer is the TCP connection's address,
@@ -28,17 +28,17 @@
 //! so `trusted_proxies` is the security boundary, and a proxy that forwards
 //! certificates it did not verify (nginx's `optional_no_ca`) makes them trusted.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
-use axum::extract::ConnectInfo;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use http::{HeaderMap, HeaderName};
 use ipnet::IpNet;
-use jenny_core::domain::{AuthenticationError, ClientCertificate};
 use serde::Deserialize;
 use tracing::warn;
+
+use super::{Lookup, Refusal, text};
+use crate::domain::{AuthenticationError, ClientCertificate};
 
 /// The header Envoy and Istio forward a client certificate in.
 pub const XFCC_HEADER: &str = "x-forwarded-client-cert";
@@ -62,30 +62,30 @@ pub enum ForwardedCertificateFormat {
 
 impl ForwardedCertificateFormat {
     /// The header this format arrives in unless configured otherwise.
-    pub fn default_header(self) -> HeaderName {
-        HeaderName::from_static(match self {
+    pub fn default_header(self) -> &'static str {
+        match self {
             Self::Xfcc => XFCC_HEADER,
             Self::Nginx => NGINX_HEADER,
-        })
+        }
     }
 }
 
 /// Which proxies may forward client certificates, in which header and format.
 ///
-/// Put one into a request's extensions, with the connection's
-/// `ConnectInfo<SocketAddr>`, and [`credentials_from_request`](super::credentials_from_request)
-/// reads the header from those proxies and refuses it from everyone else. `jenny-server`
-/// does both from `server.forwarded_client_cert`.
+/// Hand one to [`lift`](super::lift) in the request's [`Connection`](super::Connection),
+/// with the peer's address, and it reads the header from those proxies and refuses it
+/// from everyone else. `jenny-server` does both from `server.forwarded_client_cert`, for
+/// REST requests and gRPC calls alike.
 ///
 /// ```
-/// use jenny_rest::security::{ForwardedCertificateFormat, ForwardedClientCertificates};
+/// use jenny_core::credentials::{ForwardedCertificateFormat, ForwardedClientCertificates};
 ///
 /// let forwarded = ForwardedClientCertificates::new(
 ///     ForwardedCertificateFormat::Xfcc,
 ///     ["10.0.0.0/8".parse().unwrap()],
 /// )
 /// .unwrap();
-/// assert_eq!(forwarded.header().as_str(), "x-forwarded-client-cert");
+/// assert_eq!(forwarded.header(), "x-forwarded-client-cert");
 /// assert!(forwarded.is_trusted("10.1.2.3".parse().unwrap()));
 /// assert!(!forwarded.is_trusted("192.0.2.1".parse().unwrap()));
 /// // No proxy at all would refuse every forwarded certificate: a mistake, so an error.
@@ -97,7 +97,8 @@ pub struct ForwardedClientCertificates(Arc<Settings>);
 #[derive(Debug)]
 struct Settings {
     format: ForwardedCertificateFormat,
-    header: HeaderName,
+    /// Lowercase, as HTTP/2 and gRPC metadata spell every name.
+    header: String,
     trusted_proxies: Vec<IpNet>,
 }
 
@@ -121,16 +122,17 @@ impl ForwardedClientCertificates {
         }
         Ok(Self(Arc::new(Settings {
             format,
-            header: format.default_header(),
+            header: format.default_header().to_string(),
             trusted_proxies,
         })))
     }
 
-    /// Read the certificate from `header` instead of the format's default.
-    pub fn with_header(self, header: HeaderName) -> Self {
+    /// Read the certificate from `header` instead of the format's default. Header names
+    /// are case-insensitive; it is kept in lowercase.
+    pub fn with_header(self, header: impl AsRef<str>) -> Self {
         Self(Arc::new(Settings {
             format: self.0.format,
-            header,
+            header: header.as_ref().to_ascii_lowercase(),
             trusted_proxies: self.0.trusted_proxies.clone(),
         }))
     }
@@ -139,7 +141,8 @@ impl ForwardedClientCertificates {
         self.0.format
     }
 
-    pub fn header(&self) -> &HeaderName {
+    /// The header's name, in lowercase.
+    pub fn header(&self) -> &str {
         &self.0.header
     }
 
@@ -156,13 +159,10 @@ impl ForwardedClientCertificates {
     }
 
     /// The certificate in the header's `values`, as `proxy` forwarded it.
-    fn parse<'a>(
-        &self,
-        values: impl Iterator<Item = &'a http::HeaderValue>,
-        proxy: IpAddr,
-    ) -> Result<ClientCertificate, String> {
+    fn parse(&self, values: &[&[u8]], proxy: IpAddr) -> Result<ClientCertificate, String> {
         let values = values
-            .map(|value| value.to_str().map_err(|_| "not ASCII".to_string()))
+            .iter()
+            .map(|value| text(value).ok_or_else(|| "not ASCII".to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         let pem = match self.0.format {
             // Several XFCC lines are one list, as RFC 9110 joins repeated fields.
@@ -195,12 +195,6 @@ fn unmapped(net: IpNet) -> IpNet {
     }
 }
 
-/// Why lifting a forwarded certificate refused the request, with the metric reason.
-pub(super) struct Refusal {
-    pub(super) reason: &'static str,
-    pub(super) error: AuthenticationError,
-}
-
 /// What the forwarded-certificate header says about a request.
 pub(super) enum Forwarded {
     /// No forwarded header, and the peer is not a trusted proxy.
@@ -211,20 +205,18 @@ pub(super) enum Forwarded {
     Certificate(ClientCertificate),
 }
 
-/// Look at the forwarded-certificate header of a request with `headers` and
-/// `extensions`, refusing it unless a trusted proxy sent it.
-pub(super) fn lift(
-    headers: &HeaderMap,
-    extensions: &http::Extensions,
+/// Look at the forwarded-certificate header of a request whose values `values` looks up,
+/// from `peer`, refusing it unless a trusted proxy sent it.
+pub(super) fn lift<'h>(
+    values: &Lookup<'_, 'h>,
+    peer: Option<IpAddr>,
+    settings: Option<&ForwardedClientCertificates>,
 ) -> Result<Forwarded, Refusal> {
-    let settings = extensions.get::<ForwardedClientCertificates>();
-    let peer = extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(address)| address.ip().to_canonical());
+    let peer = peer.map(|peer| peer.to_canonical());
     let Some(settings) = settings else {
         // Disabled: either default header, from anyone, is refused.
         for name in [XFCC_HEADER, NGINX_HEADER] {
-            if headers.contains_key(name) {
+            if !values(name).is_empty() {
                 return Err(untrusted(
                     name,
                     peer,
@@ -235,16 +227,16 @@ pub(super) fn lift(
         return Ok(Forwarded::Absent);
     };
     let trusted = peer.filter(|peer| settings.is_trusted(*peer));
-    let mut values = headers.get_all(settings.header()).iter().peekable();
-    match (trusted, values.peek().is_some()) {
+    let values = values(settings.header());
+    match (trusted, !values.is_empty()) {
         (None, false) => Ok(Forwarded::Absent),
         (None, true) => Err(untrusted(
-            settings.header().as_str(),
+            settings.header(),
             peer,
             "the peer is not a trusted proxy",
         )),
         (Some(_), false) => Ok(Forwarded::FromProxy),
-        (Some(proxy), true) => match settings.parse(values, proxy) {
+        (Some(proxy), true) => match settings.parse(&values, proxy) {
             Ok(certificate) => Ok(Forwarded::Certificate(certificate)),
             Err(reason) => Err(Refusal {
                 reason: "malformed",
@@ -385,45 +377,33 @@ mod tests {
         .unwrap()
     }
 
-    fn request(
-        settings: Option<ForwardedClientCertificates>,
-        peer: Option<&str>,
-        headers: &[(&str, &str)],
-    ) -> (HeaderMap, http::Extensions) {
-        let mut map = HeaderMap::new();
-        for (name, value) in headers {
-            map.append(HeaderName::try_from(*name).unwrap(), value.parse().unwrap());
-        }
-        let mut extensions = http::Extensions::new();
-        if let Some(settings) = settings {
-            extensions.insert(settings);
-        }
-        if let Some(peer) = peer {
-            extensions.insert(ConnectInfo::<SocketAddr>(peer.parse().unwrap()));
-        }
-        (map, extensions)
-    }
-
     fn lifted(
         settings: Option<ForwardedClientCertificates>,
         peer: Option<&str>,
         headers: &[(&str, &str)],
     ) -> Result<Forwarded, Refusal> {
-        let (headers, extensions) = request(settings, peer, headers);
-        lift(&headers, &extensions)
+        let values = |name: &str| -> Vec<&[u8]> {
+            headers
+                .iter()
+                .filter(|(header, _)| header.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_bytes())
+                .collect()
+        };
+        let peer = peer.map(|peer| peer.parse::<std::net::SocketAddr>().unwrap().ip());
+        lift(&values, peer, settings.as_ref())
     }
 
     fn certificate(result: Result<Forwarded, Refusal>) -> ClientCertificate {
         match result {
             Ok(Forwarded::Certificate(certificate)) => certificate,
             Ok(_) => panic!("no certificate"),
-            Err(refusal) => panic!("refused: {}", refusal.error),
+            Err(refusal) => panic!("refused: {}", refusal.error()),
         }
     }
 
     fn refused(result: Result<Forwarded, Refusal>) -> &'static str {
         match result {
-            Err(refusal) => refusal.reason,
+            Err(refusal) => refusal.reason(),
             Ok(_) => panic!("not refused"),
         }
     }
@@ -473,8 +453,7 @@ mod tests {
 
     #[test]
     fn a_configured_header_replaces_the_default() {
-        let settings = settings(ForwardedCertificateFormat::Nginx)
-            .with_header(HeaderName::from_static("x-client-cert"));
+        let settings = settings(ForwardedCertificateFormat::Nginx).with_header("X-Client-Cert");
         let pem = encoded(PEM);
         certificate(lifted(
             Some(settings.clone()),

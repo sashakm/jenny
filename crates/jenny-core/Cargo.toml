@@ -31,14 +31,19 @@ uuid = { workspace = true }
 # Protobuf contracts of DTOs (ADR-021), outside `domain` and `port`.
 prost = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
-# proto3 JSON's encoding of `bytes` fields (`proto::json::bytes`).
-base64 = { workspace = true, optional = true }
+# Forwarded client certificates (`credentials`), and proto3 JSON's encoding of `bytes`
+# fields (`proto::json::bytes`).
+base64 = { workspace = true }
+# The trusted proxies of forwarded client certificates, as CIDRs, and their URL-encoded
+# PEM (`credentials`).
+ipnet = { workspace = true }
+percent-encoding = { workspace = true }
 
 [features]
 default = []
 # `jenny_core::proto`: what `#[derive(Dto)]` emits under `protobuf` calls into, the
 # descriptors, and `ProtoContract`, which renders and checks the `.proto`.
-protobuf = ["dep:prost", "dep:prost-types", "dep:base64"]
+protobuf = ["dep:prost", "dep:prost-types"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
