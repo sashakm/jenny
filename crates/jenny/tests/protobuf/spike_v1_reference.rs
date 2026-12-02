@@ -36,16 +36,39 @@ pub struct Outer {
     pub extra: ::core::option::Option<::prost_types::Value>,
     #[prost(message, optional, tag = "14")]
     pub attributes: ::core::option::Option<::prost_types::Struct>,
-    #[prost(oneof = "outer::Choice", tags = "15, 16")]
-    pub choice: ::core::option::Option<outer::Choice>,
+    #[prost(message, optional, tag = "15")]
+    pub choice: ::core::option::Option<Choice>,
+    #[prost(string, tag = "16")]
+    pub id: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "17")]
+    pub raw: ::prost::alloc::vec::Vec<u8>,
+    #[prost(uint64, tag = "18")]
+    pub big: u64,
+    #[prost(float, tag = "19")]
+    pub small: f32,
+    #[prost(enumeration = "Color", repeated, tag = "20")]
+    pub levels: ::prost::alloc::vec::Vec<i32>,
+    #[prost(map = "string, enumeration(Color)", tag = "21")]
+    pub by_color: ::std::collections::HashMap<::prost::alloc::string::String, i32>,
+    #[prost(enumeration = "Color", optional, tag = "22")]
+    pub maybe_color: ::core::option::Option<i32>,
+    #[prost(message, optional, tag = "23")]
+    pub when: ::core::option::Option<::prost_types::Timestamp>,
+    #[prost(map = "uint32, message", tag = "24")]
+    pub values: ::std::collections::HashMap<u32, ::prost_types::Value>,
 }
-/// Nested message and enum types in `Outer`.
-pub mod outer {
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Choice {
+    #[prost(oneof = "choice::Choice", tags = "1, 2")]
+    pub choice: ::core::option::Option<choice::Choice>,
+}
+/// Nested message and enum types in `Choice`.
+pub mod choice {
     #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
     pub enum Choice {
-        #[prost(message, tag = "15")]
+        #[prost(message, tag = "1")]
         Picked(super::Inner),
-        #[prost(string, tag = "16")]
+        #[prost(string, tag = "2")]
         Label(::prost::alloc::string::String),
     }
 }

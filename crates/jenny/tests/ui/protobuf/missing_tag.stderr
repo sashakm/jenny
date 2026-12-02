@@ -1,0 +1,5 @@
+error: with protobuf, `body` needs `#[dto(tag = n)]`: a field number is the contract's compatibility promise, so it is never derived from the declaration order
+ --> tests/ui/protobuf/missing_tag.rs:7:5
+  |
+7 |     body: String,
+  |     ^^^^

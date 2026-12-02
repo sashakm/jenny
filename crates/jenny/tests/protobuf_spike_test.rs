@@ -293,5 +293,8 @@ fn an_unspecified_enum_value_is_refused() {
     encoding::int32::encode(6, &0, &mut bytes);
 
     let error = Outer::decode(bytes.as_slice()).unwrap_err();
-    assert!(error.to_string().contains("invalid Color value 0"), "{error}");
+    assert!(
+        error.to_string().contains("invalid Color value 0"),
+        "{error}"
+    );
 }

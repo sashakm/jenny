@@ -23,6 +23,7 @@
 //! | [`jenny::memory`](memory) | driven adapter | [`Memory`](memory::Memory), an in-memory [`Store`]; [`MemoryBlobs`](memory::MemoryBlobs), in-memory [`Blobs`](port::Blobs); [`MemoryLease`](memory::MemoryLease), an in-memory [`Lease`]; and [`Queryable`](memory::Queryable), the criteria evaluator it shares with the NATS store |
 //! | [`jenny::metrics`](metrics) | everywhere | counters, histograms, up-down counters and gauges, and the [`MetricsRecorder`](metrics::MetricsRecorder) hook |
 //! | [`jenny::trace`](trace) | adapters, composition root | the W3C trace-context propagation hook: [`continue_from`](trace::continue_from), [`inject`](trace::inject), [`link`](trace::link), [`install_trace_propagation`](trace::install_trace_propagation) |
+//! | `jenny::proto` | inbound adapters, tests | with `protobuf`: `ProtoMessage`, `ProtoEnum`, the descriptors, and `ProtoContract`, which renders a package's `.proto` and checks it against the committed one (ADR-021) |
 //! | [`jenny::testing`](testing) | tests | [`RecordedEvents`](testing::RecordedEvents), a backend's round trips for scopes and policy links ([`testing::scopes`], [`testing::policy_links`]) and its lease contract ([`testing::lease`]), a recording metrics recorder ([`testing::metrics`]) |
 //! | `jenny::server` | composition root | the `JennyServer` runtime, and `jenny::server::telemetry` (logs, traces, metrics); with `security`, `jenny::server::keys` (`keys mint` and `keys revoke`, the JWKS, mint and revoke endpoints); `jenny::server::tls` (`server.tls`: HTTPS, client certificates); `server.forwarded_client_cert` (`ForwardedClientCertConfig`: certificates forwarded by trusted proxies); with `security`, `security.identity.attributes` (`JennyServer::identity_schema`, `identity_authenticator`), `security.identity.userinfo`/`introspection` (`JennyServer::introspection`) stored profiles (`with_profiles`, `user_profiles`, `jenny::server::profile`: `GET`/`PATCH <framework_path>/me/profile`), Cedar policies from `security.policies` (`JennyServer::policies`), loaded at startup and reloaded until shutdown, and stored scopes (`with_scopes` or `security.scopes`, `scope_admin`, `jenny::server::scopes`: the `scopes` endpoint group under `<framework_path>/scopes`, the `scopes` readiness check), and policy links beside them (`with_policy_links`, `policy_delegation`, `<framework_path>/scopes/{id}/links`) |
 //!
@@ -77,6 +78,7 @@
 //! | `objects` | blob storage — S3 and compatibles, local files, memory — behind [`Blobs`](port::Blobs); with `server`, a store from `objects` |
 //! | `security` | authentication (JWT, opaque tokens through introspection, hashed and signed API keys, client certificates) and Cedar authorization; with `server`, signing keys from `security.signed_keys`, their JWKS, the mint and revoke endpoints, the `keys mint` and `keys revoke` subcommands, a revocation list in memory, Postgres or NATS, the identity attribute schema from `security.identity.attributes`, `userinfo` and introspection from `security.identity`, stored profiles with their `/me/profile` endpoint, Cedar policy files from `security.policies`, reloaded without a restart, and stored scopes and policy links from `security.scopes` with their endpoints |
 //! | `openapi` | OpenAPI schemas for the REST wire types |
+//! | `protobuf` | `#[derive(Dto)]` also makes a protobuf message, and [`jenny::proto`](proto) renders the `.proto` and checks it against a committed copy (ADR-021) |
 //! | `swagger-ui` | a browsable Swagger UI, assets compiled in (implies `openapi`); served once `server.endpoints.swagger.enabled` is set |
 //! | `telemetry-otlp` / `telemetry-prometheus` | telemetry backends (imply `server`); logs reach Loki over OTLP |
 //! | `full` | every adapter and the runtime |
@@ -119,6 +121,8 @@ pub use jenny_core::domain;
 pub use jenny_core::memory;
 pub use jenny_core::metrics;
 pub use jenny_core::port;
+#[cfg(feature = "protobuf")]
+pub use jenny_core::proto;
 pub use jenny_core::scopes;
 pub use jenny_core::task;
 pub use jenny_core::testing;

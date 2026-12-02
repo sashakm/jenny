@@ -12,38 +12,41 @@ fn not_shouting(value: &str) -> Result<(), String> {
     }
 }
 
+// The tags only count with `protobuf`, which `--all-features` turns on, and a message
+// is decoded from its `Default`.
 /// A note to create.
-#[derive(Debug, Deserialize, Dto)]
+#[derive(Debug, Default, Deserialize, Dto)]
 struct NoteRequest {
-    #[dto(not_empty, max_len = 8, example = "Shopping")]
+    #[dto(tag = 1, not_empty, max_len = 8, example = "Shopping")]
     title: String,
 
-    #[dto(min_len = 2, max_len = 100, description = "Free text")]
+    #[dto(tag = 2, min_len = 2, max_len = 100, description = "Free text")]
     #[serde(default)]
     body: String,
 
-    #[dto(min = 1, max = 5)]
-    priority: u8,
+    #[dto(tag = 3, min = 1, max = 5)]
+    priority: u32,
 
     /// Only checked when present.
-    #[dto(not_empty, max_len = 4)]
+    #[dto(tag = 4, not_empty, max_len = 4)]
     tag: Option<String>,
 
-    #[dto(custom = "not_shouting")]
+    #[dto(tag = 5, custom = "not_shouting")]
     slug: String,
 }
 
 /// Named the way serde names it on the wire.
-#[derive(Debug, Deserialize, Dto)]
+#[derive(Debug, Default, Deserialize, Dto)]
 #[serde(rename_all = "camelCase")]
 struct SignUp {
-    #[dto(not_empty)]
+    #[dto(tag = 1, not_empty)]
     first_name: String,
 
-    #[dto(not_empty)]
+    #[dto(tag = 2, not_empty)]
     #[serde(rename = "mail")]
     email_address: String,
 
+    #[dto(tag = 3)]
     #[serde(default)]
     #[allow(dead_code)]
     newsletter: bool,

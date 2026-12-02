@@ -1,0 +1,5 @@
+error: tag 1 is already used by `title`
+ --> tests/ui/protobuf/duplicate_tag.rs:7:17
+  |
+7 |     #[dto(tag = 1)]
+  |                 ^

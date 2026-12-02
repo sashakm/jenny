@@ -1,0 +1,5 @@
+error: Dto supports serde's default, externally tagged enums only; `#[serde(untagged)]` changes the JSON into something a schema or a protobuf oneof cannot describe
+ --> tests/ui/protobuf/untagged.rs:5:9
+  |
+5 | #[serde(untagged)]
+  |         ^^^^^^^^

@@ -31,8 +31,21 @@ message Outer {
   map<string, Inner> named = 12;
   google.protobuf.Value extra = 13;
   google.protobuf.Struct attributes = 14;
+  Choice choice = 15;
+  string id = 16;
+  bytes raw = 17;
+  uint64 big = 18;
+  float small = 19;
+  repeated Color levels = 20;
+  map<string, Color> by_color = 21;
+  optional Color maybe_color = 22;
+  google.protobuf.Timestamp when = 23;
+  map<uint32, google.protobuf.Value> values = 24;
+}
+
+message Choice {
   oneof choice {
-    Inner picked = 15;
-    string label = 16;
+    Inner picked = 1;
+    string label = 2;
   }
 }
