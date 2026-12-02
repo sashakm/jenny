@@ -3,7 +3,7 @@
 //!
 //! ```
 //! use axum::extract::{Path, State};
-//! use jenny_rest::{ApiResult, Ctx, IfMatch, Json, StatusCode, Versioned};
+//! use jenny_rest::{ApiResult, Ctx, IfMatch, Body, StatusCode, Versioned};
 //! # use jenny_core::port::{Loaded, Version};
 //! # use jenny_core::domain::DomainResult;
 //! # #[derive(Clone)] struct Notes;
@@ -12,9 +12,9 @@
 //! #     async fn edit(&self, _: u32, _: String, _: Option<Version>) -> DomainResult<()> { Ok(()) }
 //! # }
 //! /// `ETag: "3"` on the way out…
-//! async fn fetch(State(notes): State<Notes>, Path(id): Path<u32>) -> ApiResult<Versioned<Json<String>>> {
+//! async fn fetch(State(notes): State<Notes>, Path(id): Path<u32>) -> ApiResult<Versioned<Body<String>>> {
 //!     let (note, version) = notes.fetch(id).await?;
-//!     Ok(Versioned::new(version, Json(note)))
+//!     Ok(Versioned::new(version, Body(note)))
 //! }
 //!
 //! /// …and `If-Match: "3"` on the way back in, handed to the use case as the version
@@ -23,7 +23,7 @@
 //!     State(notes): State<Notes>,
 //!     Path(id): Path<u32>,
 //!     IfMatch(expected): IfMatch,
-//!     Json(title): Json<String>,
+//!     Body(title): Body<String>,
 //! ) -> ApiResult<StatusCode> {
 //!     notes.edit(id, title, expected).await?;
 //!     Ok(StatusCode::NO_CONTENT)

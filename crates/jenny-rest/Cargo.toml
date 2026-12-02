@@ -42,9 +42,14 @@ utoipa = { workspace = true, optional = true }
 [features]
 default = []
 openapi = ["dep:utoipa"]
+# `Body` also reads and writes binary protobuf (`application/protobuf`), and needs its
+# types to be protobuf messages, which `#[derive(Dto)]` makes them (ADR-021).
+protobuf = ["jenny-core/protobuf"]
 
 [dev-dependencies]
 jenny-security = { workspace = true }
+# Test bodies that are protobuf messages with or without the feature.
+prost = { workspace = true, features = ["derive"] }
 tower = { workspace = true, features = ["util"] }
 
 # Everything is feature-gated, so docs.rs would otherwise show next to nothing.

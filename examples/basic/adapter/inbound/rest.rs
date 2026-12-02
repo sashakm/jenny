@@ -1,7 +1,9 @@
 //! The REST driving adapter for notes.
 //!
-//! Everything HTTP-shaped lives here and nowhere else: the JSON DTOs, the conversions
-//! into domain commands, and the status codes. Each handler is three lines — extract,
+//! Everything HTTP-shaped lives here and nowhere else: the DTOs, the conversions into
+//! domain commands, and the status codes. `Body` reads and writes JSON, and binary
+//! protobuf too when the `protobuf` feature is on, chosen by `Content-Type` and
+//! `Accept`; the handlers do not know which. Each handler is three lines — extract,
 //! convert, call — because anything longer would be business logic in the wrong ring.
 //!
 //! There is no PATCH handler, and the adapter still answers PATCH: it accepts JSON
@@ -20,7 +22,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header::CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use jenny::port::Blob;
-use jenny::rest::{ApiResult, Ctx, IfMatch, Json, Listing, Routes, StatusCode, Versioned};
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Routes, StatusCode, Versioned};
 use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -63,6 +65,21 @@ pub struct NoteResponse {
     /// Archived notes are read-only.
     #[dto(tag = 4)]
     archived: bool,
+}
+
+/// A page of notes. A list is a message of its own rather than a bare array, since
+/// protobuf has no top-level arrays (ADR-021).
+#[derive(Debug, Default, Serialize, Dto)]
+pub struct NoteList {
+    #[dto(tag = 1)]
+    items: Vec<NoteResponse>,
+}
+
+/// The id of what was created: a message, since protobuf has no top-level scalars.
+#[derive(Debug, Default, Serialize, Dto)]
+pub struct Created {
+    #[dto(tag = 1)]
+    id: Uuid,
 }
 
 /// The notes a note refers to, and the notes that refer to it.
@@ -123,33 +140,31 @@ impl TryFrom<NoteRequest> for EditNote {
     }
 }
 
-async fn list(
-    State(notes): State<Notes>,
-    listing: Listing,
-    cx: Ctx,
-) -> ApiResult<Json<Vec<NoteResponse>>> {
+async fn list(State(notes): State<Notes>, listing: Listing, cx: Ctx) -> ApiResult<Body<NoteList>> {
     let found = notes.list(&listing, &cx).await?;
-    Ok(Json(found.iter().map(NoteResponse::from).collect()))
+    Ok(Body(NoteList {
+        items: found.iter().map(NoteResponse::from).collect(),
+    }))
 }
 
 async fn create(
     State(notes): State<Notes>,
     cx: Ctx,
-    Json(dto): Json<NoteRequest>,
-) -> ApiResult<(StatusCode, Json<Uuid>)> {
+    Body(dto): Body<NoteRequest>,
+) -> ApiResult<(StatusCode, Body<Created>)> {
     let id = notes.create(dto.try_into()?, &cx).await?;
-    Ok((StatusCode::CREATED, Json(id.as_uuid())))
+    Ok((StatusCode::CREATED, Body(Created { id: id.as_uuid() })))
 }
 
 async fn fetch(
     State(notes): State<Notes>,
     Path(id): Path<Uuid>,
     cx: Ctx,
-) -> ApiResult<Versioned<Json<NoteResponse>>> {
+) -> ApiResult<Versioned<Body<NoteResponse>>> {
     let note = notes.fetch(NoteId::from_uuid(id), &cx).await?;
     Ok(Versioned::new(
         note.version(),
-        Json(NoteResponse::from(&*note)),
+        Body(NoteResponse::from(&*note)),
     ))
 }
 
@@ -158,7 +173,7 @@ async fn update(
     Path(id): Path<Uuid>,
     IfMatch(expected): IfMatch,
     cx: Ctx,
-    Json(dto): Json<NoteRequest>,
+    Body(dto): Body<NoteRequest>,
 ) -> ApiResult<StatusCode> {
     notes
         .edit(NoteId::from_uuid(id), dto.try_into()?, expected, &cx)
@@ -180,9 +195,9 @@ async fn delete(
     Path(id): Path<Uuid>,
     IfMatch(expected): IfMatch,
     cx: Ctx,
-) -> ApiResult<Json<NoteResponse>> {
+) -> ApiResult<Body<NoteResponse>> {
     let removed = notes.delete(NoteId::from_uuid(id), expected, &cx).await?;
-    Ok(Json(NoteResponse::from(&removed)))
+    Ok(Body(NoteResponse::from(&removed)))
 }
 
 /// The body as it came, with its media type: an attachment is whatever the client sent.
@@ -240,9 +255,9 @@ async fn links(
     State(notes): State<Notes>,
     Path(id): Path<Uuid>,
     cx: Ctx,
-) -> ApiResult<Json<LinksResponse>> {
+) -> ApiResult<Body<LinksResponse>> {
     let links = notes.links(NoteId::from_uuid(id), &cx).await?;
-    Ok(Json(links.into()))
+    Ok(Body(links.into()))
 }
 
 /// The whole adapter, as one value. No trait to implement, nothing to erase.

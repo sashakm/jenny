@@ -338,13 +338,13 @@ impl IntoResponse for Problem {
 ///
 /// ```
 /// # use std::sync::Arc;
-/// use jenny_rest::{ApiResult, Json};
+/// use jenny_rest::{ApiResult, Body};
 /// # use jenny_core::domain::{DomainError, ValidationIssue};
 /// # use jenny_core::port::Context;
 /// # struct FetchNote;
 /// # impl FetchNote { async fn invoke(&self, _: u32, _: &Context) -> Result<String, DomainError> { Ok("note".into()) } }
-/// async fn fetch(uc: Arc<FetchNote>) -> ApiResult<Json<String>> {
-///     Ok(Json(uc.invoke(1, &Context::new()).await?))
+/// async fn fetch(uc: Arc<FetchNote>) -> ApiResult<Body<String>> {
+///     Ok(Body(uc.invoke(1, &Context::new()).await?))
 /// }
 /// ```
 pub type ApiResult<T> = Result<T, Problem>;

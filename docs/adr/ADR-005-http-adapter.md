@@ -1,6 +1,6 @@
 # ADR-005: The HTTP Adapter — axum and tower
 
-**Status:** Accepted — the JSON Patch mode and conditional requests are ADR-014; the derive's protobuf message is ADR-021
+**Status:** Accepted — the JSON Patch mode and conditional requests are ADR-014; the derive's protobuf message, and `Body` in place of `Json`, are ADR-021
 **Date:** 2026-08-24
 
 ## Context
@@ -98,10 +98,13 @@ because `sort` and `filter` repeat, and `serde_urlencoded` keeps only one value 
 — the second `sort=` would be silently dropped. Parameters it does not recognise are
 left alone, so a handler can take both `Listing` and its own `Query<T>`.
 
-### `#[derive(Dto)]`, for inbound DTOs only
+### `#[derive(Dto)]`, for adapter DTOs only
 
 A DTO's constraints would otherwise be written twice: once as validation, once as an
 OpenAPI schema, and they drift. One attribute set now drives both.
+
+Inbound DTOs first, and since ADR-021 response DTOs too: a `Body` must encode in every
+encoding the adapter speaks, so what goes out derives `Dto` as well.
 
 Scoped to adapter DTOs on purpose. ADR-003 rejected a validation derive for *domain
 invariants* — rules interesting enough to be worth writing resist declarative syntax —
@@ -148,9 +151,9 @@ Each mounted resource gets its `Urn` stamped onto every request it serves, so a
 and the status mapping happens at the boundary:
 
 ```rust,ignore
-async fn create(...) -> ApiResult<(StatusCode, Json<Uuid>)> {
+async fn create(...) -> ApiResult<(StatusCode, Body<Created>)> {
     let id = notes.create(dto.try_into()?, &cx).await?;
-    Ok((StatusCode::CREATED, Json(id.as_uuid())))
+    Ok((StatusCode::CREATED, Body(Created { id: id.as_uuid() })))
 }
 ```
 
@@ -171,9 +174,13 @@ Choices worth recording:
   for operators. 4xx details *are* sent, because the caller made a mistake and needs to
   know which.
 
-`jenny_rest::Json` is a newtype over `axum::Json` whose rejections are also `Problem`s,
-and the runtime installs problem-shaped 404 and 405 fallbacks. The result is that every
-failure a client can provoke has one content type and one shape.
+`jenny_rest::Body` (once `jenny_rest::Json`, a newtype over `axum::Json`) reads and
+writes bodies with every rejection a `Problem`, and the runtime installs problem-shaped
+404 and 405 fallbacks. The result is that every failure a client can provoke has one
+content type and one shape. `Body` negotiates JSON and, with `protobuf`, binary protobuf
+by `Content-Type` and `Accept` (ADR-021); a `Problem` stays JSON whatever `Accept` says,
+and an `Accept` nothing satisfies is a `406` in JSON for `GET` and `HEAD`; an unsafe
+method, whose write has already happened, answers JSON instead (ADR-021).
 
 ### Security layers take ports, not mechanisms
 
@@ -209,7 +216,10 @@ framework has no business making for a service.
 ### The OpenAPI document is supplied, not inferred
 
 `RestAdapter::with_openapi` takes the document from your own `#[derive(OpenApi)]` type,
-and the runtime merges every adapter's and serves it. It is not inferred from `Routes`,
+and the runtime merges every adapter's and serves it. Paths are the service's
+`utoipa::path` annotations too, so with `protobuf` a negotiated body lists both media
+types there, `content((T = "application/json"), (T = "application/protobuf"))`; `Body`'s
+rustdoc shows the spelling. It is not inferred from `Routes`,
 because that would mean either annotating every handler or guessing at request and
 response shapes — and a guessed API document is worse than none, since clients trust it.
 

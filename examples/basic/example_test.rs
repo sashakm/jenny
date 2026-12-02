@@ -121,7 +121,7 @@ async fn a_note_can_be_created_read_updated_and_deleted(svc: &Service) {
         .post("/api/notes", json!({ "title": "Shopping", "body": "milk" }))
         .await;
     assert_eq!(status, StatusCode::CREATED);
-    let id: Uuid = serde_json::from_value(id).unwrap();
+    let id: Uuid = serde_json::from_value(id["id"].clone()).unwrap();
 
     let (status, note) = svc.get(&format!("/api/notes/{id}")).await;
     assert_eq!(status, StatusCode::OK);
@@ -131,7 +131,7 @@ async fn a_note_can_be_created_read_updated_and_deleted(svc: &Service) {
 
     let (status, all) = svc.get("/api/notes").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(all.as_array().unwrap().len(), 1);
+    assert_eq!(all["items"].as_array().unwrap().len(), 1);
 
     let status = svc
         .put(
@@ -152,7 +152,7 @@ async fn a_note_can_be_created_read_updated_and_deleted(svc: &Service) {
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (_, all) = svc.get("/api/notes").await;
-    assert!(all.as_array().unwrap().is_empty());
+    assert!(all["items"].as_array().unwrap().is_empty());
 }
 
 async fn listings_can_be_sorted_filtered_and_paged(svc: &Service) {
@@ -162,7 +162,8 @@ async fn listings_can_be_sorted_filtered_and_paged(svc: &Service) {
     }
 
     let titles = |body: &Value| -> Vec<String> {
-        body.as_array()
+        body["items"]
+            .as_array()
             .unwrap()
             .iter()
             .map(|n| n["title"].as_str().unwrap().to_string())
@@ -202,7 +203,7 @@ async fn listings_can_be_sorted_filtered_and_paged(svc: &Service) {
 
     for title in titles(&svc.get("/api/notes").await.1) {
         let (_, all) = svc.get("/api/notes").await;
-        let id = all
+        let id = all["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -217,7 +218,7 @@ async fn a_domain_rule_becomes_the_right_status(svc: &Service) {
     let (_, id) = svc
         .post("/api/notes", json!({ "title": "Archive me", "body": "" }))
         .await;
-    let id: Uuid = serde_json::from_value(id).unwrap();
+    let id: Uuid = serde_json::from_value(id["id"].clone()).unwrap();
 
     assert_eq!(
         svc.post_empty(&format!("/api/notes/{id}/archive")).await,
@@ -240,7 +241,7 @@ async fn a_domain_rule_becomes_the_right_status(svc: &Service) {
 
 async fn a_note_can_carry_an_attachment(svc: &Service) {
     let (_, id) = svc.post("/api/notes", json!({ "title": "Receipt" })).await;
-    let id: Uuid = serde_json::from_value(id).unwrap();
+    let id: Uuid = serde_json::from_value(id["id"].clone()).unwrap();
     let attachment = svc.url(&format!("/api/notes/{id}/attachment"));
 
     let response = svc
@@ -279,7 +280,7 @@ async fn notes_link_to_each_other(svc: &Service) {
     let mut ids = Vec::new();
     for title in ["Recipe", "Shopping", "Pantry"] {
         let (_, id) = svc.post("/api/notes", json!({ "title": title })).await;
-        ids.push(serde_json::from_value::<Uuid>(id).unwrap());
+        ids.push(serde_json::from_value::<Uuid>(id["id"].clone()).unwrap());
     }
     let [recipe, shopping, pantry] = ids[..] else {
         unreachable!()
@@ -340,7 +341,7 @@ async fn notes_can_be_patched_and_writes_can_be_made_conditional(svc: &Service) 
     let (_, id) = svc
         .post("/api/notes", json!({ "title": "Shopping", "body": "milk" }))
         .await;
-    let id: Uuid = serde_json::from_value(id).unwrap();
+    let id: Uuid = serde_json::from_value(id["id"].clone()).unwrap();
     let note = format!("/api/notes/{id}");
     assert_eq!(svc.etag(&note).await, r#""1""#);
 
@@ -476,6 +477,87 @@ async fn service_and_framework_metrics_are_scraped(svc: &Service) {
     );
 }
 
+/// The same handlers speak binary protobuf when asked to (ADR-021): a note created
+/// from a protobuf body reads back as protobuf and as JSON.
+#[cfg(feature = "protobuf")]
+async fn a_note_travels_as_protobuf(svc: &Service) {
+    use crate::adapter::inbound::rest::{Created, NoteList, NoteRequest, NoteResponse};
+    use jenny::proto::Message;
+
+    const PROTOBUF: &str = "application/protobuf";
+
+    let request: NoteRequest =
+        serde_json::from_value(json!({ "title": "Binary", "body": "bytes" })).unwrap();
+    let response = svc
+        .client
+        .post(svc.url("/api/notes"))
+        .header("content-type", PROTOBUF)
+        .header("accept", PROTOBUF)
+        .body(request.encode_to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.headers()["content-type"], PROTOBUF);
+    let created = Created::decode(response.bytes().await.unwrap()).unwrap();
+    let id = serde_json::to_value(&created).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/api/notes/{id}");
+
+    let response = svc
+        .client
+        .get(svc.url(&path))
+        .header("accept", PROTOBUF)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], PROTOBUF);
+    assert_eq!(response.headers()["etag"], "\"1\"");
+    assert_eq!(response.headers()["vary"], "accept");
+    let note = NoteResponse::decode(response.bytes().await.unwrap()).unwrap();
+    let expected = json!({ "id": id, "title": "Binary", "body": "bytes", "archived": false });
+    assert_eq!(serde_json::to_value(&note).unwrap(), expected);
+
+    // The same note, as JSON.
+    let (status, note) = svc.get(&path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(note, expected);
+
+    // A list is a message too.
+    let response = svc
+        .client
+        .get(svc.url("/api/notes"))
+        .header("accept", PROTOBUF)
+        .send()
+        .await
+        .unwrap();
+    let list = NoteList::decode(response.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&list).unwrap()["items"],
+        json!([expected])
+    );
+
+    // A failure is a problem in JSON, however the client asked.
+    let response = svc
+        .client
+        .get(svc.url(&format!("/api/notes/{}", Uuid::new_v4())))
+        .header("accept", PROTOBUF)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/problem+json"
+    );
+
+    let (status, _) = svc.delete(&path).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn the_example_service_works_end_to_end() {
     let args = ServerArgs {
@@ -509,6 +591,8 @@ async fn the_example_service_works_end_to_end() {
     a_note_can_carry_an_attachment(&svc).await;
     notes_link_to_each_other(&svc).await;
     failures_are_problem_documents(&svc).await;
+    #[cfg(feature = "protobuf")]
+    a_note_travels_as_protobuf(&svc).await;
     #[cfg(feature = "telemetry-prometheus")]
     service_and_framework_metrics_are_scraped(&svc).await;
 
@@ -643,7 +727,7 @@ async fn an_archive_request_on_jetstream_archives_the_note() {
     let (_, id) = svc
         .post("/api/notes", json!({ "title": "Requested" }))
         .await;
-    let id: Uuid = serde_json::from_value(id).unwrap();
+    let id: Uuid = serde_json::from_value(id["id"].clone()).unwrap();
     jetstream
         .publish(
             "notes.requests.archive",
@@ -1132,6 +1216,35 @@ async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
     // Written through this process: the `editors` policy holds at once.
     assert_eq!(status(create("alice-secret")).await, StatusCode::CREATED);
 
+    // The same write in binary protobuf, both ways: the free-form maps travel as
+    // `google.protobuf.Struct`s (ADR-021), and come back as the JSON wrote them.
+    #[cfg(feature = "protobuf")]
+    {
+        use crate::adapter::inbound::profiles::{ProfileRequest, ProfileResponse};
+        use jenny::proto::Message;
+
+        let request: ProfileRequest =
+            serde_json::from_value(json!({ "attributes": { "department": "editorial" } })).unwrap();
+        let response = as_(
+            client.put(format!("{base}/api/profiles/{alice}")),
+            "admin-secret",
+        )
+        .header("content-type", "application/protobuf")
+        .header("accept", "application/protobuf")
+        .body(request.encode_to_vec())
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/protobuf");
+        assert!(response.headers().contains_key("etag"));
+        let saved = ProfileResponse::decode(response.bytes().await.unwrap()).unwrap();
+        let saved = serde_json::to_value(&saved).unwrap();
+        assert_eq!(saved["id"], json!(alice));
+        assert_eq!(saved["attributes"], json!({ "department": "editorial" }));
+        assert_eq!(saved["claimed"], json!({ "display_name": "Al" }));
+    }
+
     // The admin puts themselves in editorial with an example.com email (the `readers`
     // policy), then mints a key over HTTP: a snapshot of the admin as they are now.
     let response = as_(
@@ -1502,11 +1615,15 @@ async fn a_delegate_links_a_template_for_a_member_who_can_then_read() {
 #[cfg(feature = "protobuf")]
 #[test]
 fn the_committed_notes_contract_is_current() {
-    use crate::adapter::inbound::rest::{LinksResponse, NoteRequest, NoteResponse};
+    use crate::adapter::inbound::rest::{
+        Created, LinksResponse, NoteList, NoteRequest, NoteResponse,
+    };
 
     jenny::proto::ProtoContract::new("notes.v1")
         .message::<NoteRequest>()
         .message::<NoteResponse>()
+        .message::<NoteList>()
+        .message::<Created>()
         .message::<LinksResponse>()
         .assert_committed(concat!(
             env!("CARGO_MANIFEST_DIR"),

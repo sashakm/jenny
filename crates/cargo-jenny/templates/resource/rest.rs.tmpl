@@ -1,7 +1,11 @@
 //! The REST driving adapter for {{resource_plural}}.
 //!
-//! Everything HTTP-shaped lives here and nowhere else: the JSON DTOs, the conversions
-//! into domain commands, and the status codes. Each handler is a few lines — extract,
+//! Everything HTTP-shaped lives here and nowhere else: the DTOs, the conversions into
+//! domain commands, and the status codes. `Body` reads and writes JSON. The DTOs going
+//! out derive `Dto` like those coming in, and a list or an id is wrapped in one, so that
+//! turning on jenny's `protobuf` feature, which makes `Body` speak binary protobuf too,
+//! changes no handler: it only asks for `#[dto(tag = n)]` on every field and `Default`
+//! on every DTO (ADR-021). Each handler is a few lines — extract,
 //! convert, call — because anything longer would be business logic in the wrong ring.
 //!
 //! There is no PATCH handler, and the adapter still answers PATCH: it accepts JSON
@@ -12,7 +16,7 @@
 //! read — and one that tries to change an ignored field is refused with 422.
 
 use axum::extract::{Path, State};
-use jenny::rest::{ApiResult, Ctx, IfMatch, Json, Listing, Routes, StatusCode, Versioned};
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Routes, StatusCode, Versioned};
 use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -26,8 +30,8 @@ use crate::domain::model::{{resource_snake}}::{
 
 /// A {{resource_snake}} to create or replace.
 ///
-/// Deliberately *not* shared with any other adapter — a gRPC adapter gets its own
-/// protobuf type, and both convert into the same command.
+/// An adapter's type, never the domain's: it converts into a command, and whichever
+/// protocol it arrived by is forgotten there.
 ///
 /// `#[derive(Dto)]` turns these attributes into a `Validate` impl and, with the
 /// `openapi` feature, the matching schema. One place to change a bound, and the
@@ -42,16 +46,34 @@ pub struct {{resource_pascal}}Request {
 /// This resource's part of the OpenAPI document. The runtime merges it with every other
 /// adapter's and serves it at `<framework_path>/openapi.json`.
 #[derive(utoipa::OpenApi)]
-#[openapi(components(schemas({{resource_pascal}}Request)))]
+#[openapi(components(schemas(
+    {{resource_pascal}}Request,
+    {{resource_pascal}}Response,
+    {{resource_pascal}}List,
+    {{resource_pascal}}Created
+)))]
 pub struct {{resource_pascal}}Api;
 
 {{/if}}
 /// What this protocol returns.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Dto)]
 pub struct {{resource_pascal}}Response {
     id: Uuid,
     name: String,
     archived: bool,
+}
+
+/// A page of {{resource_plural}}: an object rather than a bare array, so it can grow fields
+/// (and be a protobuf message, which cannot be an array).
+#[derive(Debug, Serialize, Dto)]
+pub struct {{resource_pascal}}List {
+    items: Vec<{{resource_pascal}}Response>,
+}
+
+/// The id of a {{resource_snake}} just created.
+#[derive(Debug, Serialize, Dto)]
+pub struct {{resource_pascal}}Created {
+    id: Uuid,
 }
 
 impl From<&{{resource_pascal}}> for {{resource_pascal}}Response {
@@ -95,29 +117,34 @@ async fn list(
     State(service): State<{{resource_pascal}}s>,
     listing: Listing,
     cx: Ctx,
-) -> ApiResult<Json<Vec<{{resource_pascal}}Response>>> {
+) -> ApiResult<Body<{{resource_pascal}}List>> {
     let found = service.list(&listing, &cx).await?;
-    Ok(Json(found.iter().map({{resource_pascal}}Response::from).collect()))
+    Ok(Body({{resource_pascal}}List {
+        items: found.iter().map({{resource_pascal}}Response::from).collect(),
+    }))
 }
 
 async fn create(
     State(service): State<{{resource_pascal}}s>,
     cx: Ctx,
-    Json(dto): Json<{{resource_pascal}}Request>,
-) -> ApiResult<(StatusCode, Json<Uuid>)> {
+    Body(dto): Body<{{resource_pascal}}Request>,
+) -> ApiResult<(StatusCode, Body<{{resource_pascal}}Created>)> {
     let id = service.create(dto.try_into()?, &cx).await?;
-    Ok((StatusCode::CREATED, Json(id.as_uuid())))
+    Ok((
+        StatusCode::CREATED,
+        Body({{resource_pascal}}Created { id: id.as_uuid() }),
+    ))
 }
 
 async fn fetch(
     State(service): State<{{resource_pascal}}s>,
     Path(id): Path<Uuid>,
     cx: Ctx,
-) -> ApiResult<Versioned<Json<{{resource_pascal}}Response>>> {
+) -> ApiResult<Versioned<Body<{{resource_pascal}}Response>>> {
     let entity = service.fetch({{resource_pascal}}Id::from_uuid(id), &cx).await?;
     Ok(Versioned::new(
         entity.version(),
-        Json({{resource_pascal}}Response::from(&*entity)),
+        Body({{resource_pascal}}Response::from(&*entity)),
     ))
 }
 
@@ -126,7 +153,7 @@ async fn rename(
     Path(id): Path<Uuid>,
     IfMatch(expected): IfMatch,
     cx: Ctx,
-    Json(dto): Json<{{resource_pascal}}Request>,
+    Body(dto): Body<{{resource_pascal}}Request>,
 ) -> ApiResult<StatusCode> {
     service
         .rename({{resource_pascal}}Id::from_uuid(id), dto.try_into()?, expected, &cx)
@@ -148,11 +175,11 @@ async fn delete(
     Path(id): Path<Uuid>,
     IfMatch(expected): IfMatch,
     cx: Ctx,
-) -> ApiResult<Json<{{resource_pascal}}Response>> {
+) -> ApiResult<Body<{{resource_pascal}}Response>> {
     let removed = service
         .delete({{resource_pascal}}Id::from_uuid(id), expected, &cx)
         .await?;
-    Ok(Json({{resource_pascal}}Response::from(&removed)))
+    Ok(Body({{resource_pascal}}Response::from(&removed)))
 }
 
 /// The whole adapter, as one value. No trait to implement, nothing to erase.

@@ -48,8 +48,9 @@ security = ["dep:jenny-security", "jenny-server?/security"]
 # OpenAPI schema generation for the REST wire types.
 openapi = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]
 # Protobuf contracts (ADR-021): `#[derive(Dto)]` also emits `prost::Message` and a
-# message descriptor, and `jenny::proto::ProtoContract` renders and checks the `.proto`.
-protobuf = ["jenny-macros/protobuf", "jenny-core/protobuf"]
+# message descriptor, and `jenny::proto::ProtoContract` renders and checks the `.proto`;
+# with `rest`, `jenny::rest::Body` also reads and writes `application/protobuf`.
+protobuf = ["jenny-macros/protobuf", "jenny-core/protobuf", "jenny-rest?/protobuf"]
 # A browsable Swagger UI, assets compiled in.
 swagger-ui = ["openapi", "jenny-server?/swagger-ui"]
 # Telemetry backends, started by the server runtime (so they imply it).

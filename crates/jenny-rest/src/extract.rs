@@ -2,18 +2,13 @@
 
 use std::ops::{Deref, DerefMut};
 
-use axum::body::Bytes;
-use axum::extract::{FromRequest, FromRequestParts, Request};
-use axum::response::{IntoResponse, Response};
-use http::{Method, StatusCode, request::Parts};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use axum::extract::FromRequestParts;
+use http::{Method, request::Parts};
 use uuid::Uuid;
 
 use jenny_core::domain::{Criteria, DomainError, MAX_PAGE_SIZE, Page, Principal, Urn};
 use jenny_core::port::Context;
 
-use crate::patch::PatchedPaths;
 use crate::problem::Problem;
 use crate::request_id::RequestId;
 use crate::security::AttachedAuthorizer;
@@ -32,11 +27,11 @@ pub const REQUEST_ID_HEADER: &str = "x-request-id";
 /// # use std::sync::Arc;
 /// # use jenny_core::domain::DomainError;
 /// # use jenny_core::port::Context;
-/// use jenny_rest::{ApiResult, Ctx, Json};
+/// use jenny_rest::{ApiResult, Body, Ctx};
 /// # struct ArchiveNote;
 /// # impl ArchiveNote { async fn invoke(&self, _: u32, _: &Context) -> Result<(), DomainError> { Ok(()) } }
-/// async fn archive(uc: Arc<ArchiveNote>, cx: Ctx) -> ApiResult<Json<()>> {
-///     Ok(Json(uc.invoke(1, &cx).await?))
+/// async fn archive(uc: Arc<ArchiveNote>, cx: Ctx) -> ApiResult<Body<()>> {
+///     Ok(Body(uc.invoke(1, &cx).await?))
 /// }
 /// ```
 ///
@@ -155,104 +150,6 @@ impl<S: Send + Sync> FromRequestParts<S> for RouteId {
     }
 }
 
-/// JSON in, JSON out — with jenny's failure shape on the way in.
-///
-/// Behaves like [`axum::Json`] except that a malformed body produces a
-/// [`Problem`] rather than axum's plain-text rejection, so *every* failure a client
-/// can provoke has the same content type and the same fields. That consistency is
-/// the entire reason this newtype exists.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Json<T>(pub T);
-
-impl<T> Json<T> {
-    pub fn into_inner(self) -> T {
-        self.0
-    }
-}
-
-impl<T> Deref for Json<T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl<T, S> FromRequest<S> for Json<T>
-where
-    T: DeserializeOwned,
-    S: Send + Sync,
-{
-    type Rejection = Problem;
-
-    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        if let Some(patched) = req.extensions().get::<PatchedPaths>().cloned() {
-            return from_patched(req, state, patched).await;
-        }
-        match axum::Json::<T>::from_request(req, state).await {
-            Ok(axum::Json(value)) => Ok(Json(value)),
-            Err(rejection) => Err(body_problem(rejection.status(), rejection.body_text())),
-        }
-    }
-}
-
-/// A body sent on by a derived `PATCH` (see [`crate::patch`]): the patched
-/// representation, which may carry fields this type does not take. Those are ignored as
-/// usual — unless the patch is what changed them, which would otherwise succeed without
-/// effect.
-async fn from_patched<T, S>(
-    req: Request,
-    state: &S,
-    patched: PatchedPaths,
-) -> Result<Json<T>, Problem>
-where
-    T: DeserializeOwned,
-    S: Send + Sync,
-{
-    let bytes = Bytes::from_request(req, state)
-        .await
-        .map_err(|rejection| body_problem(rejection.status(), rejection.body_text()))?;
-    patched.mark_checked();
-
-    let mut ignored = Vec::new();
-    let value: T =
-        serde_ignored::deserialize(&mut serde_json::Deserializer::from_slice(&bytes), |path| {
-            ignored.push(crate::patch::pointer(&path))
-        })
-        .map_err(|e| {
-            Problem::invalid(format!(
-                "Failed to deserialize the JSON body into the target type: {e}"
-            ))
-        })?;
-
-    match ignored.iter().find_map(|path| patched.changed_within(path)) {
-        Some(changed) => Err(Problem::unprocessable(format!(
-            "`{changed}` cannot be changed through this resource"
-        ))),
-        None => Ok(Json(value)),
-    }
-}
-
-pub(crate) fn body_problem(status: StatusCode, text: String) -> Problem {
-    // A body too large is a distinct failure and deserves its own status.
-    if status == StatusCode::PAYLOAD_TOO_LARGE {
-        Problem::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "urn:jenny:problem:payload-too-large",
-            "Payload Too Large",
-        )
-        .with_detail(text)
-    } else {
-        Problem::invalid(text)
-    }
-}
-
-impl<T: Serialize> IntoResponse for Json<T> {
-    fn into_response(self) -> Response {
-        axum::Json(self.0).into_response()
-    }
-}
-
 /// What the client asked for about a listing: paging, sorting and filtering.
 ///
 /// The HTTP spelling of [`Criteria`]. Parameters are:
@@ -279,13 +176,14 @@ impl<T: Serialize> IntoResponse for Json<T> {
 ///
 /// ```
 /// # use std::sync::Arc;
-/// use jenny_rest::{ApiResult, Ctx, Json, Listing};
+/// use jenny_rest::{ApiResult, Body, Ctx, Listing};
 /// # use jenny_core::domain::{DomainError, Criteria};
 /// # use jenny_core::port::Context;
 /// # struct Notes;
-/// # impl Notes { async fn list(&self, _: &Criteria, _: &Context) -> Result<Vec<String>, DomainError> { Ok(vec![]) } }
-/// async fn list(notes: Arc<Notes>, listing: Listing, cx: Ctx) -> ApiResult<Json<Vec<String>>> {
-///     Ok(Json(notes.list(&listing, &cx).await?))
+/// # impl Notes { async fn list(&self, _: &Criteria, _: &Context) -> Result<String, DomainError> { Ok(String::new()) } }
+/// // `String` stands in for a list DTO such as `NoteList { items }`.
+/// async fn list(notes: Arc<Notes>, listing: Listing, cx: Ctx) -> ApiResult<Body<String>> {
+///     Ok(Body(notes.list(&listing, &cx).await?))
 /// }
 /// ```
 #[derive(Clone, Debug, Default)]
@@ -361,8 +259,8 @@ mod tests {
     use super::*;
     use axum::Router;
     use axum::body::{Body, to_bytes};
-    use axum::routing::{get, post};
-    use http::header;
+    use axum::routing::get;
+    use http::StatusCode;
     use jenny_core::domain::{Check, Ordering};
     use tower::ServiceExt;
 
@@ -433,43 +331,6 @@ mod tests {
             .unwrap();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(String::from_utf8(bytes.to_vec()).unwrap(), "u-1");
-    }
-
-    #[tokio::test]
-    async fn a_malformed_json_body_is_rejected_as_a_problem() {
-        let app = Router::new().route(
-            "/",
-            post(|Json(_): Json<serde_json::Value>| async { StatusCode::OK }),
-        );
-        let (status, body) = call(
-            app,
-            http::Request::post("/")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from("{ not json"))
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body["type"], "urn:jenny:problem:invalid");
-        assert!(body["detail"].is_string());
-    }
-
-    #[tokio::test]
-    async fn a_valid_json_body_round_trips() {
-        let app = Router::new().route(
-            "/",
-            post(|Json(value): Json<serde_json::Value>| async move { Json(value) }),
-        );
-        let (status, body) = call(
-            app,
-            http::Request::post("/")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"title":"hi"}"#))
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["title"], "hi");
     }
 
     #[tokio::test]

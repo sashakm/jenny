@@ -23,7 +23,7 @@
 //! The patch applies to what `GET` returns, which includes fields a `PUT` does not take:
 //! an `id`, an `archived` flag. A `PUT` body ignores those, so a patch changing one
 //! would succeed without effect. To prevent that, the forwarded request carries the
-//! paths the patch changed, and [`Json`](crate::Json) refuses with `422` when a field it
+//! paths the patch changed, and [`Body`](crate::Body) refuses with `422` when a field it
 //! ignored is one of them. The convention this needs, and the scaffold follows, is that
 //! a `PUT` accepts the `GET` representation and ignores what it does not use.
 //!
@@ -43,7 +43,8 @@ use axum::extract::{FromRequest, Request};
 use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
 use http::header::{
-    CONTENT_LENGTH, CONTENT_TYPE, ETAG, HeaderName, IF_MATCH, IF_NONE_MATCH, TRANSFER_ENCODING,
+    ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, ETAG, HeaderName, IF_MATCH, IF_NONE_MATCH,
+    TRANSFER_ENCODING,
 };
 use http::request::Parts;
 use http::{HeaderValue, Method, StatusCode};
@@ -52,8 +53,8 @@ use tower::ServiceExt;
 
 use jenny_core::domain::Changes;
 
+use crate::body::{Accepted, JSON_CONTENT_TYPE, body_problem};
 use crate::conditional::Condition;
-use crate::extract::body_problem;
 use crate::problem::Problem;
 
 /// `application/json-patch+json`, the RFC 6902 media type.
@@ -63,7 +64,7 @@ pub const JSON_PATCH_CONTENT_TYPE: &str = "application/json-patch+json";
 const ACCEPT_PATCH: HeaderName = HeaderName::from_static("accept-patch");
 
 /// What the derived `PATCH` hands the `PUT` it forwards to: which paths the patch
-/// changed, so [`Json`](crate::Json) can refuse one its type ignores.
+/// changed, so [`Body`](crate::Body) can refuse one its type ignores.
 #[derive(Clone, Debug)]
 pub(crate) struct PatchedPaths {
     paths: Arc<[String]>,
@@ -92,7 +93,7 @@ impl PatchedPaths {
             .map(String::as_str)
     }
 
-    /// The `PUT` read its body through [`Json`](crate::Json), which did the check.
+    /// The `PUT` read its body through [`Body`](crate::Body), which did the check.
     pub(crate) fn mark_checked(&self) {
         self.checked.store(true, Ordering::Relaxed);
     }
@@ -144,7 +145,12 @@ async fn apply(
     let condition = Condition::from_headers(&parts.headers)?;
 
     // --- 1. the current representation, from the resource's own GET ---------------
-    let current = call(get, forwarded(&parts, Method::GET, Body::empty())).await;
+    // JSON, whatever the client accepts: a JSON Patch applies to JSON. The PUT's
+    // response is the client's, so it is negotiated against the client's `Accept`.
+    let mut read = forwarded(&parts, Method::GET, Body::empty());
+    read.headers_mut()
+        .insert(ACCEPT, HeaderValue::from_static(JSON_CONTENT_TYPE));
+    let current = Accepted::json().scope(call(get, read)).await;
     if !current.status().is_success() {
         // Not found, forbidden, whatever it was: the GET's answer is the PATCH's.
         return Ok(current);
@@ -189,7 +195,7 @@ async fn apply(
         tracing::warn!(
             path = %parts.uri.path(),
             "PATCH was forwarded to a PUT that does not read its body through \
-             jenny_rest::Json, so a patch to a field the PUT ignores went unnoticed"
+             jenny_rest::Body, so a patch to a field the PUT ignores went unnoticed"
         );
     }
     Ok(response)

@@ -12,8 +12,9 @@ use axum::response::Response;
 use jenny_core::domain::{Aggregate, DomainError, DomainResult};
 use jenny_core::memory::Memory;
 use jenny_core::port::{Store, StoreExt};
+use jenny_rest::Body as RestBody;
 use jenny_rest::{
-    ApiResult, IfMatch, JSON_PATCH_CONTENT_TYPE, Json, RestAdapter, RouteId, Routes, StatusCode,
+    ApiResult, IfMatch, JSON_PATCH_CONTENT_TYPE, RestAdapter, RouteId, Routes, StatusCode,
     Versioned,
 };
 use serde::{Deserialize, Serialize};
@@ -36,20 +37,29 @@ impl Aggregate for Note {
     }
 }
 
+// Both are protobuf messages too, as `#[derive(Dto)]` makes a service's DTOs with
+// `protobuf`, so that they are bodies with and without the feature.
+
 /// What GET returns: everything, including fields PUT does not take.
-#[derive(Serialize)]
+#[derive(Serialize, prost::Message)]
 struct NoteResponse {
+    #[prost(uint32, tag = "1")]
     id: u32,
+    #[prost(string, tag = "2")]
     title: String,
+    #[prost(string, repeated, tag = "3")]
     tags: Vec<String>,
+    #[prost(bool, tag = "4")]
     archived: bool,
 }
 
 /// What PUT takes. It accepts the GET representation and ignores `id` and `archived`.
-#[derive(Deserialize)]
+#[derive(Deserialize, prost::Message)]
 struct NoteRequest {
+    #[prost(string, tag = "1")]
     title: String,
     #[serde(default)]
+    #[prost(string, repeated, tag = "2")]
     tags: Vec<String>,
 }
 
@@ -58,11 +68,11 @@ type Notes = Arc<dyn Store<Note>>;
 async fn fetch(
     State(notes): State<Notes>,
     Path(id): Path<u32>,
-) -> ApiResult<Versioned<Json<NoteResponse>>> {
+) -> ApiResult<Versioned<RestBody<NoteResponse>>> {
     let note = notes.load(&id).await?;
     Ok(Versioned::new(
         note.version(),
-        Json(NoteResponse {
+        RestBody(NoteResponse {
             id: note.id,
             title: note.title.clone(),
             tags: note.tags.clone(),
@@ -76,7 +86,7 @@ async fn replace(
     Path(id): Path<u32>,
     IfMatch(expected): IfMatch,
     route: RouteId,
-    Json(dto): Json<NoteRequest>,
+    RestBody(dto): RestBody<NoteRequest>,
 ) -> ApiResult<(StatusCode, [(&'static str, String); 1])> {
     if dto.title.trim().is_empty() {
         return Err(DomainError::invalid("title must not be empty").into());
@@ -339,6 +349,57 @@ async fn only_json_patch_documents_are_accepted() {
     )
     .await;
     assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+
+    // JSON Patch stays JSON: a protobuf body is no patch, with the feature or without.
+    let protobuf = send(
+        &router,
+        http::Request::patch("/api/notes/1")
+            .header("content-type", "application/protobuf")
+            .body(Body::from(vec![0x0a, 0x01, b'x']))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(protobuf.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(protobuf.headers["accept-patch"], JSON_PATCH_CONTENT_TYPE);
+}
+
+/// The GET a patch reads is JSON whatever the client accepts, and what the client
+/// accepts still decides the PATCH's own response.
+#[tokio::test]
+async fn a_patch_reads_json_whatever_the_client_accepts() {
+    let (router, _) = service(true).await;
+
+    for accept in ["application/protobuf", "text/html", "application/json"] {
+        let reply = send(
+            &router,
+            patch()
+                .header("accept", accept)
+                .body(Body::from(
+                    json!([{ "op": "replace", "path": "/archived", "value": true }]).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+        // The 422 shows the patch was applied to the JSON representation and checked.
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{accept}");
+        assert_eq!(
+            reply.headers["content-type"], "application/problem+json",
+            "{accept}"
+        );
+    }
+
+    let reply = send(
+        &router,
+        patch()
+            .header("accept", "application/protobuf")
+            .body(Body::from(
+                json!([{ "op": "replace", "path": "/title", "value": "Groceries" }]).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert_eq!(get(&router).await.body["title"], "Groceries");
 }
 
 #[tokio::test]
@@ -403,7 +464,9 @@ async fn without_the_mode_patch_is_not_allowed() {
 #[tokio::test]
 async fn a_resource_with_its_own_patch_keeps_it() {
     let routes: Routes = Routes::new("notes")
-        .get("/notes/{id}", || async { Json(json!({ "title": "t" })) })
+        .get("/notes/{id}", || async {
+            axum::Json(json!({ "title": "t" }))
+        })
         .put("/notes/{id}", || async { StatusCode::NO_CONTENT })
         .patch("/notes/{id}", || async { StatusCode::ACCEPTED });
     let router = RestAdapter::new("my-notes")

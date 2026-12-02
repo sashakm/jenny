@@ -4,10 +4,21 @@ syntax = "proto3";
 
 package notes.v1;
 
+// The id of what was created: a message, since protobuf has no top-level scalars.
+message Created {
+  string id = 1 [json_name = "id"];
+}
+
 // The notes a note refers to, and the notes that refer to it.
 message LinksResponse {
   repeated string to = 1 [json_name = "to"];
   repeated string from = 2 [json_name = "from"];
+}
+
+// A page of notes. A list is a message of its own rather than a bare array, since
+// protobuf has no top-level arrays (ADR-021).
+message NoteList {
+  repeated NoteResponse items = 1 [json_name = "items"];
 }
 
 // A note to create or replace.

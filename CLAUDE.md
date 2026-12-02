@@ -10,7 +10,7 @@ changes are fine, and removing a low-value feature beats adapting it.
 |---|---|---|
 | `crates/jenny` | facade | feature-gated re-exports; the only crate services depend on |
 | `crates/jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Changes`, `Criteria`, `Context`, `Principal` (attributes, and `claimed` values apart from them) + `PrincipalKind` (users and `System[…]`) + `AuthenticationError` (`Unauthenticated`, 401; `Unavailable` with `retry_after`, 503) + `CredentialDescriptor` (what it authenticated with: kind, id, scopes, actions), `Credentials` (`Certificate(ClientCertificate)`: a verified chain as DER, never serde; `forwarded`/`forwarded_by` for one a trusted proxy forwarded), `Store`/`StoreExt`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), `trace` (the W3C trace-context propagation hook), the inbound extensions `InboundEvent`/`EventCaller`/`RestoredCaller`, outbound ports, `Lease`/`HeldLease`/`TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any `Store<Profile>`, ADR-024), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores, ADR-025) and the `scopes::ScopeAdmin` use cases (each asking Cedar on `Scope::"<id>"`, refusing cycles, deleting only empty scopes, `merge` refused while a link or policy names the scope or a `forbid` guards an ancestor the target is not under, safe to rerun; `ScopeListener`, `ScopePolicies`), `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `delegation::Delegation` use cases (link, unlink, list a delegable template within a scope, ADR-025), `Store::remove_raising`, the scopes and policy links round trips (`testing::scopes`, `testing::policy_links`), `Memory` + `Queryable`, `MemoryBlobs`, `MemoryLease`, tasks (`ScheduledTask::per_replica`, `TaskScheduler::with_lease`, `task::instance`), the lease conformance suite (`testing::lease`), `metrics` (`jenny::metrics`: counters, histograms, up-down counters, gauges; the `MetricsRecorder` hook; the hidden `metrics::framework` the adapters record through), `testing::metrics` (a recording recorder), `service!()`; with `protobuf`, `proto` (`ProtoMessage`, `ProtoEnum`, the descriptors, `ProtoContract`: render, `check_compatible`, `assert_committed`; the hidden `proto::__private` codec the derive calls, the only code touching prost's `#[doc(hidden)]` `encoding`, ADR-021) |
-| `crates/jenny-rest` | driving adapter | axum/tower: `RestAdapter` (plain or JSON Patch mode), `Routes`, `Problem`, `Ctx`, `Listing`, `Versioned`/`IfMatch`, auth/CORS layers (`refusal`: 401, or 503 with `Retry-After` for an unavailable source; `credentials_from_request`: the `Authorization` header, else a certificate a trusted proxy forwarded, `ForwardedClientCertificates`, else the request's `ClientCertificate`), `HttpMetrics` |
+| `crates/jenny-rest` | driving adapter | axum/tower: `RestAdapter` (plain or JSON Patch mode), `Routes`, `Body` (JSON, and with `protobuf` `application/protobuf`, by `Content-Type` and `Accept`; bound `Wire`, ADR-021), `Problem`, `Ctx`, `Listing`, `Versioned`/`IfMatch`, auth/CORS layers (`refusal`: 401, or 503 with `Retry-After` for an unavailable source; `credentials_from_request`: the `Authorization` header, else a certificate a trusted proxy forwarded, `ForwardedClientCertificates`, else the request's `ClientCertificate`), `HttpMetrics` |
 | `crates/jenny-messaging` | both | `EventBus` (driven, on topmesys), `NatsConnectionConfig` (`messaging.nats`: TLS, credentials), `Nats` (the one connection, its credential-file watcher) + `NatsKv` key-value store + `NatsLease` (bucket `<namespace>-leases`), `NatsGateway` (from `Nats::gateway` or a client of your own), `MessagingAdapter` (`.stream`, `.on`), the inbound dispatch core (`inbound::Handler`, `Dispatcher`, `BusHandler`) and `consumer::JetStreamConsumer` (ack/nak/term, dead letters, `InboundConfig`) |
 | `crates/jenny-persistence` | driven adapter | sqlx/Postgres: `Postgres` pool + `PostgresConfig`, `PgDocuments` and `PgTable` stores, `PgLease` (`jenny_leases`), the outbox + `OutboxRelay`, `SqlCriteria` + `Columns` allowlist, `QueryFormat`, `DatabaseCheck`; Apache AGE `Graph` + `Cypher` (feature `graph`) |
 | `crates/jenny-objects` | driven adapter | `object_store`: `ObjectBlobs` (the `Blobs` port over S3 and compatibles, files, memory), `ObjectsConfig`, `ObjectsCheck` |
@@ -232,9 +232,14 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   answers `stopping` throughout; keep that order. Outbox tests each use their own schema
   (`search_path`), because every outbox table is `jenny_outbox`.
 - **JSON Patch needs two conventions from a resource**: its PUT accepts the GET
-  representation (no `deny_unknown_fields`), and reads it through `jenny_rest::Json`,
+  representation (no `deny_unknown_fields`), and reads it through `jenny_rest::Body`,
   which refuses ignored fields a patch changed. `accept_json_patch()` must precede
-  `mount()`.
+  `mount()`. A patch is JSON only: its GET is read as JSON whatever the client accepts.
+- **`Body` negotiates its response through a task-local** (`body::ACCEPTED`) that the
+  middleware every `Routes` group installs fills from `Accept`; a `Body` returned
+  outside a group is always JSON, and a `Problem` is always JSON. With `protobuf`, a
+  body must be a message (`Wire`), so lists and ids are wrapper DTOs; test bodies in
+  `jenny-rest` derive prost's `Message` (a dev-dependency) to work in both states.
 
 ## topmesys
 
@@ -257,7 +262,7 @@ check publishability. Details: `RELEASING.md`.
 ## Known gaps (not yet built, recorded in ADRs)
 
 Planned features are ADR stubs with status `Proposed` (ADR-022, 028 to
-030); ADR-021 is Accepted, its derive, `ProtoContract` and contract check built by #16, `Body<T>` and `jenny-grpc` to be built by #17 and #18; ADR-027 and ADR-034 are Accepted and built by #31–#36 (ADR-027's platform chart is deferred);
+030); ADR-021 is Accepted, its derive, `ProtoContract` and contract check built by #16, `Body<T>` by #17, `jenny-grpc` to be built by #18; ADR-027 and ADR-034 are Accepted and built by #31–#36 (ADR-027's platform chart is deferred);
 ADR-024 is Accepted and implemented (#38–#42); ADR-025 is Accepted, its policy reload built by #44, scopes and memberships by #45, delegation through templates by #46, merging by #47 (implemented; free-form delegated policies deferred); all are indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in

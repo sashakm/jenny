@@ -34,25 +34,25 @@ impl std::fmt::Display for Endpoint {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use jenny_rest::{ApiResult, Ctx, Json, Routes};
+/// use jenny_rest::{ApiResult, Body, Ctx, Routes};
 /// # use jenny_core::domain::DomainError;
 /// # use jenny_core::port::Context;
 /// # use axum::extract::{Path, State};
 /// # #[derive(Clone)] struct NoteUseCases;
 /// # impl NoteUseCases {
-/// #     async fn list(&self, _: &Context) -> Result<Vec<String>, DomainError> { Ok(vec![]) }
+/// #     async fn list(&self, _: &Context) -> Result<String, DomainError> { Ok(String::new()) }
 /// #     async fn fetch(&self, _: u32, _: &Context) -> Result<String, DomainError> { Ok("note".into()) }
 /// # }
-/// async fn list(State(uc): State<Arc<NoteUseCases>>, cx: Ctx) -> ApiResult<Json<Vec<String>>> {
-///     Ok(Json(uc.list(&cx).await?))
+/// async fn list(State(uc): State<Arc<NoteUseCases>>, cx: Ctx) -> ApiResult<Body<String>> {
+///     Ok(Body(uc.list(&cx).await?))
 /// }
 ///
 /// async fn fetch(
 ///     State(uc): State<Arc<NoteUseCases>>,
 ///     Path(id): Path<u32>,
 ///     cx: Ctx,
-/// ) -> ApiResult<Json<String>> {
-///     Ok(Json(uc.fetch(id, &cx).await?))
+/// ) -> ApiResult<Body<String>> {
+///     Ok(Body(uc.fetch(id, &cx).await?))
 /// }
 ///
 /// pub fn routes(uc: Arc<NoteUseCases>) -> Routes {
@@ -305,8 +305,9 @@ impl Routes<()> {
     /// router. Called by [`RestAdapter::mount`](crate::RestAdapter::mount), which
     /// passes `json_patch` when the adapter accepts JSON Patch.
     ///
-    /// Derived `PATCH` routes are added before the URN layer, so they carry the URN
-    /// like any other route, and the adapter-wide layers applied after mounting —
+    /// Every route gets the request's `Accept`, for the [`Body`](crate::Body) it
+    /// returns. Derived `PATCH` routes are added before the URN layer, so they carry the
+    /// URN like any other route, and the adapter-wide layers applied after mounting —
     /// authentication, the authorization gate — wrap them as well.
     pub(crate) fn into_router(self, urn: Urn, json_patch: bool) -> Router {
         let mut router = self.router;
@@ -327,7 +328,9 @@ impl Routes<()> {
                 }
             }
         }
-        router.layer(Extension(ResourceUrn(urn)))
+        router
+            .layer(axum::middleware::from_fn(crate::body::negotiate))
+            .layer(Extension(ResourceUrn(urn)))
     }
 }
 
