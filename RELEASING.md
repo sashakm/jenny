@@ -19,8 +19,9 @@ whether the pushed commit belongs to a merged PR from a `release-plz-` branch, w
 the test release-plz itself applies with `release_always = false`. On any other push the
 release job is skipped.
 
-All ten crates (`jenny`, `jenny-core`, `jenny-macros`, `jenny-rest`, `jenny-server`,
-`jenny-messaging`, `jenny-persistence`, `jenny-objects`, `jenny-security`, `cargo-jenny`)
+All eleven crates (`jenny`, `jenny-core`, `jenny-macros`, `jenny-rest`, `jenny-grpc`,
+`jenny-server`, `jenny-messaging`, `jenny-persistence`, `jenny-objects`, `jenny-security`,
+`cargo-jenny`)
 share one version,
 `[workspace.package] version` in `Cargo.toml`. They are released together, even when only
 one of them changed (ADR-002).

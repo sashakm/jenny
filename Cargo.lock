@@ -2039,6 +2039,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "jenny-grpc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "bytes",
+ "futures",
+ "http",
+ "http-body",
+ "http-body-util",
+ "jenny-core",
+ "jenny-macros",
+ "percent-encoding",
+ "prost",
+ "prost-types",
+ "serde",
+ "tokio",
+ "tonic",
+ "tonic-prost",
+ "tonic-types",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
 name = "jenny-macros"
 version = "0.1.0"
 dependencies = [

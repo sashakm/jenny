@@ -4,6 +4,7 @@ members = [
     "crates/jenny",
     "crates/cargo-jenny",
     "crates/jenny-core",
+    "crates/jenny-grpc",
     "crates/jenny-macros",
     "crates/jenny-persistence",
     "crates/jenny-security",
@@ -25,6 +26,7 @@ edition = "2024"
 [workspace.dependencies]
 jenny = { path = "crates/jenny", version = "0.1.0" }
 jenny-core = { path = "crates/jenny-core", version = "0.1.0" }
+jenny-grpc = { path = "crates/jenny-grpc", version = "0.1.0" }
 jenny-macros = { path = "crates/jenny-macros", version = "0.1.0" }
 jenny-persistence = { path = "crates/jenny-persistence", version = "0.1.0" }
 jenny-security = { path = "crates/jenny-security", version = "0.1.0" }
@@ -105,6 +107,13 @@ prometheus = "0.14"
 # so a service with `telemetry-otlp` builds one copy.
 prost = { version = "0.14", default-features = false, features = ["std"] }
 prost-types = { version = "0.14", default-features = false, features = ["std"] }
+# The gRPC driving adapter (ADR-021): tonic's server side and codec framing only, no
+# transport, on the major opentelemetry-otlp's `grpc-tonic` already resolves.
+tonic = { version = "0.14", default-features = false }
+tonic-prost = "0.14"
+# `google.rpc.BadRequest` details on an INVALID_ARGUMENT status.
+tonic-types = "0.14"
+http-body = "1"
 url = { version = "2.5", features = ["serde"] }
 utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }

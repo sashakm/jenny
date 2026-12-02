@@ -46,6 +46,9 @@ features:
     echo "==> jenny-core [${f:-none}]"
     cargo check -p jenny-core --no-default-features ${f:+--features "$f"}
   done
+  # The gRPC adapter on its own, the core and the derive only through it (ADR-021).
+  echo "==> jenny-grpc"
+  cargo check -p jenny-grpc --tests
   # `Body`'s bound and negotiation change with `protobuf` (ADR-021).
   for f in "" openapi protobuf openapi,protobuf; do
     echo "==> jenny-rest [${f:-none}]"
