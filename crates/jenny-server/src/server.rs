@@ -71,7 +71,10 @@ pub struct JennyServer {
     #[cfg(feature = "messaging")]
     events: Option<Arc<jenny_messaging::EventBus>>,
     #[cfg(feature = "messaging")]
-    broker: Option<topmesys::EventBroker<topmesys::type_states::Running>>,
+    broker: Option<SharedBroker>,
+    /// The stream hub, once `feed` built it.
+    #[cfg(feature = "messaging")]
+    feed: Option<Arc<dyn jenny_core::port::EventFeed>>,
     #[cfg(feature = "persistence")]
     postgres: Option<jenny_persistence::Postgres>,
     #[cfg(feature = "messaging")]
@@ -117,6 +120,28 @@ pub struct JennyServer {
     /// once attached to `policies`.
     #[cfg(feature = "security")]
     policy_links: Option<Arc<dyn jenny_core::port::PolicyLinks>>,
+}
+
+/// The running broker, shared with the stream hub, which subscribes on a name's first
+/// subscriber; shutdown takes it out and stops it.
+#[cfg(feature = "messaging")]
+type SharedBroker =
+    Arc<std::sync::Mutex<Option<topmesys::EventBroker<topmesys::type_states::Running>>>>;
+
+/// Subscribe `consumer` to the broker in `shared`, unless it has stopped.
+#[cfg(feature = "messaging")]
+fn add_consumer(
+    shared: &SharedBroker,
+    consumer: impl topmesys::EventConsumer,
+) -> anyhow::Result<topmesys::SubscriptionHandle> {
+    match shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        Some(broker) => Ok(broker.add_topic_consumer(consumer)?),
+        None => anyhow::bail!("the event bus has stopped"),
+    }
 }
 
 /// Where the scope use cases' events go without a bus: the log, at `debug`.
@@ -281,7 +306,7 @@ pub struct ServerParts {
     pub health: HealthRegistry,
     /// The running event broker, stopped on shutdown so in-flight listeners finish.
     #[cfg(feature = "messaging")]
-    broker: Option<topmesys::EventBroker<topmesys::type_states::Running>>,
+    broker: Option<SharedBroker>,
     /// The NATS connection, closed once the broker's listeners are done with it.
     #[cfg(feature = "messaging")]
     nats: Option<jenny_messaging::kv::Nats>,
@@ -469,8 +494,14 @@ impl ServerParts {
         // Stopping the broker waits for listeners that are still handling an event, so
         // a graceful shutdown does not drop side effects that were already in flight.
         #[cfg(feature = "messaging")]
-        if let Some(broker) = broker {
-            broker.stop().await;
+        if let Some(shared) = broker {
+            let running = shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(broker) = running {
+                broker.stop().await;
+            }
         }
         // After the broker, whose listeners (a gateway among them) may still have been
         // publishing: stops the credential watcher and drains the connection.
@@ -647,6 +678,8 @@ impl JennyServer {
             events: None,
             #[cfg(feature = "messaging")]
             broker: None,
+            #[cfg(feature = "messaging")]
+            feed: None,
             #[cfg(feature = "persistence")]
             postgres: None,
             #[cfg(feature = "messaging")]
@@ -1308,6 +1341,55 @@ impl JennyServer {
         Ok(self.events.clone().expect("broker was just started"))
     }
 
+    /// The event feed stream adapters follow events through (ADR-022): a
+    /// [`StreamHub`](jenny_messaging::StreamHub) on the in-process bus, built on the
+    /// first call and shared after it.
+    ///
+    /// It sees this replica's events only. It matches scope filters through the
+    /// [`security.policies`](Self::policies) authorizer, so with stored scopes
+    /// ([`with_scopes`](Self::with_scopes) or `security.scopes.store`) a scope takes in
+    /// the scopes below it, from the snapshot requests are authorized with, and
+    /// scope-filtered feeds end when that snapshot is stale. Without them, a scope
+    /// matches itself only ([`ExactScopes`](jenny_core::port::ExactScopes)).
+    ///
+    /// The feed does not authorize. Its queues hold
+    /// [`DEFAULT_FEED_CAPACITY`](jenny_core::memory::DEFAULT_FEED_CAPACITY) events per
+    /// subscriber.
+    ///
+    /// ```no_run
+    /// # use jenny_core::port::{Context, FeedFilter, FeedRequest};
+    /// # use jenny_server::JennyServer;
+    /// # async fn wire(mut server: JennyServer) -> anyhow::Result<()> {
+    /// let feed = server.feed()?;
+    /// let request = FeedRequest::new(["note.updated"], FeedFilter::Resource("n-1".into()))?;
+    /// let notes = feed.subscribe(request, &Context::new()).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// Fails only when there is no tokio runtime to run the broker's event loop on.
+    #[cfg(feature = "messaging")]
+    pub fn feed(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::EventFeed>> {
+        if let Some(feed) = &self.feed {
+            return Ok(feed.clone());
+        }
+        self.ensure_broker()?;
+        let shared = self.broker.clone().expect("broker was just started");
+        // Changed only with `security`, which may be off.
+        #[allow(unused_mut)]
+        let mut hub = jenny_messaging::StreamHub::on_bus(self.namespace(), move |listener| {
+            add_consumer(&shared, listener).map(drop)
+        });
+        #[cfg(feature = "security")]
+        if let Some(policies) = &self.policies {
+            // Without stored scopes it matches a scope to itself, as `ExactScopes` does;
+            // scopes attached later are seen as soon as they load.
+            hub = hub.with_scope_tree(policies.clone());
+        }
+        let feed: Arc<dyn jenny_core::port::EventFeed> = Arc::new(hub);
+        self.feed = Some(feed.clone());
+        Ok(feed)
+    }
+
     /// Subscribe a listener to the in-process bus.
     ///
     /// Each listener is its own small outbound effect, and one published event reaches
@@ -1335,10 +1417,10 @@ impl JennyServer {
     ) -> anyhow::Result<&mut Self> {
         self.ensure_broker()?;
         let consumer = std::any::type_name_of_val(&listener);
-        self.broker
-            .as_ref()
-            .expect("broker was just started")
-            .add_topic_consumer(listener)?;
+        add_consumer(
+            self.broker.as_ref().expect("broker was just started"),
+            listener,
+        )?;
         info!(consumer, "subscribed event listener");
         Ok(self)
     }
@@ -1383,10 +1465,10 @@ impl JennyServer {
             .with_authorizer(self.authorizer.clone())
             .with_policy(self.config.messaging.inbound.principal(pattern))?;
         let handler = BusHandler::new(pattern, Dispatch::new(handler), dispatcher);
-        self.broker
-            .as_ref()
-            .expect("broker was just started")
-            .add_topic_consumer(handler)?;
+        add_consumer(
+            self.broker.as_ref().expect("broker was just started"),
+            handler,
+        )?;
         self.handlers_registered = true;
         info!(pattern, "registered bus event handler");
         Ok(self)
@@ -1559,7 +1641,7 @@ impl JennyServer {
             broker.get_sender(),
             namespace,
         )));
-        self.broker = Some(broker);
+        self.broker = Some(Arc::new(std::sync::Mutex::new(Some(broker))));
         Ok(())
     }
 
@@ -1994,6 +2076,8 @@ impl JennyServer {
             events,
             #[cfg(feature = "messaging")]
             broker,
+            #[cfg(feature = "messaging")]
+                feed: _,
             #[cfg(feature = "persistence")]
             postgres,
             #[cfg(feature = "messaging")]
