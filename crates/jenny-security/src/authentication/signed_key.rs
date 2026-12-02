@@ -708,7 +708,9 @@ impl SignedKeyClaims {
     /// [claimed values](Principal::claimed), never attributes; a `claimed` that is not
     /// an object stays an attribute, as [`Principal`]'s own serde reads it.
     pub fn into_principal(mut self) -> Principal {
-        let mut credential = CredentialDescriptor::new(CredentialKind::SignedKey).with_id(self.jti);
+        let mut credential = CredentialDescriptor::new(CredentialKind::SignedKey)
+            .with_id(self.jti)
+            .with_expires_at_unix(self.exp);
         if let Some(scopes) = self.scopes {
             credential = credential.with_scopes(scopes);
         }

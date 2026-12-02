@@ -251,6 +251,9 @@ impl Introspection {
         if let Some(jti) = answer.get("jti").and_then(Value::as_str) {
             credential = credential.with_id(jti);
         }
+        if let Some(exp) = remote::expiry(&answer, "exp") {
+            credential = credential.with_expires_at_unix(exp);
+        }
         Ok(Principal::builder(subject)
             .with_attributes((*answer).clone())
             .build()
@@ -340,6 +343,13 @@ mod tests {
         let credential = principal.credential().unwrap();
         assert_eq!(credential.kind(), CredentialKind::OpaqueToken);
         assert_eq!(credential.id(), Some("j-1"));
+        let exp = principal.attribute::<i64>("exp").unwrap();
+        let cx = jenny_core::port::Context::new().with_principal(principal.clone());
+        assert_eq!(
+            cx.credential_expiry().map(|at| at.timestamp()),
+            Some(exp),
+            "the answer's exp"
+        );
 
         // A form POST of the token, with Basic client authentication, form-encoded.
         let seen = server.seen.lock().unwrap()[0].clone();
