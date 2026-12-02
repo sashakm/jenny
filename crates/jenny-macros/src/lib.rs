@@ -182,26 +182,31 @@ pub fn derive_entity(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 ///
 /// Options: `#[aggregate(kind = "...")]` on the struct overrides the kind, which
 /// otherwise is the type name in snake case; `#[aggregate(id)]` on a field picks the
-/// identity when it is not called `id`; `#[aggregate(krate = ...)]` is the path to the
-/// jenny facade, as for `Dto`.
+/// identity when it is not called `id`; `#[aggregate(scopes = <field>)]` on the struct
+/// is `Aggregate::scopes`, from a field holding a `ScopeId`, an `Option<ScopeId>` or a
+/// collection of them (ADR-022: `<kind>.updated` carries them);
+/// `#[aggregate(krate = ...)]` is the path to the jenny facade, as for `Dto`.
 #[proc_macro_derive(Aggregate, attributes(aggregate))]
 pub fn derive_aggregate(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     crate::aggregate::derive_aggregate_impl(input)
 }
 
-/// `impl DomainEvent`: the event's name.
+/// `impl DomainEvent`: the event's name, and what it is about and where.
 ///
 /// ```ignore
 /// #[derive(Serialize, DomainEvent)]
 /// pub struct NoteCreated { pub id: NoteId }            // "note.created"
 ///
 /// #[derive(Serialize, DomainEvent)]
-/// #[event(name = "note.archived.v2")]
-/// pub struct NoteArchived { pub id: NoteId }
+/// #[event(name = "note.archived.v2", resource = id, scopes = scopes)]
+/// pub struct NoteArchived { pub id: NoteId, pub scopes: Vec<ScopeId> }
 /// ```
 ///
-/// The default is the type name's words, lower case and dotted, so `NoteCreated`
-/// becomes `note.created`. `#[event(krate = ...)]` is the path to the jenny facade.
+/// The default name is the type name's words, lower case and dotted, so `NoteCreated`
+/// becomes `note.created`. `resource = <field>` is `DomainEvent::resource`, the field's
+/// `to_string()`; `scopes = <field>` is `DomainEvent::scopes`, from a field holding a
+/// `ScopeId`, an `Option<ScopeId>` or a collection of them (ADR-022). Both name a field of
+/// a struct. `#[event(krate = ...)]` is the path to the jenny facade.
 #[proc_macro_derive(DomainEvent, attributes(event))]
 pub fn derive_domain_event(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     crate::aggregate::derive_domain_event_impl(input)

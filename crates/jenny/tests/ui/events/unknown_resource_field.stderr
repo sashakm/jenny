@@ -1,0 +1,5 @@
+error: #[event(resource = note)] names no field of this type: its fields are `id`
+ --> tests/ui/events/unknown_resource_field.rs:4:20
+  |
+4 | #[event(resource = note)]
+  |                    ^^^^

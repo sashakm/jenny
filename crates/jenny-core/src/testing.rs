@@ -516,3 +516,358 @@ pub mod policy_links {
         assert!(links.all_links().await.unwrap().is_empty());
     }
 }
+
+/// The contract every [`EventFeed`](crate::port::EventFeed) keeps, as one function each
+/// implementation's tests call (ADR-022). Not API: it panics on the first broken rule.
+#[doc(hidden)]
+pub mod feed {
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use futures::StreamExt;
+
+    use crate::domain::ScopeId;
+    use crate::port::outbound::{EventEnvelope, EventPublisher};
+    use crate::port::{
+        Context, EventFeed, Feed, FeedFilter, FeedItem, FeedRequest, ScopeTree, ScopesStale,
+    };
+
+    /// How long an item that should arrive may take.
+    const WAIT: Duration = Duration::from_secs(5);
+
+    /// A [`ScopeTree`] for tests: parents set by hand, and a switch that makes it stale.
+    #[derive(Default)]
+    pub struct TestScopes {
+        parents: Mutex<HashMap<ScopeId, Vec<ScopeId>>>,
+        stale: AtomicBool,
+    }
+
+    impl TestScopes {
+        /// `child` sits directly in `parent`.
+        pub fn nest(&self, child: &str, parent: &str) {
+            self.parents
+                .lock()
+                .unwrap()
+                .entry(scope(child))
+                .or_default()
+                .push(scope(parent));
+        }
+
+        pub fn set_stale(&self, stale: bool) {
+            self.stale.store(stale, Ordering::SeqCst);
+        }
+    }
+
+    impl ScopeTree for TestScopes {
+        fn ancestors(&self, start: &ScopeId) -> Result<Vec<ScopeId>, ScopesStale> {
+            if self.stale.load(Ordering::SeqCst) {
+                return Err(ScopesStale::new("the test made it stale"));
+            }
+            let parents = self.parents.lock().unwrap();
+            let mut seen = vec![start.clone()];
+            let mut index = 0;
+            while let Some(next) = seen.get(index).cloned() {
+                for parent in parents.get(&next).into_iter().flatten() {
+                    if !seen.contains(parent) {
+                        seen.push(parent.clone());
+                    }
+                }
+                index += 1;
+            }
+            Ok(seen)
+        }
+    }
+
+    /// A feed under test: the port, where its events are published, and how many
+    /// subscribers it holds.
+    pub struct UnderTest {
+        feed: Arc<dyn EventFeed>,
+        publisher: Arc<dyn EventPublisher>,
+        subscribers: Box<dyn Fn() -> usize + Send + Sync>,
+    }
+
+    impl UnderTest {
+        pub fn new(
+            feed: impl EventFeed,
+            publisher: impl EventPublisher,
+            subscribers: impl Fn() -> usize + Send + Sync + 'static,
+        ) -> Self {
+            Self {
+                feed: Arc::new(feed),
+                publisher: Arc::new(publisher),
+                subscribers: Box::new(subscribers),
+            }
+        }
+
+        async fn subscribe(&self, events: &[&str], filter: FeedFilter) -> Feed {
+            self.feed
+                .subscribe(
+                    FeedRequest::new(events.iter().copied(), filter).unwrap(),
+                    &Context::new(),
+                )
+                .await
+                .expect("a feed")
+        }
+
+        async fn publish(&self, name: &str, n: u32, resource: Option<&str>, scopes: &[&str]) {
+            self.publisher
+                .publish(
+                    EventEnvelope::json(name, &serde_json::json!({ "n": n }))
+                        .unwrap()
+                        .with_resource(resource.map(str::to_string))
+                        .with_scopes(scopes.iter().map(|id| scope(id))),
+                )
+                .await
+                .expect("published");
+        }
+
+        /// Wait until the feed holds `n` subscribers.
+        async fn settles_at(&self, n: usize) {
+            let deadline = tokio::time::Instant::now() + WAIT;
+            while (self.subscribers)() != n {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "expected {n} subscribers, there are {}",
+                    (self.subscribers)()
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    fn scope(id: &str) -> ScopeId {
+        ScopeId::new(id).unwrap()
+    }
+
+    /// The next item, which must be the event `name` numbered `n`.
+    async fn gets(feed: &mut Feed, name: &str, n: u32) {
+        match tokio::time::timeout(WAIT, feed.next()).await {
+            Ok(Some(FeedItem::Event {
+                name: got, payload, ..
+            })) => {
+                assert_eq!(
+                    (got.as_str(), &payload),
+                    (name, &serde_json::json!({ "n": n })),
+                    "the next event"
+                );
+            }
+            other => panic!("expected {name} #{n}, got {other:?}"),
+        }
+    }
+
+    /// The next item is `last`, and nothing comes after it.
+    async fn ends_with(feed: &mut Feed, last: FeedItem) {
+        match tokio::time::timeout(WAIT, feed.next()).await {
+            Ok(Some(item)) => assert_eq!(item, last),
+            other => panic!("expected {last:?}, got {other:?}"),
+        }
+        assert_eq!(
+            tokio::time::timeout(WAIT, feed.next()).await.ok(),
+            Some(None),
+            "{last:?} is the last item"
+        );
+    }
+
+    /// Check the feeds `make` builds over a [`ScopeTree`], each with queues of
+    /// `capacity` items (at least 2).
+    pub async fn conformance<F, Fut>(capacity: usize, make: F)
+    where
+        F: Fn(Arc<dyn ScopeTree>) -> Fut,
+        Fut: Future<Output = UnderTest>,
+    {
+        assert!(capacity >= 2);
+        let tree = Arc::new(TestScopes::default());
+        tree.nest("acme.eu", "acme");
+        tree.nest("acme.eu.berlin", "acme.eu");
+
+        kinds_and_what_an_event_carries(&make(tree.clone()).await).await;
+        resources(&make(tree.clone()).await).await;
+        scopes(&make(tree.clone()).await).await;
+        lagging(&make(tree.clone()).await, capacity).await;
+        dropping(&make(tree.clone()).await).await;
+
+        let stale = Arc::new(TestScopes::default());
+        stale.nest("acme.eu", "acme");
+        stale_scopes(&make(stale.clone()).await, &stale).await;
+    }
+
+    async fn kinds_and_what_an_event_carries(under: &UnderTest) {
+        let mut notes = under
+            .subscribe(
+                &["feed.note.created", "feed.note.updated"],
+                FeedFilter::Unfiltered,
+            )
+            .await;
+        let mut tasks = under
+            .subscribe(&["feed.task.done"], FeedFilter::Unfiltered)
+            .await;
+
+        let envelope = EventEnvelope::json("feed.note.created", &serde_json::json!({ "n": 1 }))
+            .unwrap()
+            .with_resource(Some("n-1".into()))
+            .with_scopes([scope("acme"), scope("globex")]);
+        let (id, at) = (envelope.id(), envelope.timestamp());
+        under.publisher.publish(envelope).await.unwrap();
+        match tokio::time::timeout(WAIT, notes.next()).await {
+            Ok(Some(FeedItem::Event {
+                id: got,
+                name,
+                resource,
+                scopes,
+                occurred_at,
+                payload,
+            })) => {
+                assert_eq!(got, id);
+                assert_eq!(name, "feed.note.created");
+                assert_eq!(resource.as_deref(), Some("n-1"));
+                assert_eq!(scopes, [scope("acme"), scope("globex")]);
+                // Over a bus, the timestamp travels as RFC 3339.
+                assert_eq!(occurred_at.timestamp_micros(), at.timestamp_micros());
+                assert_eq!(payload, serde_json::json!({ "n": 1 }));
+            }
+            other => panic!("expected the event, got {other:?}"),
+        }
+
+        under.publish("feed.task.done", 2, None, &[]).await;
+        under.publish("feed.note.updated", 3, None, &[]).await;
+        gets(&mut tasks, "feed.task.done", 2).await;
+        gets(&mut notes, "feed.note.updated", 3).await;
+        under.publish("feed.task.done", 4, None, &[]).await;
+        gets(&mut tasks, "feed.task.done", 4).await;
+        // Unfiltered is every tenant's, and events about nothing.
+        under
+            .publish("feed.note.updated", 5, Some("n-2"), &["globex"])
+            .await;
+        gets(&mut notes, "feed.note.updated", 5).await;
+    }
+
+    async fn resources(under: &UnderTest) {
+        let mut one = under
+            .subscribe(&["feed.note.updated"], FeedFilter::Resource("n-1".into()))
+            .await;
+        under
+            .publish("feed.note.updated", 1, Some("n-2"), &["acme"])
+            .await;
+        under.publish("feed.note.updated", 2, None, &["acme"]).await;
+        under
+            .publish("feed.note.updated", 3, Some("n-1"), &[])
+            .await;
+        gets(&mut one, "feed.note.updated", 3).await;
+    }
+
+    async fn scopes(under: &UnderTest) {
+        let name = ["feed.note.updated"];
+        let mut acme = under
+            .subscribe(&name, FeedFilter::Scope(scope("acme")))
+            .await;
+        let mut eu = under
+            .subscribe(&name, FeedFilter::Scope(scope("acme.eu")))
+            .await;
+        let mut globex = under
+            .subscribe(&name, FeedFilter::Scope(scope("globex")))
+            .await;
+
+        // Exact: the scope itself, and not the one below.
+        under
+            .publish("feed.note.updated", 1, Some("n"), &["acme"])
+            .await;
+        gets(&mut acme, "feed.note.updated", 1).await;
+        // Below, two levels down: both above it, never a sibling tenant.
+        under
+            .publish("feed.note.updated", 2, Some("n"), &["acme.eu.berlin"])
+            .await;
+        gets(&mut acme, "feed.note.updated", 2).await;
+        gets(&mut eu, "feed.note.updated", 2).await;
+        // Without scopes: nobody scope-filtered.
+        under.publish("feed.note.updated", 3, Some("n"), &[]).await;
+        // In two scopes on one path: once.
+        under
+            .publish("feed.note.updated", 4, Some("n"), &["acme", "acme.eu"])
+            .await;
+        gets(&mut acme, "feed.note.updated", 4).await;
+        gets(&mut eu, "feed.note.updated", 4).await;
+        // In two tenants: each sees it.
+        under
+            .publish("feed.note.updated", 5, None, &["globex", "acme.eu"])
+            .await;
+        gets(&mut acme, "feed.note.updated", 5).await;
+        gets(&mut eu, "feed.note.updated", 5).await;
+        gets(&mut globex, "feed.note.updated", 5).await;
+    }
+
+    async fn lagging(under: &UnderTest, capacity: usize) {
+        let name = ["feed.note.updated"];
+        let mut slow = under.subscribe(&name, FeedFilter::Unfiltered).await;
+        let mut fast = under.subscribe(&name, FeedFilter::Unfiltered).await;
+        let total = capacity as u32 + 1;
+        for n in 1..=total {
+            under.publish("feed.note.updated", n, None, &[]).await;
+            gets(&mut fast, "feed.note.updated", n).await;
+        }
+        // The fast one keeps receiving; the slow one is gone.
+        under.settles_at(1).await;
+        under.publish("feed.note.updated", 100, None, &[]).await;
+        gets(&mut fast, "feed.note.updated", 100).await;
+        // What the slow one's queue held, then why it ended.
+        for n in 1..total {
+            gets(&mut slow, "feed.note.updated", n).await;
+        }
+        ends_with(&mut slow, FeedItem::Lagged).await;
+    }
+
+    async fn dropping(under: &UnderTest) {
+        let base = (under.subscribers)();
+        let first = under
+            .subscribe(&["feed.a.b", "feed.c.d"], FeedFilter::Scope(scope("acme")))
+            .await;
+        let second = under
+            .subscribe(&["feed.a.b"], FeedFilter::Resource("r".into()))
+            .await;
+        under.settles_at(base + 2).await;
+        drop(first);
+        under.settles_at(base + 1).await;
+        drop(second);
+        under.settles_at(base).await;
+        // Publishing to nobody is fine.
+        under.publish("feed.a.b", 1, Some("r"), &["acme"]).await;
+    }
+
+    async fn stale_scopes(under: &UnderTest, tree: &TestScopes) {
+        let name = ["feed.note.updated"];
+        let mut scoped = under
+            .subscribe(&name, FeedFilter::Scope(scope("acme")))
+            .await;
+        let mut resource = under
+            .subscribe(&name, FeedFilter::Resource("n-1".into()))
+            .await;
+        let mut all = under.subscribe(&name, FeedFilter::Unfiltered).await;
+
+        tree.set_stale(true);
+        under
+            .publish("feed.note.updated", 1, Some("n-1"), &["acme.eu"])
+            .await;
+        ends_with(&mut scoped, FeedItem::ScopesStale).await;
+        gets(&mut resource, "feed.note.updated", 1).await;
+        gets(&mut all, "feed.note.updated", 1).await;
+        under.settles_at(2).await;
+
+        // While stale, a new scope-filtered feed gets nothing else.
+        let mut late = under
+            .subscribe(&name, FeedFilter::Scope(scope("acme")))
+            .await;
+        ends_with(&mut late, FeedItem::ScopesStale).await;
+
+        tree.set_stale(false);
+        let mut fresh = under
+            .subscribe(&name, FeedFilter::Scope(scope("acme")))
+            .await;
+        under
+            .publish("feed.note.updated", 2, Some("n-1"), &["acme.eu"])
+            .await;
+        gets(&mut fresh, "feed.note.updated", 2).await;
+        gets(&mut resource, "feed.note.updated", 2).await;
+    }
+}

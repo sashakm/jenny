@@ -30,7 +30,8 @@ impl From<JwtClaims> for Principal {
     /// The token's subject with its claims, and a
     /// [`JsonWebToken`](CredentialKind::JsonWebToken) credential named by its `jti`.
     fn from(value: JwtClaims) -> Self {
-        let mut credential = CredentialDescriptor::new(CredentialKind::JsonWebToken);
+        let mut credential = CredentialDescriptor::new(CredentialKind::JsonWebToken)
+            .with_expires_at_unix(value.expiration);
         if !value.token_id.is_empty() {
             credential = credential.with_id(value.token_id.clone());
         }
@@ -286,6 +287,9 @@ impl AuthenticationConfig {
                 if let Some(id) = claims.attributes.get("jti").and_then(|v| v.as_str()) {
                     credential = credential.with_id(id);
                 }
+                if let Some(expiration) = claims.expiration {
+                    credential = credential.with_expires_at_unix(expiration);
+                }
                 (
                     Ok(Principal::from(claims).with_credential(credential)),
                     None,
@@ -457,6 +461,11 @@ mod tests {
         let credential = principal.credential().unwrap();
         assert_eq!(credential.kind(), CredentialKind::SignedKey);
         assert_eq!(credential.id(), Some(minted.id()));
+        assert_eq!(
+            expiry(principal),
+            Some(minted.expires_at() as i64),
+            "a signed key's exp"
+        );
 
         let hashed = config
             .authenticate(&Credentials::ApiKey("plain-secret".into()))
@@ -464,6 +473,7 @@ mod tests {
             .unwrap();
         assert_eq!(hashed.id(), "svc-1");
         assert_eq!(hashed.credential().unwrap().kind(), CredentialKind::ApiKey);
+        assert_eq!(expiry(hashed), None, "a stored key without an expiration");
     }
 
     #[tokio::test]
@@ -541,16 +551,27 @@ mod tests {
         assert!(err.to_string().contains("signed API key"), "{err}");
     }
 
+    /// When the context `principal` is set on says its credential expires, in Unix
+    /// seconds.
+    fn expiry(principal: Principal) -> Option<i64> {
+        jenny_core::port::Context::new()
+            .with_principal(principal)
+            .credential_expiry()
+            .map(|at| at.timestamp())
+    }
+
     #[test]
     fn a_jwt_principal_names_its_token() {
         let principal = Principal::from(JwtClaims {
             user_id: "u".into(),
             token_id: "t-1".into(),
+            expiration: 1_900_000_000,
             ..Default::default()
         });
         let credential = principal.credential().unwrap();
         assert_eq!(credential.kind(), CredentialKind::JsonWebToken);
         assert_eq!(credential.id(), Some("t-1"));
+        assert_eq!(expiry(principal), Some(1_900_000_000), "its exp");
         let anonymous = Principal::from(JwtClaims::default());
         assert_eq!(anonymous.credential().unwrap().id(), None);
     }
@@ -583,13 +604,15 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("expired"));
+        let current = config
+            .authenticate(&Credentials::ApiKey("current".into()))
+            .await
+            .unwrap();
+        assert_eq!(current.id(), "svc-2");
         assert_eq!(
-            config
-                .authenticate(&Credentials::ApiKey("current".into()))
-                .await
-                .unwrap()
-                .id(),
-            "svc-2"
+            expiry(current),
+            Some(32503680000),
+            "a stored key's expiration"
         );
     }
 
@@ -674,6 +697,7 @@ mod tests {
                 principal.credential().unwrap().kind(),
                 CredentialKind::OpaqueToken
             );
+            assert_eq!(expiry(principal), None, "an answer without an exp");
             let inactive = config
                 .authenticate(&bearer("opaque-old"))
                 .await

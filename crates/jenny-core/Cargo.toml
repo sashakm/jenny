@@ -24,7 +24,8 @@ json-patch = { workspace = true }
 # The listing query parser (`Criteria::from_query`).
 form_urlencoded = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
+# `sync` for the event feed's per-subscriber queues (`MemoryFeed`).
+tokio = { workspace = true, features = ["sync"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }

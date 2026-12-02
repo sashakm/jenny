@@ -1,0 +1,5 @@
+error: #[event(resource = id)] names no field of this type: it has no named fields (on an enum, implement `resource` by hand, matching each variant)
+ --> tests/ui/events/enum_with_a_resource.rs:4:20
+  |
+4 | #[event(resource = id)]
+  |                    ^^

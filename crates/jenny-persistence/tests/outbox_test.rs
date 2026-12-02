@@ -364,6 +364,87 @@ async fn a_replay_carries_the_headers_enriched_at_the_write_under_the_same_id() 
     db.drop_schema().await;
 }
 
+#[derive(Debug, Serialize)]
+struct NoteFiled {
+    id: u32,
+}
+
+impl DomainEvent for NoteFiled {
+    fn name(&self) -> &str {
+        "note.filed"
+    }
+    fn resource(&self) -> Option<String> {
+        Some(self.id.to_string())
+    }
+    fn scopes(&self) -> Vec<jenny_core::domain::ScopeId> {
+        ["acme", "acme.eu"]
+            .map(|id| jenny_core::domain::ScopeId::new(id).unwrap())
+            .into()
+    }
+}
+
+#[tokio::test]
+async fn what_an_event_is_about_survives_the_row_and_the_relay() {
+    let Some((db, relayed)) = Fixture::new().await else {
+        return;
+    };
+    // An enricher cannot stand in for either; the stored values are the event's.
+    let events =
+        db.events()
+            .enriched_with(|_: &Context, headers: &mut jenny_core::port::Headers| {
+                headers.insert(jenny_core::port::EVENT_RESOURCE, "forged");
+                headers.insert(jenny_core::port::EVENT_SCOPES, "other-tenant");
+                headers.insert("tenant", "acme");
+            });
+    let cx = Context::new();
+    db.notes
+        .add(
+            Note {
+                id: 4,
+                archived: false,
+            },
+            vec![NoteFiled { id: 4 }],
+        )
+        .raising(&events, &cx)
+        .await
+        .unwrap();
+    db.notes
+        .add(
+            Note {
+                id: 5,
+                archived: false,
+            },
+            NoteCreated { id: 5 },
+        )
+        .raising(&events, &cx)
+        .await
+        .unwrap();
+
+    let stored: Vec<serde_json::Value> =
+        sqlx::query_scalar("SELECT headers FROM jenny_outbox ORDER BY position")
+            .fetch_all(db.postgres.pool())
+            .await
+            .unwrap();
+    assert_eq!(stored[0]["event-resource"], "4");
+    assert_eq!(stored[0]["event-scopes"], "acme,acme.eu");
+    assert_eq!(stored[0]["tenant"], "acme");
+    assert!(stored[1].get("event-resource").is_none(), "{}", stored[1]);
+    assert!(stored[1].get("event-scopes").is_none(), "{}", stored[1]);
+
+    assert_eq!(db.postgres.relay().unwrap().drain().await, 2);
+    let envelopes = relayed.envelopes();
+    assert_eq!(envelopes[0].resource(), Some("4"));
+    let scopes: Vec<&str> = envelopes[0].scopes().iter().map(|s| s.as_str()).collect();
+    assert_eq!(scopes, ["acme", "acme.eu"]);
+    assert_eq!(envelopes[0].headers()["tenant"], "acme");
+    // Back in the envelope's fields, not left behind as plain headers.
+    assert!(!envelopes[0].headers().contains_key("event-resource"));
+    assert!(!envelopes[0].headers().contains_key("event-scopes"));
+    assert_eq!(envelopes[1].resource(), None);
+    assert!(envelopes[1].scopes().is_empty());
+    db.drop_schema().await;
+}
+
 /// Counts publishes and remembers every envelope id it saw.
 #[derive(Default)]
 struct Counting {

@@ -1,9 +1,14 @@
-//! An in-memory [`Store`], [`Blobs`] and [`Lease`] — for tests, prototypes and services that start
-//! without a database or an object store.
+//! An in-memory [`Store`], [`Blobs`], [`Lease`] and [`EventFeed`](crate::port::EventFeed)
+//! ([`MemoryFeed`]) — for tests, prototypes and services that start without a database or
+//! an object store.
 //!
 //! A driven adapter, living in the core for the same reason [`task`](crate::task) does:
 //! it needs nothing beyond what the core already depends on, and every service wants
 //! it in its tests.
+
+mod feed;
+
+pub use feed::{DEFAULT_FEED_CAPACITY, MemoryFeed};
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -617,6 +622,10 @@ mod tests {
         fn id(&self) -> u32 {
             self.id
         }
+        /// Notes sit in a scope per priority, so a change can move one.
+        fn scopes(&self) -> Vec<crate::domain::ScopeId> {
+            vec![crate::domain::ScopeId::new(format!("p{}", self.priority)).unwrap()]
+        }
     }
 
     impl Note {
@@ -904,6 +913,13 @@ mod tests {
                 "version": 2,
                 "changes": [{ "op": "replace", "path": "/priority", "value": 7 }],
             })]
+        );
+        // About the note, in the scopes the change left it in.
+        let updated = &recorded.envelopes()[0];
+        assert_eq!(updated.resource(), Some("1"));
+        assert_eq!(
+            updated.scopes(),
+            [crate::domain::ScopeId::new("p7").unwrap()]
         );
 
         // Nothing changed, so there is no patch to announce.

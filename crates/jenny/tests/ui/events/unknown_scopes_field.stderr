@@ -1,0 +1,11 @@
+error: #[event(scopes = tenant)] names no field of this type: its fields are `id`, `scopes`
+ --> tests/ui/events/unknown_scopes_field.rs:5:18
+  |
+5 | #[event(scopes = tenant)]
+  |                  ^^^^^^
+
+error: #[aggregate(scopes = scope)] names no field of this type: its fields are `id`, `scopes`
+  --> tests/ui/events/unknown_scopes_field.rs:12:22
+   |
+12 | #[aggregate(scopes = scope)]
+   |                      ^^^^^

@@ -120,7 +120,8 @@ impl CertificateAuthConfig {
             .ok_or(CertificateError::NoPrincipalId(self.principal_id))?
             .to_string();
         let credential = CredentialDescriptor::new(CredentialKind::Certificate)
-            .with_id(format!("{}/{}", fields.issuer, fields.serial));
+            .with_id(format!("{}/{}", fields.issuer, fields.serial))
+            .with_expires_at_unix(fields.not_after);
         let mut principal = Principal::builder(id);
         if let Some(proxy) = certificate.forwarded_by() {
             principal = principal.with_attribute("forwarded_by", proxy.to_string());
@@ -295,6 +296,12 @@ mod tests {
         let credential = principal.credential().unwrap();
         assert_eq!(credential.kind(), CredentialKind::Certificate);
         assert_eq!(credential.id(), Some(format!("{issuer}/01:A4").as_str()));
+        let cx = jenny_core::port::Context::new().with_principal(principal.clone());
+        assert_eq!(
+            cx.credential_expiry().map(|at| at.timestamp()),
+            Some(not_after as i64),
+            "its notAfter"
+        );
         assert!(!credential.is_restricted());
         assert_eq!(principal.attribute::<String>("forwarded_by"), None);
     }

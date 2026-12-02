@@ -43,6 +43,8 @@
 //! # }
 //! ```
 
+use super::scope::ScopeId;
+
 /// A thing that happened in the domain.
 ///
 /// Implemented by the structs and enums in a service's `domain/event/` module, usually
@@ -53,6 +55,27 @@ pub trait DomainEvent: Send + Sync + 'static {
     /// Dotted, past-tense name identifying the kind of event — `"note.created"`,
     /// `"order.cancelled"`. Bus adapters route on this.
     fn name(&self) -> &str;
+
+    /// What the event is about, such as the id of the note it reports on: the
+    /// `event-resource` header, which a resource-filtered
+    /// [`EventFeed`](crate::port::EventFeed) matches (ADR-022). `None` by default.
+    ///
+    /// `#[derive(DomainEvent)]` sets it with `#[event(resource = <field>)]`, from the
+    /// field's `to_string()`.
+    fn resource(&self) -> Option<String> {
+        None
+    }
+
+    /// The scopes what it is about sits in directly (ADR-025): the `event-scopes`
+    /// header, which a scope-filtered [`EventFeed`](crate::port::EventFeed) matches with
+    /// their ancestors. Empty by default, and an event without scopes never reaches a
+    /// scope-filtered subscriber: missing, never leaked (ADR-022).
+    ///
+    /// `#[derive(DomainEvent)]` sets it with `#[event(scopes = <field>)]`, a field
+    /// holding a [`ScopeId`], an `Option<ScopeId>` or a collection of them.
+    fn scopes(&self) -> Vec<ScopeId> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -71,5 +94,12 @@ mod tests {
     fn events_expose_a_routing_name() {
         let event: &dyn DomainEvent = &NoteArchived;
         assert_eq!(event.name(), "note.archived");
+    }
+
+    #[test]
+    fn an_event_is_about_nothing_and_nowhere_unless_it_says() {
+        let event: &dyn DomainEvent = &NoteArchived;
+        assert_eq!(event.resource(), None);
+        assert!(event.scopes().is_empty());
     }
 }

@@ -45,12 +45,51 @@ pub const TRACEPARENT: &str = "traceparent";
 /// Written by [`TraceContext`].
 pub const TRACESTATE: &str = "tracestate";
 
+/// What the event is about, such as the id of the aggregate it reports on: the envelope's
+/// [`resource`](super::EventEnvelope::resource), from
+/// [`DomainEvent::resource`](crate::domain::DomainEvent::resource) (ADR-022).
+///
+/// Reserved: the bus writes it from the envelope after the envelope's own headers, so
+/// neither a header of the service's nor an enricher can set it, and the outbox keeps it
+/// under the same name.
+pub const EVENT_RESOURCE: &str = "event-resource";
+/// The scopes what the event is about sits in directly, comma-separated (a
+/// [`ScopeId`](crate::domain::ScopeId) cannot contain a comma): the envelope's
+/// [`scopes`](super::EventEnvelope::scopes), from
+/// [`DomainEvent::scopes`](crate::domain::DomainEvent::scopes) (ADR-022). Reserved like
+/// [`EVENT_RESOURCE`].
+pub const EVENT_SCOPES: &str = "event-scopes";
+
+/// The [`EVENT_SCOPES`] header's value for `scopes`: their ids, comma-separated.
+pub fn scopes_header(scopes: &[crate::domain::ScopeId]) -> String {
+    scopes
+        .iter()
+        .map(crate::domain::ScopeId::as_str)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The scopes an [`EVENT_SCOPES`] header names, each once, in order. An entry that is
+/// not a scope id is left out.
+pub fn parse_scopes_header(value: &str) -> Vec<crate::domain::ScopeId> {
+    let mut scopes = Vec::new();
+    for id in value.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+        match crate::domain::ScopeId::new(id) {
+            Ok(scope) if !scopes.contains(&scope) => scopes.push(scope),
+            Ok(_) => {}
+            Err(_) => tracing::debug!(scope = id, "event-scopes names an invalid scope id"),
+        }
+    }
+    scopes
+}
+
 /// An event's headers, as an enricher sees and changes them.
 ///
 /// Only the headers: an enricher never sees the event's id, name, timestamp,
-/// correlation id or payload. The reserved names the bus writes (`event-id`,
-/// `event-name`, `event-occurred-at`, `correlation-id`) are overwritten on the way out
-/// whatever an enricher puts here.
+/// correlation id, resource, scopes or payload. The reserved names the bus writes
+/// (`event-id`, `event-name`, `event-occurred-at`, `correlation-id`, and
+/// [`event-resource`](EVENT_RESOURCE) and [`event-scopes`](EVENT_SCOPES)) are overwritten
+/// or removed on the way out whatever an enricher puts here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Headers(BTreeMap<String, String>);
 
@@ -209,6 +248,7 @@ impl Enrich for TraceContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ScopeId;
     use serde_json::json;
 
     fn enriched(enricher: &impl Enrich, cx: &Context) -> Headers {
@@ -296,6 +336,19 @@ mod tests {
         let span = tracing::info_span!("use_case");
         let _entered = span.enter();
         assert!(enriched(&TraceContext, &Context::new()).is_empty());
+    }
+
+    #[test]
+    fn scopes_travel_comma_separated_and_come_back_valid_and_once() {
+        let scopes = [
+            ScopeId::new("acme").unwrap(),
+            ScopeId::new("acme.eu").unwrap(),
+        ];
+        assert_eq!(scopes_header(&scopes), "acme,acme.eu");
+        assert_eq!(parse_scopes_header("acme,acme.eu"), scopes);
+        assert_eq!(parse_scopes_header(" acme, ,acme.eu,acme,no way"), scopes);
+        assert!(parse_scopes_header("").is_empty());
+        assert_eq!(scopes_header(&[]), "");
     }
 
     #[test]

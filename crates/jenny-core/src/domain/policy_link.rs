@@ -357,6 +357,11 @@ impl Aggregate for PolicyLink {
     fn id(&self) -> PolicyLinkId {
         self.id.clone()
     }
+
+    /// The scope it was linked in, and counted against (ADR-022).
+    fn scopes(&self) -> Vec<ScopeId> {
+        vec![self.scope.clone()]
+    }
 }
 
 /// A template a delegate may link: a `permit` annotated `@delegable` whose head
@@ -426,6 +431,11 @@ mod tests {
             Member::user("delegate"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_link_sits_in_the_scope_it_was_linked_in() {
+        assert_eq!(Aggregate::scopes(&link(None)), [id("acme")]);
     }
 
     #[test]

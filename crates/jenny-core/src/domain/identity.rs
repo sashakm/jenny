@@ -293,6 +293,7 @@ pub struct CredentialDescriptor {
     scopes: Option<Vec<String>>,
     actions: Option<Vec<String>>,
     resolved_attributes: bool,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl CredentialDescriptor {
@@ -304,7 +305,34 @@ impl CredentialDescriptor {
             scopes: None,
             actions: None,
             resolved_attributes: false,
+            expires_at: None,
         }
+    }
+
+    /// When it stops being valid: a token's or key's `exp`, a certificate's `notAfter`.
+    /// [`Context::with_principal`](crate::port::Context::with_principal) records it as
+    /// the context's [`CredentialExpiry`](crate::port::CredentialExpiry), at which a
+    /// stream ends (ADR-022).
+    pub fn with_expires_at(mut self, at: chrono::DateTime<chrono::Utc>) -> Self {
+        self.expires_at = Some(at);
+        self
+    }
+
+    /// The same, from seconds since the Unix epoch, as JWTs and certificates state it.
+    /// A time `chrono` cannot represent leaves it unset.
+    pub fn with_expires_at_unix(self, seconds: u64) -> Self {
+        match i64::try_from(seconds)
+            .ok()
+            .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        {
+            Some(at) => self.with_expires_at(at),
+            None => self,
+        }
+    }
+
+    /// When it stops being valid; `None` for a credential that does not expire.
+    pub fn expires_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.expires_at
     }
 
     /// Mark the attributes it carries as already resolved through the service's

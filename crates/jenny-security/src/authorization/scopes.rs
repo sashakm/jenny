@@ -15,7 +15,7 @@ use jenny_core::domain::DomainError;
 use jenny_core::domain::policy_link::PolicyLink;
 use jenny_core::domain::scope::{Member, Scope, ScopeId};
 use jenny_core::port::outbound::HealthCheck;
-use jenny_core::port::{PolicyLinks, Scopes};
+use jenny_core::port::{PolicyLinks, ScopeTree, Scopes, ScopesStale};
 
 use crate::authentication::signed_key::deserialize_duration;
 
@@ -295,6 +295,37 @@ fn find_cycle(scopes: &[Scope]) -> Option<Vec<String>> {
         }
     }
     None
+}
+
+/// The authorizer as the [`ScopeTree`] an event feed matches scopes with (ADR-022), from
+/// the scope snapshot it authorizes with, so both judge from the same one.
+///
+/// Without stored scopes, a scope is within itself only, as [`ExactScopes`] says. With
+/// them, ancestors follow the stored parents, and before the first load or once no
+/// refresh has succeeded for `max_staleness` the answer is [`ScopesStale`], as every
+/// request is denied then.
+///
+/// [`ExactScopes`]: jenny_core::port::ExactScopes
+impl ScopeTree for super::CedarAuthorizer {
+    fn ancestors(&self, scope: &ScopeId) -> Result<Vec<ScopeId>, ScopesStale> {
+        if !self.has_scopes() {
+            return Ok(vec![scope.clone()]);
+        }
+        self.scopes_freshness().map_err(ScopesStale::new)?;
+        let snapshot = self.current.load();
+        let Some(index) = &snapshot.scopes else {
+            return Err(ScopesStale::new("the scopes have not loaded yet"));
+        };
+        let mut ancestors = vec![scope.clone()];
+        for id in index.ancestors([scope.as_str()]) {
+            if id != scope.as_str()
+                && let Ok(ancestor) = ScopeId::new(id)
+            {
+                ancestors.push(ancestor);
+            }
+        }
+        Ok(ancestors)
+    }
 }
 
 /// Readiness for an authorizer with scopes, named `scopes`: not ready before the first

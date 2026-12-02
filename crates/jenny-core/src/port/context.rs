@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::domain::{DomainError, Label, Principal};
@@ -137,9 +138,29 @@ impl Context {
         self
     }
 
+    /// Set who is calling. Their credential's [expiry](crate::domain::CredentialDescriptor::expires_at),
+    /// when it has one, becomes the context's [`CredentialExpiry`]; any expiry recorded
+    /// before is dropped, as it was another credential's.
     pub fn with_principal(mut self, principal: Principal) -> Self {
+        match principal
+            .credential()
+            .and_then(|credential| credential.expires_at())
+        {
+            Some(at) => {
+                self.extensions.insert(CredentialExpiry(at));
+            }
+            None => {
+                self.extensions.remove::<CredentialExpiry>();
+            }
+        }
         self.principal = Some(principal);
         self
+    }
+
+    /// When the credential the caller authenticated with expires, if it does: what a
+    /// long-lived response, such as a stream, ends at (ADR-022).
+    pub fn credential_expiry(&self) -> Option<DateTime<Utc>> {
+        self.get::<CredentialExpiry>().map(|expiry| expiry.0)
     }
 
     pub fn with_authorizer(mut self, authorizer: Arc<dyn Authorizer>) -> Self {
@@ -158,6 +179,25 @@ impl Context {
         self
     }
 }
+
+/// When the credential a [`Context`]'s principal authenticated with expires: a JWT's,
+/// signed or stored API key's or introspected token's `exp`, a client certificate's
+/// `notAfter` (ADR-022, decision 7). A credential without an expiry records none.
+///
+/// Authenticators put it on the [`CredentialDescriptor`](crate::domain::CredentialDescriptor)
+/// they return, and [`Context::with_principal`] records it here, so every driving
+/// adapter gets it without asking. Read it with [`Context::credential_expiry`].
+///
+/// ```
+/// use jenny_core::domain::{CredentialDescriptor, CredentialKind, Principal};
+/// use jenny_core::port::Context;
+///
+/// let key = CredentialDescriptor::new(CredentialKind::SignedKey).with_expires_at_unix(1_900_000_000);
+/// let cx = Context::new().with_principal(Principal::builder("u-1").build().with_credential(key));
+/// assert_eq!(cx.credential_expiry().map(|at| at.timestamp()), Some(1_900_000_000));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CredentialExpiry(pub DateTime<Utc>);
 
 type AnyMap = HashMap<TypeId, Box<dyn Any + Send + Sync>>;
 
@@ -246,6 +286,42 @@ mod tests {
     struct A(u32);
     #[derive(Debug, PartialEq)]
     struct B(&'static str);
+
+    #[test]
+    fn the_principals_credential_expiry_is_recorded_and_replaced_with_it() {
+        use crate::domain::{CredentialDescriptor, CredentialKind};
+        let expiring = |seconds| {
+            Principal::builder("u-1").build().with_credential(
+                CredentialDescriptor::new(CredentialKind::JsonWebToken)
+                    .with_expires_at_unix(seconds),
+            )
+        };
+        let cx = Context::new().with_principal(expiring(1_900_000_000));
+        let at = cx.credential_expiry().unwrap();
+        assert_eq!(at.timestamp(), 1_900_000_000);
+        assert_eq!(cx.get::<CredentialExpiry>(), Some(&CredentialExpiry(at)));
+
+        // Another principal is another credential: its expiry, or none.
+        let cx = cx.with_principal(expiring(2_000_000_000));
+        assert_eq!(cx.credential_expiry().unwrap().timestamp(), 2_000_000_000);
+        let never = Principal::builder("u-1")
+            .build()
+            .with_credential(CredentialDescriptor::new(CredentialKind::ApiKey));
+        assert_eq!(cx.with_principal(never).credential_expiry(), None);
+        assert_eq!(
+            Context::new()
+                .with_principal(Principal::builder("u-1").build())
+                .credential_expiry(),
+            None
+        );
+        // Beyond what chrono represents: none, rather than a wrong time.
+        assert_eq!(
+            CredentialDescriptor::new(CredentialKind::ApiKey)
+                .with_expires_at_unix(u64::MAX)
+                .expires_at(),
+            None
+        );
+    }
 
     #[test]
     fn a_fresh_context_has_an_id_and_nothing_else() {

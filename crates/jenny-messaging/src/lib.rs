@@ -7,6 +7,7 @@
 //! | [`kv`] | driven | [`Nats`](kv::Nats) — the one connection, shared — and [`NatsKv`](kv::NatsKv), a [`Store`](jenny_core::port::Store) over a JetStream key-value bucket |
 //! | [`lease`] | driven | [`NatsLease`](lease::NatsLease) — the [`Lease`](jenny_core::port::Lease) port over a key-value bucket, `<namespace>-leases` (ADR-029) |
 //! | [`nats`] | driven | [`NatsGateway`](nats::NatsGateway) — a bus listener that forwards events to JetStream |
+//! | [`stream`] | driven | [`StreamHub`] — the [`EventFeed`](jenny_core::port::EventFeed) port on the in-process bus, which stream adapters follow events through (ADR-022) |
 //! | [`subscription`] | driving | [`MessagingAdapter`] — the subjects this service consumes from JetStream, and their handlers |
 //! | [`inbound`] | driving | the dispatch core: a received event becomes a [`Context`](jenny_core::port::Context) and a typed [`Handler`](inbound::Handler) call |
 //! | [`consumer`] | driving | [`JetStreamConsumer`](consumer::JetStreamConsumer) — one durable pull consumer per adapter: ack, nak with backoff, term, dead letters |
@@ -59,10 +60,16 @@ pub mod lease;
 mod metrics;
 pub mod nats;
 mod rotation;
+pub mod stream;
 
 /// The headers [`EventBus`] puts on every message, from the
 /// [`EventEnvelope`](jenny_core::port::outbound::EventEnvelope)'s metadata, and
 /// [`NatsGateway`](nats::NatsGateway) carries over to NATS.
+///
+/// Beside them the bus writes, when the envelope has them, what the event is about and
+/// where: [`EVENT_RESOURCE`](jenny_core::port::EVENT_RESOURCE) (`event-resource`) and
+/// [`EVENT_SCOPES`](jenny_core::port::EVENT_SCOPES) (`event-scopes`), defined in
+/// `jenny_core::port::headers` because the outbox keeps them too (ADR-022).
 pub mod headers {
     /// The envelope's [`id`](jenny_core::port::outbound::EventEnvelope::id). Also sent to
     /// JetStream as `Nats-Msg-Id`, so a replayed event is deduplicated there.
@@ -90,5 +97,7 @@ pub use connection::NatsConnectionConfig;
 pub use eventbus::EventBus;
 #[doc(inline)]
 pub use health::{EventBusCheck, NatsCheck};
+#[doc(inline)]
+pub use stream::StreamHub;
 #[doc(inline)]
 pub use subscription::{MessagingAdapter, SubjectBinding};

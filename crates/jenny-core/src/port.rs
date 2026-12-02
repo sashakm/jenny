@@ -5,7 +5,7 @@
 //! - [`use_case`] — the **driving** side. The outside world calls in. A use case is a
 //!   method on a plain struct; a REST handler, a message consumer or a scheduled task
 //!   is a driving adapter that calls it.
-//! - [`store`], [`blobs`], [`events`], [`lease`], [`profiles`], [`scopes`], [`policy_links`] and [`outbound`] — the **driven** side. The application
+//! - [`store`], [`blobs`], [`events`], [`feed`], [`lease`], [`profiles`], [`scopes`], [`policy_links`] and [`outbound`] — the **driven** side. The application
 //!   calls out. A store, an event publisher, a token verifier: the trait is owned by
 //!   the inside, the implementation lives in a driven adapter.
 //!
@@ -32,6 +32,7 @@
 pub mod blobs;
 pub mod context;
 pub mod events;
+pub mod feed;
 pub mod headers;
 pub mod inbound;
 pub mod lease;
@@ -45,13 +46,17 @@ pub mod use_case;
 #[doc(inline)]
 pub use blobs::{Access, Blob, BlobInfo, Blobs};
 #[doc(inline)]
-pub use context::{Context, Extensions};
+pub use context::{Context, CredentialExpiry, Extensions};
 #[doc(inline)]
 pub use events::{Events, Raised};
 #[doc(inline)]
+pub use feed::{
+    EventFeed, ExactScopes, Feed, FeedFilter, FeedItem, FeedRequest, ScopeTree, ScopesStale,
+};
+#[doc(inline)]
 pub use headers::{
-    CALLER_ACTOR, CALLER_SUBJECT, Caller, Enrich, Headers, SOURCE_SERVICE, SOURCE_VERSION, Source,
-    TRACEPARENT, TRACESTATE, TraceContext,
+    CALLER_ACTOR, CALLER_SUBJECT, Caller, EVENT_RESOURCE, EVENT_SCOPES, Enrich, Headers,
+    SOURCE_SERVICE, SOURCE_VERSION, Source, TRACEPARENT, TRACESTATE, TraceContext,
 };
 #[doc(inline)]
 pub use inbound::{EventCaller, InboundEvent, RestoredCaller};

@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 use topmesys::{EventEmitter, EventMessage, EventSubmission};
 
+use jenny_core::port::headers::{EVENT_RESOURCE, EVENT_SCOPES, scopes_header};
 use jenny_core::port::outbound::{EventEnvelope, EventPublisher, PublishError};
 
 use crate::{headers, metrics};
@@ -22,7 +23,10 @@ use crate::{headers, metrics};
 /// effects.
 ///
 /// The envelope's metadata travels as message [`headers`]: its id, name,
-/// timestamp and correlation id, plus every header of its own. A listener reads them
+/// timestamp and correlation id, what it is about and where
+/// ([`EVENT_RESOURCE`],
+/// [`EVENT_SCOPES`], when it says), plus every header of
+/// its own. A listener reads them
 /// with `delivery.message().header(headers::CORRELATION_ID)`.
 ///
 /// ### Wiring it up
@@ -83,14 +87,25 @@ impl EventBus {
     fn message(&self, event: EventEnvelope) -> Result<EventMessage, PublishError> {
         let topic = self.topic_for(event.name());
         // The envelope's own headers first, so they cannot overwrite the reserved ones.
+        // What the event is about comes from the envelope alone: a header of that name
+        // is dropped even when the envelope has no value to write over it.
+        let mut own = event.headers().clone();
+        own.remove(EVENT_RESOURCE);
+        own.remove(EVENT_SCOPES);
         let mut message = EventMessage::new(topic, Vec::new())
             .map_err(PublishError::transport)?
-            .with_headers(event.headers().clone())
+            .with_headers(own)
             .with_header(headers::EVENT_ID, event.id().to_string())
             .with_header(headers::EVENT_NAME, event.name())
             .with_header(headers::OCCURRED_AT, event.timestamp().to_rfc3339());
         if let Some(correlation_id) = event.correlation_id() {
             message = message.with_header(headers::CORRELATION_ID, correlation_id.to_string());
+        }
+        if let Some(resource) = event.resource() {
+            message = message.with_header(EVENT_RESOURCE, resource);
+        }
+        if !event.scopes().is_empty() {
+            message = message.with_header(EVENT_SCOPES, scopes_header(event.scopes()));
         }
         Ok(message.with_content(event.into_payload()))
     }
@@ -219,6 +234,63 @@ mod tests {
             Some(cx.request_id().to_string().as_str())
         );
         assert_eq!(msg.header("tenant"), Some("acme"));
+    }
+
+    #[derive(serde::Serialize)]
+    struct Moved;
+    impl jenny_core::domain::DomainEvent for Moved {
+        fn name(&self) -> &str {
+            "note.moved"
+        }
+        fn resource(&self) -> Option<String> {
+            Some("n-1".into())
+        }
+        fn scopes(&self) -> Vec<jenny_core::domain::ScopeId> {
+            ["acme", "acme.eu"]
+                .map(|id| jenny_core::domain::ScopeId::new(id).unwrap())
+                .into()
+        }
+    }
+
+    #[tokio::test]
+    async fn what_an_event_is_about_travels_as_reserved_headers_nobody_else_can_write() {
+        use jenny_core::port::{Context, Events, Headers};
+        let (bus, mut rx) = bus(4);
+        let forging = |_: &Context, headers: &mut Headers| {
+            headers.insert(EVENT_RESOURCE, "forged");
+            headers.insert(EVENT_SCOPES, "other-tenant");
+        };
+        let events = Events::new(std::sync::Arc::new(bus.clone())).enriched_with(forging);
+
+        events.publish(&Moved, &Context::new()).await;
+        let msg = rx.recv().await.unwrap();
+        assert_eq!(msg.header(EVENT_RESOURCE), Some("n-1"));
+        assert_eq!(msg.header(EVENT_SCOPES), Some("acme,acme.eu"));
+
+        // An event about nothing keeps nothing an enricher wrote under those names.
+        #[derive(serde::Serialize)]
+        struct Plain;
+        impl jenny_core::domain::DomainEvent for Plain {
+            fn name(&self) -> &str {
+                "note.plain"
+            }
+        }
+        events.publish(&Plain, &Context::new()).await;
+        let msg = rx.recv().await.unwrap();
+        assert_eq!(msg.header(EVENT_RESOURCE), None);
+        assert_eq!(msg.header(EVENT_SCOPES), None);
+
+        // Nor does a header of the service's own, set on the envelope.
+        bus.publish(
+            EventEnvelope::new("note.created", b"{}".to_vec())
+                .with_header(EVENT_RESOURCE, "forged")
+                .with_header(EVENT_SCOPES, "other-tenant"),
+        )
+        .await
+        .unwrap();
+        let msg = rx.recv().await.unwrap();
+        assert_eq!(msg.header(EVENT_RESOURCE), None);
+        assert_eq!(msg.header(EVENT_SCOPES), None);
     }
 
     #[tokio::test]
