@@ -139,7 +139,8 @@ Where they come from:
   which level is the log-modes part below.
 
 gRPC (`rpc.server.duration`, ADR-021) and streams (open streams, messages, drops,
-ADR-022) get their rows when those adapters land.
+ADR-022) get their rows when those adapters land; what gRPC records is fixed by ADR-021's
+Decisions, 12.
 
 ### Trace context across boundaries
 

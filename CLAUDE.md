@@ -241,8 +241,8 @@ check publishability. Details: `RELEASING.md`.
 
 ## Known gaps (not yet built, recorded in ADRs)
 
-Planned features are ADR stubs with status `Proposed` (ADR-021, 022, 028 to
-030); ADR-027 and ADR-034 are Accepted and built by #31–#36 (ADR-027's platform chart is deferred);
+Planned features are ADR stubs with status `Proposed` (ADR-022, 028 to
+030); ADR-021 is Accepted, to be built by #16–#18; ADR-027 and ADR-034 are Accepted and built by #31–#36 (ADR-027's platform chart is deferred);
 ADR-024 is Accepted and implemented (#38–#42); ADR-025 is Accepted, its policy reload built by #44, scopes and memberships by #45, delegation through templates by #46, merging by #47 (implemented; free-form delegated policies deferred); all are indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in

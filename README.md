@@ -1075,14 +1075,14 @@ denies; a `required` one, and introspection always, answer 503 with `Retry-After
 
 ## Roadmap
 
-What comes next is written up as ADRs. Most have the status *Proposed*: the need is
+What comes next is written up as ADRs. Some have the status *Proposed*: the need is
 agreed, the design is open for discussion, and each one lists its open questions. Those
 marked *accepted* are decided and wait for the issues named, unless marked built.
 
 | ADR | What | Builds on |
 |---|---|---|
 | **Day 2** | | |
-| [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON | ADR-005, ADR-011 |
+| [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON: the derive and a committed `.proto` guarded by a contract check, one `Body<T>` for JSON and binary protobuf, `jenny-grpc` on the API listener or its own (accepted; to be built by [#16](https://github.com/sashakm/jenny/issues/16), [#17](https://github.com/sashakm/jenny/issues/17) and [#18](https://github.com/sashakm/jenny/issues/18); protobuf event payloads, client and bidi streaming later) | ADR-005, ADR-011, ADR-020, ADR-023, ADR-026 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45), delegation through templates by [#46](https://github.com/sashakm/jenny/issues/46), merging scopes by [#47](https://github.com/sashakm/jenny/issues/47); implemented, with free-form delegated policies deferred) | ADR-011, ADR-023, ADR-024 |
@@ -1098,7 +1098,7 @@ The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enr
 event headers, ADR-020, the management listener, ADR-026, observability for day 2,
 ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
 replica, and ADR-023, signed API keys, a key-algorithm policy and mTLS, are built):
-ADR-027 with ADR-034 (the series [#30](https://github.com/sashakm/jenny/issues/30)–[#36](https://github.com/sashakm/jenny/issues/36)), ADR-024 (accepted, the series [#38](https://github.com/sashakm/jenny/issues/38)–[#42](https://github.com/sashakm/jenny/issues/42)) and ADR-025 (accepted, the series [#43](https://github.com/sashakm/jenny/issues/43)–[#47](https://github.com/sashakm/jenny/issues/47)), and finally ADR-021 and ADR-022.
+ADR-027 with ADR-034 (the series [#30](https://github.com/sashakm/jenny/issues/30)–[#36](https://github.com/sashakm/jenny/issues/36)), ADR-024 (accepted, the series [#38](https://github.com/sashakm/jenny/issues/38)–[#42](https://github.com/sashakm/jenny/issues/42)) and ADR-025 (accepted, the series [#43](https://github.com/sashakm/jenny/issues/43)–[#47](https://github.com/sashakm/jenny/issues/47)), and finally ADR-021 (accepted, the series [#100](https://github.com/sashakm/jenny/issues/100), [#16](https://github.com/sashakm/jenny/issues/16)–[#18](https://github.com/sashakm/jenny/issues/18)) and ADR-022.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under
 *Not built yet*.
