@@ -562,7 +562,7 @@ features (its `server`, `codec` and `client` modules need none), `tonic-prost` a
 - Proto-first outbound clients (*Where proto-first still applies*).
 - Protobuf in `jenny-client` (ADR-028).
 - `Problem` bodies in protobuf: failures stay `application/problem+json`.
-- Ending server streams when a credential expires (ADR-022, #51).
+- Ending server streams when a credential expires (ADR-022, Decisions 7: #110).
 - Compression of gRPC messages.
 - `grpc-timeout`: tonic's transport enforces a call's deadline, and jenny uses only its
   server-side codec, so a deadline the client sends is not applied on the server.
