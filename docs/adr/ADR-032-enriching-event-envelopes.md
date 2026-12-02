@@ -91,9 +91,12 @@ An enricher gets the headers, nothing else:
 - not the timestamp or the correlation id, which describe the request, not the enricher;
 - not the payload, which is what the domain raised. Changing it belongs in the domain.
 
-The reserved names (`event-id`, `event-name`, `event-occurred-at`, `correlation-id`)
-still cannot be overwritten, because the bus writes them after the envelope's own headers
-(ADR-006).
+The reserved names (`event-id`, `event-name`, `event-occurred-at`, `correlation-id`,
+and since ADR-022 `event-resource` and `event-scopes`) still cannot be overwritten,
+because the bus writes them after the envelope's own headers (ADR-006). The last two come
+from envelope fields the event fills before any enricher runs, and the outbox writes them
+last into its `headers` column, so an enricher cannot move an event into another
+tenant's streams.
 
 ### Who did it: subject and actor, as in RFC 8693
 

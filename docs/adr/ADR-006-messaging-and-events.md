@@ -154,7 +154,13 @@ and free-form headers. They are envelope fields rather than extra arguments to
 
 `EventBus` writes them as topmesys message headers (`event-id`, `event-name`,
 `event-occurred-at`, `correlation-id`; constants in `jenny_messaging::headers`), after
-the envelope's own headers so that those cannot overwrite the reserved names.
+the envelope's own headers so that those cannot overwrite the reserved names. Two more
+are reserved since ADR-022: `event-resource` and `event-scopes` (comma-separated), what
+the event is about and where, from the envelope's `resource` and `scopes` fields, which
+`DomainEvent::resource`/`scopes` fill when the event is encoded (constants
+`EVENT_RESOURCE`/`EVENT_SCOPES` in `jenny_core::port::headers`, because the outbox
+stores them too). An envelope header of either name is dropped even when the envelope
+has no value to write over it.
 `NatsGateway` copies every header onto the JetStream message and sends the event id as
 `Nats-Msg-Id`, so JetStream deduplicates a replayed event within its duplicate window.
 Headers on `EventMessage` arrived in topmesys 0.3.1; before that the bus dropped

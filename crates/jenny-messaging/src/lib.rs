@@ -63,6 +63,11 @@ mod rotation;
 /// The headers [`EventBus`] puts on every message, from the
 /// [`EventEnvelope`](jenny_core::port::outbound::EventEnvelope)'s metadata, and
 /// [`NatsGateway`](nats::NatsGateway) carries over to NATS.
+///
+/// Beside them the bus writes, when the envelope has them, what the event is about and
+/// where: [`EVENT_RESOURCE`](jenny_core::port::EVENT_RESOURCE) (`event-resource`) and
+/// [`EVENT_SCOPES`](jenny_core::port::EVENT_SCOPES) (`event-scopes`), defined in
+/// `jenny_core::port::headers` because the outbox keeps them too (ADR-022).
 pub mod headers {
     /// The envelope's [`id`](jenny_core::port::outbound::EventEnvelope::id). Also sent to
     /// JetStream as `Nats-Msg-Id`, so a replayed event is deduplicated there.
