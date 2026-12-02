@@ -21,6 +21,8 @@ futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 json-patch = { workspace = true }
+# The listing query parser (`Criteria::from_query`).
+form_urlencoded = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

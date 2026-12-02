@@ -462,6 +462,68 @@ impl Criteria {
         self
     }
 
+    /// Parse listing parameters out of a urlencoded query string, the spelling REST
+    /// uses (`page=2&page_size=20&sort=-created_at&filter=status:eq:active`).
+    ///
+    /// | Parameter | Repeatable | Form |
+    /// |---|---|---|
+    /// | `page` | no | 1-based page number |
+    /// | `page_size` | no | entries per page, 1 to [`MAX_PAGE_SIZE`] |
+    /// | `sort` | **yes** | `path`, `path:asc`, `path:desc`, or `-path` |
+    /// | `filter` | **yes** | `path:check:value`, or `path:value` for equality |
+    ///
+    /// Parameters it does not recognise are left alone, so a caller can read its own
+    /// from the same query. Malformed input is [`DomainError::Invalid`] with the
+    /// reason, never a silent misparse.
+    ///
+    /// ```
+    /// use jenny_core::domain::query::Criteria;
+    ///
+    /// let criteria = Criteria::from_query("page=2&sort=-created_at&filter=title:contains:milk")?;
+    /// assert_eq!(criteria.page.number(), Some(2));
+    /// assert_eq!(criteria.filter[0].value(), "milk");
+    /// # Ok::<(), jenny_core::domain::DomainError>(())
+    /// ```
+    pub fn from_query(query: &str) -> DomainResult<Self> {
+        Self::from_params(form_urlencoded::parse(query.as_bytes()))
+    }
+
+    /// Parse listing parameters already split into names and values, with the rules of
+    /// [`from_query`](Self::from_query). A driving adapter that carries them some
+    /// other way (gRPC's `repeated string filter`) passes them here, so every protocol
+    /// reads the same syntax into the same `Criteria`.
+    pub fn from_params<K, V>(params: impl IntoIterator<Item = (K, V)>) -> DomainResult<Self>
+    where
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let mut criteria = Criteria::new();
+        let mut number = None;
+        let mut size = None;
+
+        for (key, value) in params {
+            let (key, value) = (key.as_ref(), value.as_ref());
+            match key {
+                "page" => number = Some(parse_number(key, value)?),
+                "page_size" => {
+                    let requested = parse_number(key, value)?;
+                    if !(1..=MAX_PAGE_SIZE).contains(&requested) {
+                        return Err(DomainError::invalid(format!(
+                            "`page_size` must be between 1 and {MAX_PAGE_SIZE}, got {requested}"
+                        )));
+                    }
+                    size = Some(requested);
+                }
+                "sort" => criteria.sort.push(value.parse()?),
+                "filter" => criteria.filter.push(value.parse()?),
+                // Not ours: the caller may have its own parameters.
+                _ => {}
+            }
+        }
+
+        Ok(criteria.with_page(Page::new(number, size)))
+    }
+
     /// Every attribute path mentioned, sorted or filtered.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.sort
@@ -496,6 +558,12 @@ impl Criteria {
         }
         Ok(())
     }
+}
+
+fn parse_number(key: &str, value: &str) -> DomainResult<u32> {
+    value
+        .parse()
+        .map_err(|_| DomainError::invalid(format!("`{key}` must be a whole number, got `{value}`")))
 }
 
 /// A dotted identifier path — `title`, `author.name`.
@@ -713,5 +781,87 @@ mod tests {
             Page::new(Some(u32::MAX), Some(MAX_PAGE_SIZE)).offset(),
             u32::MAX
         );
+    }
+
+    #[test]
+    fn a_query_parses_paging_sorting_and_filtering() {
+        let criteria = Criteria::from_query(
+            "page=2&page_size=20&sort=-created_at&sort=title\
+             &filter=status:eq:active&filter=title:contains:milk",
+        )
+        .unwrap();
+
+        assert_eq!(criteria.page.number(), Some(2));
+        assert_eq!(criteria.page.size(), Some(20));
+        assert_eq!(criteria.page.offset(), 20);
+
+        assert_eq!(criteria.sort.len(), 2);
+        assert_eq!(criteria.sort[0].path(), "created_at");
+        assert_eq!(criteria.sort[0].ordering(), Ordering::Desc);
+        assert_eq!(criteria.sort[1].ordering(), Ordering::Asc);
+
+        assert_eq!(criteria.filter.len(), 2);
+        assert_eq!(criteria.filter[0].check(), Check::Eq);
+        assert_eq!(criteria.filter[1].check(), Check::Contains);
+        assert_eq!(criteria.filter[1].value(), "milk");
+    }
+
+    #[test]
+    fn an_empty_query_is_an_empty_listing() {
+        let criteria = Criteria::from_query("").unwrap();
+        assert!(criteria.page.is_unset());
+        assert!(criteria.sort.is_empty());
+        assert!(criteria.filter.is_empty());
+    }
+
+    #[test]
+    fn unrecognised_parameters_are_left_for_the_caller() {
+        let criteria = Criteria::from_query("q=milk&tenant=acme&sort=title").unwrap();
+        assert_eq!(criteria.sort.len(), 1);
+        assert!(criteria.filter.is_empty());
+    }
+
+    #[test]
+    fn percent_encoded_values_are_decoded() {
+        let criteria = Criteria::from_query("filter=title%3Acontains%3Ahello%20world").unwrap();
+        assert_eq!(criteria.filter[0].path(), "title");
+        assert_eq!(criteria.filter[0].value(), "hello world");
+    }
+
+    #[test]
+    fn a_malformed_query_is_invalid_with_the_reason() {
+        for (query, expected) in [
+            ("sort=title:sideways", "asc, desc"),
+            ("filter=a:nope:b", "unknown check"),
+            ("filter=justapath", "missing a value"),
+            ("page=many", "whole number"),
+            ("page_size=0", "between 1 and 1000"),
+            ("page_size=5000", "between 1 and 1000"),
+            // The injection attempt never reaches an allowlist: it fails at parsing.
+            ("sort=title;DROP%20TABLE%20notes", "attribute path"),
+        ] {
+            match Criteria::from_query(query) {
+                Err(DomainError::Invalid { detail, .. }) => assert!(
+                    detail.contains(expected),
+                    "for {query}: expected {expected:?} in {detail}"
+                ),
+                other => panic!("for {query}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn params_split_already_read_the_same_syntax() {
+        let criteria = Criteria::from_params([
+            ("page", "3"),
+            ("page_size", "10"),
+            ("sort", "-title"),
+            ("filter", "status:active"),
+        ])
+        .unwrap();
+        assert_eq!(criteria.page.offset(), 20);
+        assert_eq!(criteria.sort[0].ordering(), Ordering::Desc);
+        assert_eq!(criteria.filter[0].check(), Check::Eq);
+        assert!(Criteria::from_params([("page_size", "0")]).is_err());
     }
 }
