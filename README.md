@@ -76,9 +76,10 @@ port is a method signature, and nothing more is needed.
 | Data-dependent authorization | the domain, via `Context::authorize` — written once, enforced on every transport |
 | Protocol status mapping | inbound adapter — `DomainError` → HTTP or gRPC status |
 
-DTOs are **per-protocol and deliberately not shared**. What makes REST, gRPC and a
-message consumer interchangeable drivers is that each converts into the same domain
-command — the convergence is on the command, not on a shared DTO.
+What makes REST, gRPC and a message consumer interchangeable drivers is that each
+converts into the same domain command — the convergence is on the command. One `Dto`
+serves REST and gRPC alike (ADR-021): with `protobuf` it is a protobuf message too, its
+`.proto` derived and checked against a committed copy.
 
 ## Quick start
 
@@ -639,19 +640,19 @@ reads every key to list; see above.)
 | Crate | Ring | Role |
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
-| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `Delegation` use cases, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()` |
+| `jenny-core` | domain + ports | `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `Delegation` use cases, `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()`; with `protobuf`, `proto` (`ProtoContract`, the descriptors, ADR-021) |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes`, `Problem`, auth layers (an `Authorization` header, else a client certificate a trusted proxy forwarded or the connection verified) |
 | `jenny-messaging` | both | `EventBus` (driven), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
 | `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced (`CedarAuthorizer`, policies from a `PolicySource` such as `PolicyFiles`, swapped atomically on reload), the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, a generated Cedar `User` type, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases), stored scopes as Cedar entity parents (`CedarAuthorizer::with_scopes`, `ScopesCheck`, ADR-025; `@delegable` templates linked within a scope, `with_policy_links`, `link_ids`), `userinfo` (`Userinfo`) and token introspection of opaque tokens (`Introspection`) with per-token caches |
 | `jenny-server` | composition root | runtime, the service identity, config, the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), `security.identity.userinfo` and `security.identity.introspection` (`introspection()`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`), Cedar policies from `security.policies` (`policies()`), reloaded until shutdown, and stored scopes (`with_scopes` or `security.scopes`, `scope_admin`, `<framework_path>/scopes`, the `scopes` readiness check) and policy links (`with_policy_links`, `policy_delegation`, `<framework_path>/scopes/{id}/links`) |
-| `jenny-macros` | — | `Dto`, `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
+| `jenny-macros` | — | `Dto` (validation; the OpenAPI schema with `openapi`; with `protobuf`, a `prost::Message` and descriptor, ADR-021), `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding, and `cargo jenny dev` |
 
 Features: `rest`, `server` (implies `rest`), `messaging`, `persistence`, `graph` (implies
-`persistence`), `objects`, `security`, `openapi`, `swagger-ui`, `telemetry-otlp` /
-`telemetry-prometheus`, `full`.
+`persistence`), `objects`, `security`, `openapi`, `protobuf`, `swagger-ui`,
+`telemetry-otlp` / `telemetry-prometheus`, `full`.
 
 ## Events
 
@@ -1082,7 +1083,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | ADR | What | Builds on |
 |---|---|---|
 | **Day 2** | | |
-| [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON: the derive and a committed `.proto` guarded by a contract check, one `Body<T>` for JSON and binary protobuf, `jenny-grpc` on the API listener or its own (accepted; to be built by [#16](https://github.com/sashakm/jenny/issues/16), [#17](https://github.com/sashakm/jenny/issues/17) and [#18](https://github.com/sashakm/jenny/issues/18); protobuf event payloads, client and bidi streaming later) | ADR-005, ADR-011, ADR-020, ADR-023, ADR-026 |
+| [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON: the derive and a committed `.proto` guarded by a contract check, one `Body<T>` for JSON and binary protobuf, `jenny-grpc` on the API listener or its own (accepted; the derive, `ProtoContract` and the contract check are built by [#16](https://github.com/sashakm/jenny/issues/16); `Body<T>` and `jenny-grpc` to be built by [#17](https://github.com/sashakm/jenny/issues/17) and [#18](https://github.com/sashakm/jenny/issues/18); protobuf event payloads, client and bidi streaming later) | ADR-005, ADR-011, ADR-020, ADR-023, ADR-026 |
 | [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events and WebSocket | ADR-006 inbound dispatch |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45), delegation through templates by [#46](https://github.com/sashakm/jenny/issues/46), merging scopes by [#47](https://github.com/sashakm/jenny/issues/47); implemented, with free-form delegated policies deferred) | ADR-011, ADR-023, ADR-024 |

@@ -30,37 +30,47 @@ use crate::application::command::{CreateNote, EditNote};
 use crate::domain::model::{Note, NoteId, NoteTitle};
 use crate::domain::port::Links;
 
+// An adapter's type, never the domain's: it converts into `CreateNote` or `EditNote`,
+// and whichever protocol it arrived by is forgotten there.
+//
+// `#[derive(Dto)]` turns these attributes into a `Validate` impl; with the `openapi`
+// feature, the matching OpenAPI schema; and with `protobuf`, a protobuf message whose
+// field numbers are the tags (ADR-021), described in the committed
+// `proto/notes.v1.proto`. One place to change a bound, and the documentation cannot
+// drift from what the code enforces. Doc comments go into the `.proto` too, so they
+// are written for its readers.
 /// A note to create or replace.
-///
-/// Deliberately *not* shared with any other adapter — a gRPC adapter gets its own
-/// protobuf type, and both convert into [`CreateNote`] or [`EditNote`].
-///
-/// `#[derive(Dto)]` turns these attributes into a `Validate` impl and, with the
-/// `openapi` feature, the matching OpenAPI schema. One place to change a bound, and
-/// the documentation cannot drift from what the code enforces.
-#[derive(Debug, Deserialize, Dto)]
+#[derive(Debug, Default, Deserialize, Dto)]
 pub struct NoteRequest {
-    #[dto(not_empty, max_len = 120, example = "Shopping")]
+    #[dto(tag = 1, not_empty, max_len = 120, example = "Shopping")]
     title: String,
 
-    #[dto(max_len = 10_000, description = "Free-text body")]
+    /// Free text, empty when left out.
+    #[dto(tag = 2, max_len = 10_000, description = "Free-text body")]
     #[serde(default)]
     body: String,
 }
 
-/// What this protocol returns.
-#[derive(Debug, Serialize)]
+/// A note as clients read it.
+#[derive(Debug, Default, Serialize, Dto)]
 pub struct NoteResponse {
+    #[dto(tag = 1)]
     id: Uuid,
+    #[dto(tag = 2)]
     title: String,
+    #[dto(tag = 3)]
     body: String,
+    /// Archived notes are read-only.
+    #[dto(tag = 4)]
     archived: bool,
 }
 
 /// The notes a note refers to, and the notes that refer to it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize, Dto)]
 pub struct LinksResponse {
+    #[dto(tag = 1)]
     to: Vec<Uuid>,
+    #[dto(tag = 2)]
     from: Vec<Uuid>,
 }
 

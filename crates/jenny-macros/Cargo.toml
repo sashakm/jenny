@@ -23,6 +23,10 @@ stringcase = { workspace = true }
 default = []
 # Also emit `utoipa::ToSchema` from `#[derive(Dto)]`.
 openapi = []
+# Also emit `prost::Message` and a protobuf message descriptor from `#[derive(Dto)]`
+# (ADR-021). The emitted code calls into `jenny_core::proto`, so the facade's
+# `protobuf` feature turns both on together.
+protobuf = []
 
 # Everything is feature-gated, so docs.rs would otherwise show next to nothing.
 [package.metadata.docs.rs]

@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package spike.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+enum Color {
+  COLOR_UNSPECIFIED = 0;
+  RED = 1;
+  GREEN = 2;
+}
+
+message Inner {
+  string name = 1;
+  repeated uint32 sizes = 2;
+}
+
+message Outer {
+  Inner inner = 1;
+  optional int64 count = 2;
+  repeated int32 numbers = 3;
+  map<string, int64> counts = 4;
+  google.protobuf.Timestamp at = 5;
+  Color color = 6;
+  repeated Inner items = 7;
+  optional string note = 8;
+  bytes blob = 9;
+  double ratio = 10;
+  bool flag = 11;
+  map<string, Inner> named = 12;
+  google.protobuf.Value extra = 13;
+  google.protobuf.Struct attributes = 14;
+  Choice choice = 15;
+  string id = 16;
+  bytes raw = 17;
+  uint64 big = 18;
+  float small = 19;
+  repeated Color levels = 20;
+  map<string, Color> by_color = 21;
+  optional Color maybe_color = 22;
+  google.protobuf.Timestamp when = 23;
+  map<uint32, google.protobuf.Value> values = 24;
+}
+
+message Choice {
+  oneof choice {
+    Inner picked = 1;
+    string label = 2;
+  }
+}

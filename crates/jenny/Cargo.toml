@@ -47,19 +47,27 @@ objects = ["dep:jenny-objects", "jenny-server?/objects"]
 security = ["dep:jenny-security", "jenny-server?/security"]
 # OpenAPI schema generation for the REST wire types.
 openapi = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]
+# Protobuf contracts (ADR-021): `#[derive(Dto)]` also emits `prost::Message` and a
+# message descriptor, and `jenny::proto::ProtoContract` renders and checks the `.proto`.
+protobuf = ["jenny-macros/protobuf", "jenny-core/protobuf"]
 # A browsable Swagger UI, assets compiled in.
 swagger-ui = ["openapi", "jenny-server?/swagger-ui"]
 # Telemetry backends, started by the server runtime (so they imply it).
 telemetry-otlp = ["server", "jenny-server/telemetry-otlp"]
 telemetry-prometheus = ["server", "jenny-server/telemetry-prometheus"]
 # Everything.
-full = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi"]
+full = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi", "protobuf"]
 
 [dev-dependencies]
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
 futures = { workspace = true }
+# Types prost-build generated, the reference the protobuf tests compare against.
+prost = { workspace = true, features = ["derive"] }
+prost-types = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -67,6 +75,8 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }
 tracing = { workspace = true }
+# Compile-fail tests of `#[derive(Dto)]` under `protobuf`.
+trybuild = { workspace = true }
 utoipa = { workspace = true }
 uuid = { workspace = true }
 

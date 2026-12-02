@@ -101,6 +101,10 @@ opentelemetry-otlp = { version = "0.33", features = [
 opentelemetry-appender-tracing = "0.33"
 opentelemetry-prometheus = "0.33"
 prometheus = "0.14"
+# Protobuf contracts (ADR-021): on the major opentelemetry-otlp's tonic already resolves,
+# so a service with `telemetry-otlp` builds one copy.
+prost = { version = "0.14", default-features = false, features = ["std"] }
+prost-types = { version = "0.14", default-features = false, features = ["std"] }
 url = { version = "2.5", features = ["serde"] }
 utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
@@ -125,3 +129,5 @@ quote = "1.0"
 proc-macro2 = "1.0"
 darling = "0.24"
 tempfile = "3"
+# Compile-fail tests of the derives.
+trybuild = "1"

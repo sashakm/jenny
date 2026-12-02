@@ -1,0 +1,97 @@
+error[E0277]: `u8` has no protobuf mapping
+ --> tests/ui/protobuf/unsupported_type.rs:8:15
+  |
+8 |     priority: u8,
+  |               ^^ not a type a protobuf field can hold
+  |
+  = help: the trait `jenny::proto::__private::ProtoValue` is not implemented for `u8`
+  = note: supported: String, bool, i32, i64, u32, u64, f32, f64, Vec<u8>, bytes::Bytes, uuid::Uuid, chrono::DateTime<Utc>, serde_json::Value, serde_json::Map<String, Value> and types deriving Dto, each alone or in an Option, a Vec, a HashMap or a BTreeMap
+  = help: the following other types implement trait `jenny::proto::__private::ProtoValue`:
+            f32
+            f64
+            i32
+            i64
+            u32
+            u64
+note: required by a bound in `jenny::proto::__private::assert_value`
+ --> $WORKSPACE/crates/jenny-core/src/proto/codec.rs
+  |
+  | pub const fn assert_value<T: ProtoValue>() {}
+  |                              ^^^^^^^^^^ required by this bound in `assert_value`
+
+error[E0277]: `u8` has no protobuf mapping
+ --> tests/ui/protobuf/unsupported_type.rs:8:15
+  |
+8 |     priority: u8,
+  |               ^^ not a type a protobuf field can hold
+  |
+  = help: the trait `jenny::proto::__private::ProtoValue` is not implemented for `u8`
+  = note: supported: String, bool, i32, i64, u32, u64, f32, f64, Vec<u8>, bytes::Bytes, uuid::Uuid, chrono::DateTime<Utc>, serde_json::Value, serde_json::Map<String, Value> and types deriving Dto, each alone or in an Option, a Vec, a HashMap or a BTreeMap
+  = help: the following other types implement trait `jenny::proto::__private::ProtoValue`:
+            f32
+            f64
+            i32
+            i64
+            u32
+            u64
+
+error[E0277]: `u8` has no protobuf mapping
+ --> tests/ui/protobuf/unsupported_type.rs:3:19
+  |
+3 | #[derive(Default, Dto)]
+  |                   ^^^ not a type a protobuf field can hold
+  |
+  = help: the trait `jenny::proto::__private::ProtoValue` is not implemented for `u8`
+  = note: supported: String, bool, i32, i64, u32, u64, f32, f64, Vec<u8>, bytes::Bytes, uuid::Uuid, chrono::DateTime<Utc>, serde_json::Value, serde_json::Map<String, Value> and types deriving Dto, each alone or in an Option, a Vec, a HashMap or a BTreeMap
+  = help: the following other types implement trait `jenny::proto::__private::ProtoValue`:
+            f32
+            f64
+            i32
+            i64
+            u32
+            u64
+  = note: this error originates in the derive macro `Dto` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `u8` has no protobuf mapping
+ --> tests/ui/protobuf/unsupported_type.rs:3:19
+  |
+3 | #[derive(Default, Dto)]
+  |                   ^^^ not a type a protobuf field can hold
+  |
+  = help: the trait `jenny::proto::__private::ProtoValue` is not implemented for `u8`
+  = note: supported: String, bool, i32, i64, u32, u64, f32, f64, Vec<u8>, bytes::Bytes, uuid::Uuid, chrono::DateTime<Utc>, serde_json::Value, serde_json::Map<String, Value> and types deriving Dto, each alone or in an Option, a Vec, a HashMap or a BTreeMap
+  = help: the following other types implement trait `jenny::proto::__private::ProtoValue`:
+            f32
+            f64
+            i32
+            i64
+            u32
+            u64
+note: required by a bound in `jenny::proto::__private::singular_encode`
+ --> $WORKSPACE/crates/jenny-core/src/proto/codec.rs
+  |
+  | pub fn singular_encode<T: ProtoValue>(value: &T, tag: u32, buf: &mut impl BufMut) {
+  |                           ^^^^^^^^^^ required by this bound in `singular_encode`
+  = note: this error originates in the derive macro `Dto` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `u8` has no protobuf mapping
+ --> tests/ui/protobuf/unsupported_type.rs:3:19
+  |
+3 | #[derive(Default, Dto)]
+  |                   ^^^ not a type a protobuf field can hold
+  |
+  = help: the trait `jenny::proto::__private::ProtoValue` is not implemented for `u8`
+  = note: supported: String, bool, i32, i64, u32, u64, f32, f64, Vec<u8>, bytes::Bytes, uuid::Uuid, chrono::DateTime<Utc>, serde_json::Value, serde_json::Map<String, Value> and types deriving Dto, each alone or in an Option, a Vec, a HashMap or a BTreeMap
+  = help: the following other types implement trait `jenny::proto::__private::ProtoValue`:
+            f32
+            f64
+            i32
+            i64
+            u32
+            u64
+note: required by a bound in `jenny::proto::__private::singular_encoded_len`
+ --> $WORKSPACE/crates/jenny-core/src/proto/codec.rs
+  |
+  | pub fn singular_encoded_len<T: ProtoValue>(value: &T, tag: u32) -> usize {
+  |                                ^^^^^^^^^^ required by this bound in `singular_encoded_len`
+  = note: this error originates in the derive macro `Dto` (in Nightly builds, run with -Z macro-backtrace for more info)

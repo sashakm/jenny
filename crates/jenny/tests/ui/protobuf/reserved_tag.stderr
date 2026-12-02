@@ -1,0 +1,5 @@
+error: tag 2 is reserved by `#[dto(reserved(…))]`: it belonged to a removed field and must not be reused
+ --> tests/ui/protobuf/reserved_tag.rs:8:17
+  |
+8 |     #[dto(tag = 2)]
+  |                 ^

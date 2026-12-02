@@ -13,6 +13,7 @@
 //! | [`task`] | clock-driven inbound adapter | adapters, composition root |
 //! | [`metrics`] | counters, histograms and gauges, and the recorder hook | everywhere |
 //! | [`trace`] | the W3C trace-context propagation hook | adapters, composition root |
+//! | `proto` (feature `protobuf`) | protobuf contracts of inbound DTOs: descriptors, `ProtoContract` (ADR-021) | inbound adapters, tests |
 //! | [`memory`] | in-memory store, blob store and lease, driven adapters, and `Queryable`, the criteria evaluator | tests, composition root, other stores |
 //! | [`testing`] | test doubles for the shipped ports | tests |
 //!
@@ -47,6 +48,8 @@ pub mod domain;
 pub mod memory;
 pub mod metrics;
 pub mod port;
+#[cfg(feature = "protobuf")]
+pub mod proto;
 pub mod scopes;
 pub mod task;
 pub mod testing;

@@ -37,8 +37,18 @@ features:
     echo "==> jenny-persistence [${f:-none}]"
     cargo check -p jenny-persistence --no-default-features ${f:+--features "$f"}
   done
-  for f in "" rest server messaging persistence graph objects security openapi \
-           server,openapi server,swagger-ui server,messaging server,messaging,openapi \
+  # The derive alone: its output depends on its own features (ADR-005, ADR-021).
+  for f in "" openapi protobuf openapi,protobuf; do
+    echo "==> jenny-macros [${f:-none}]"
+    cargo check -p jenny-macros --no-default-features ${f:+--features "$f"}
+  done
+  for f in "" protobuf; do
+    echo "==> jenny-core [${f:-none}]"
+    cargo check -p jenny-core --no-default-features ${f:+--features "$f"}
+  done
+  for f in "" rest server messaging persistence graph objects security openapi protobuf \
+           openapi,protobuf server,protobuf server,openapi server,swagger-ui server,messaging \
+           server,messaging,openapi \
            server,persistence server,graph server,objects server,telemetry-otlp \
            server,telemetry-prometheus server,security full; do
     echo "==> jenny [${f:-none}]"
