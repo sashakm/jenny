@@ -28,6 +28,7 @@
 mod codec;
 mod contract;
 pub mod descriptor;
+pub mod json;
 
 pub use contract::{Incompatible, ProtoContract};
 pub use descriptor::{
