@@ -795,9 +795,10 @@ Routes::new("notes").socket("/notes/{id}/socket", Socket::new()
 
 The handshake is a `GET` through the gate, then, with an `EventStream`, the same
 `subscribe` check (403), then the limits, which count sockets and SSE streams together
-(429). Its `Context` is kept for the connection: each message is decoded from a JSON
-text frame and handled with it, and no gate sees a message, so the use case the handler
-calls authorizes each one. The subprotocol is `jenny.json` (echoed when named, assumed
+(429). Its `Context` is kept for the connection, with the route's `PathParams`
+(`cx.get::<PathParams>()?.get("id")`): each message is decoded from a JSON text frame
+and handled with it, and no gate sees a message, so the use case the handler calls
+authorizes each one. The subprotocol is `jenny.json` (echoed when named, assumed
 when none is; a handshake naming only others gets 400). Events are text frames `{ "id",
 "event", "resource", "scopes", "occurred_at", "data" }`, `?last_event_id=` gets
 `{ "event": "reset" }` first, and a failed message is answered `{ "error": <problem> }`

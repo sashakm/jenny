@@ -59,7 +59,7 @@
 //! 4. the feed, for the kinds the stream declares.
 //!
 //! The handshake's [`Context`] (principal, request id, authorizer, credential expiry) is
-//! kept for the whole connection.
+//! kept for the whole connection, with the route's [`PathParams`] in it.
 //!
 //! ### Messages
 //!
@@ -103,7 +103,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
-use axum::extract::{FromRequestParts, Request};
+use axum::extract::{FromRequestParts, RawPathParams, Request};
 use axum::response::{IntoResponse, Response};
 use futures::future::BoxFuture;
 use futures::{SinkExt, StreamExt};
@@ -350,6 +350,50 @@ impl SocketSender {
     }
 }
 
+/// The path parameters of a socket route's handshake (`{id}` in `/notes/{id}/socket`),
+/// in the connection's [`Context`] for every message: `cx.get::<PathParams>()`.
+///
+/// ```
+/// # use jenny_core::port::Context;
+/// # use jenny_rest::socket::PathParams;
+/// fn note(cx: &Context) -> Option<&str> {
+///     cx.get::<PathParams>()?.get("id")
+/// }
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PathParams(Vec<(String, String)>);
+
+impl PathParams {
+    async fn of(parts: &mut http::request::Parts) -> Self {
+        let params = RawPathParams::from_request_parts(parts, &()).await;
+        Self(
+            params
+                .map(|params| {
+                    params
+                        .iter()
+                        .map(|(name, value)| (name.to_string(), value.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The value of the parameter `name`, percent-decoded.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Every parameter, in the order of the template.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+}
+
 /// What one socket route serves.
 pub(crate) struct Served {
     socket: Socket,
@@ -368,7 +412,9 @@ pub(crate) async fn serve(served: Arc<Served>, request: Request) -> Response {
     let (mut parts, _) = request.into_parts();
     let metrics = StreamMetrics::new(PROTOCOL, route(&parts, &served.path));
     let runtime = runtime(&parts);
-    let cx = context(&mut parts).await;
+    let mut cx = context(&mut parts).await;
+    // The route's path parameters, for the handler: it sees a message and this context.
+    cx.insert(PathParams::of(&mut parts).await);
 
     let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(upgrade) => upgrade,

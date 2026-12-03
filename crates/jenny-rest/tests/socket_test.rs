@@ -24,7 +24,7 @@ use jenny_core::streams::{
     EventStream, StreamLimits, StreamRuntime, subscribe_schema_fragment_for,
 };
 use jenny_rest::security::{Authentication, Authorization};
-use jenny_rest::socket::{Socket, SocketHandler, SocketSender};
+use jenny_rest::socket::{PathParams, Socket, SocketHandler, SocketSender};
 use jenny_rest::{RestAdapter, Routes, StatusCode};
 use jenny_security::CedarAuthorizer;
 use serde::Deserialize;
@@ -111,6 +111,11 @@ impl SocketHandler<Say> for Echo {
             "ack, then conflict" => {
                 out.send(&json!({ "ack": true })).await?;
                 Err(DomainError::conflict("after the ack"))
+            }
+            "whose" => {
+                let params = cx.get::<PathParams>().expect("the route's parameters");
+                out.send(&json!({ "id": params.get("id"), "all": params.iter().count() }))
+                    .await
             }
             "slow" => {
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -376,6 +381,9 @@ async fn each_message_reaches_the_handler_with_the_handshakes_context() {
     say(&mut ws, "second").await;
     let second = text(&mut ws).await;
     assert_eq!(second["text"], "second");
+    // And the route's path parameters, as the handshake matched them.
+    say(&mut ws, "whose").await;
+    assert_eq!(text(&mut ws).await, json!({ "id": "n-1", "all": 1 }));
     // One context for the connection: the handshake's request id, every time.
     assert_eq!(first["request_id"], second["request_id"]);
     assert!(first["request_id"].is_string());
