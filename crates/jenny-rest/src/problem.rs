@@ -296,6 +296,20 @@ impl From<DomainError> for Problem {
     }
 }
 
+impl Problem {
+    /// As sent to a client: a 5xx's detail logged at `ERROR` and taken out (see above).
+    pub(crate) fn withheld(mut self) -> Self {
+        let status = self.status();
+        if status.is_server_error() {
+            // Operators get the reason; the caller gets the status.
+            if let Some(detail) = self.detail.take() {
+                tracing::error!(status = status.as_u16(), problem = %self.kind, "{detail}");
+            }
+        }
+        self
+    }
+}
+
 impl IntoResponse for Problem {
     fn into_response(mut self) -> Response {
         let status = self.status();
@@ -304,13 +318,7 @@ impl IntoResponse for Problem {
         {
             self = self.with_instance(request_id);
         }
-
-        if status.is_server_error() {
-            // Operators get the reason; the caller gets the status.
-            if let Some(detail) = self.detail.take() {
-                tracing::error!(status = status.as_u16(), problem = %self.kind, "{detail}");
-            }
-        }
+        self = self.withheld();
 
         let mut response = (status, axum::Json(&self)).into_response();
         response.headers_mut().insert(

@@ -4,9 +4,9 @@
 //! heartbeat of a [`StreamRuntime`], the declaration of an [`EventStream`], and its
 //! [metrics](StreamMetrics).
 //!
-//! No web crate in here: `jenny-rest` serves an [`EventStream`] as Server-Sent Events,
-//! and WebSocket (#53) and `jenny-grpc`'s streams (#110) are to reuse the same pieces
-//! without depending on it.
+//! No web crate in here: `jenny-rest` serves an [`EventStream`] as Server-Sent Events and
+//! over WebSocket, where the limits count both together, and `jenny-grpc`'s streams
+//! (#110) are to reuse the same pieces without depending on it.
 //!
 //! ### Opening a stream
 //!
@@ -45,8 +45,9 @@
 //! Without a schema, nothing needs declaring. With one, [`subscribe_schema_fragment`] is
 //! what `jenny-server` merges into it when the service streams events: action
 //! `subscribe` for `User` and `System` on `Scope` and `Adapter`, so the service's schema
-//! must declare `Scope` (`entity Scope;`, or `entity Scope in [Scope];` with stored
-//! scopes) and `System`. Cedar declares an action's `appliesTo` once, so a service whose
+//! must declare `Scope` and `System`, as the reference `docs/data/cedar/http.cedarschema`
+//! does (`entity Scope in [Scope];`), and only once: Cedar refuses a second
+//! declaration. Cedar declares an action's `appliesTo` once, so a service whose
 //! resource streams name kinds of its own (a loader's `Resource::new("Note", …)`) lists
 //! them for the same declaration ([`subscribe_schema_fragment_for`], or
 //! `JennyServer::stream_resource_kinds`) rather than declaring `subscribe` itself.
@@ -327,7 +328,7 @@ pub fn until_expiry(cx: &Context) -> impl Future<Output = ()> + Send + 'static {
 /// What every stream on a server shares: the [`StreamLimits`], the heartbeat interval
 /// (`server.streams.heartbeat_seconds`) and the stop signal that ends streams when the
 /// listeners close. `jenny-server` builds one from `server.streams` and puts it into
-/// every API request's extensions, where `jenny-rest`'s events routes read it; without
+/// every API request's extensions, where `jenny-rest`'s events and socket routes read it; without
 /// one they use [`StreamRuntime::shared_default`].
 #[derive(Clone, Debug)]
 pub struct StreamRuntime {
@@ -398,12 +399,12 @@ pub type ResourceLoader = Arc<
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum StreamTarget {
-    /// One resource, whose id is the request's `param` (an SSE route's path parameter).
+    /// One resource, whose id is the request's `param` (the route's path parameter).
     Resource {
         param: String,
         loader: ResourceLoader,
     },
-    /// A scope the request names (`?scope=` over SSE), and the scopes below it.
+    /// A scope the request names (`?scope=` on the route), and the scopes below it.
     Scope,
     /// Every event of the declared kinds, in every tenant.
     Unscoped,
@@ -424,7 +425,8 @@ impl fmt::Debug for StreamTarget {
 
 /// An event stream as a service declares it: an explicit list of event kinds, exactly
 /// one target, and the feed to follow. No protocol in it: `jenny-rest` serves it as SSE
-/// (`Routes::events`), and gRPC's event streams are to reuse it (#110).
+/// (`Routes::events`) and over WebSocket (`Routes::socket`), and gRPC's event streams
+/// are to reuse it (#110).
 ///
 /// Only the kinds declared here ever reach [`EventFeed::subscribe`]; nothing a client
 /// sends adds or names one. With a NATS source each distinct name is a subscription kept
@@ -625,6 +627,11 @@ static EVENTS: LazyLock<Counter> = LazyLock::new(|| {
         .description("Events sent on streams")
         .build()
 });
+static MESSAGES: LazyLock<Counter> = LazyLock::new(|| {
+    framework::counter("jenny.streams.messages", "{message}")
+        .description("Messages received from clients on streams that take them")
+        .build()
+});
 static DROPPED: LazyLock<Counter> = LazyLock::new(|| {
     framework::counter("jenny.streams.dropped", "{stream}")
         .description("Streams the server ended, by reason")
@@ -632,9 +639,9 @@ static DROPPED: LazyLock<Counter> = LazyLock::new(|| {
 });
 
 /// The stream metrics of one route or method (ADR-026): `jenny.streams.open`,
-/// `opened`, `refused`, `events` and `dropped`, each with `jenny.stream.protocol` and
-/// `jenny.stream.route`, both from bounded sets (a protocol name in code, a route
-/// template).
+/// `opened`, `refused`, `events`, `messages` and `dropped`, each with
+/// `jenny.stream.protocol` and `jenny.stream.route`, both from bounded sets (a protocol
+/// name in code, a route template).
 #[derive(Clone, Debug)]
 pub struct StreamMetrics {
     protocol: &'static str,
@@ -685,6 +692,13 @@ impl StreamMetrics {
     /// An event was sent.
     pub fn event(&self) {
         EVENTS.add(1, &self.attributes());
+    }
+
+    /// A message was received from the client: a WebSocket text frame. Pings, pongs,
+    /// close frames and the binary frames that close a `jenny.json` socket are not
+    /// counted.
+    pub fn message(&self) {
+        MESSAGES.add(1, &self.attributes());
     }
 
     pub fn dropped(&self, reason: Dropped) {
@@ -891,6 +905,7 @@ mod tests {
         let metrics = StreamMetrics::new("sse", route);
         let open = metrics.opened();
         metrics.event();
+        metrics.message();
         metrics.refused(Refusal::Limit);
         metrics.refused(Refusal::Forbidden);
         metrics.dropped(Dropped::Lagged);
@@ -909,6 +924,7 @@ mod tests {
             "jenny.streams.open",
             "jenny.streams.opened",
             "jenny.streams.events",
+            "jenny.streams.messages",
         ] {
             let points = mine(name);
             assert!(!points.is_empty(), "{name}");

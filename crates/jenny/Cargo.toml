@@ -38,6 +38,10 @@ messaging = ["dep:jenny-messaging", "jenny-server?/messaging"]
 # `subscribe` merged into the policies' schema. Implies `messaging`, whose stream hub is
 # the feed.
 streams = ["messaging", "jenny-rest?/streams", "jenny-server?/streams"]
+# WebSocket routes (ADR-022): with `rest`, `jenny::rest::Routes::socket` takes client
+# messages, each handled with the handshake's `Context`, and can stream feed events;
+# authorized at the handshake and limited like the event streams. Implies `streams`.
+websocket = ["streams", "jenny-rest?/websocket"]
 # Postgres stores, the lease and helpers (driven adapter); with `server`, a pool from
 # `persistence.postgres` that the runtime prepares before serving.
 persistence = ["dep:jenny-persistence", "jenny-server?/persistence"]
@@ -68,7 +72,7 @@ swagger-ui = ["openapi", "jenny-server?/swagger-ui"]
 telemetry-otlp = ["server", "jenny-server/telemetry-otlp"]
 telemetry-prometheus = ["server", "jenny-server/telemetry-prometheus"]
 # Everything.
-full = ["rest", "server", "messaging", "streams", "persistence", "graph", "objects", "security", "openapi", "protobuf", "grpc"]
+full = ["rest", "server", "messaging", "streams", "websocket", "persistence", "graph", "objects", "security", "openapi", "protobuf", "grpc"]
 
 [dev-dependencies]
 anyhow = { workspace = true }
@@ -98,6 +102,8 @@ hyper-util = { workspace = true, features = ["tokio"] }
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
 tower = { workspace = true }
+# The example test's WebSocket client.
+tokio-tungstenite = { workspace = true }
 
 [[example]]
 name = "basic"

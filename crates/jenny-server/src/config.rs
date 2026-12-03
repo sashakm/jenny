@@ -49,7 +49,7 @@
 //!     swagger: { enabled: true }   # off by default; follows `openapi`
 //!     public_status: { enabled: true, listener: api, path: /status }
 //!   streams:              # with `messaging` (StreamsConfig): event streams, ADR-022
-//!     heartbeat_seconds: 15       # an SSE comment line on an idle stream
+//!     heartbeat_seconds: 15       # an SSE comment line, or a WebSocket ping
 //!     max_per_instance: 1000      # open streams; past either limit, 429
 //!     max_per_principal: 10
 //!     queue: 64                   # events held per stream; one that falls behind ends
@@ -450,7 +450,7 @@ pub struct GrpcConfig {
 /// ```yaml
 /// server:
 ///   streams:
-///     heartbeat_seconds: 15           # an SSE comment line on an idle stream
+///     heartbeat_seconds: 15           # an SSE comment line, or a WebSocket ping
 ///     max_per_instance: 1000          # open streams on this instance; past it, 429
 ///     max_per_principal: 10           # open streams of one principal on it; past it, 429
 ///     queue: 64                       # events held per stream; a stream that falls behind ends

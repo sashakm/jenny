@@ -1,6 +1,6 @@
 # ADR-022: Streaming with Server-Sent Events, WebSocket and gRPC
 
-**Status:** Accepted — partly implemented: the event feed by #51, its NATS source by #109, SSE streams and the shared runtime (`jenny_core::streams`) by #52; WebSocket to be built by #53, the live resource over SSE by #54, gRPC streams by #110
+**Status:** Accepted — partly implemented: the event feed by #51, its NATS source by #109, SSE streams and the shared runtime (`jenny_core::streams`) by #52, WebSocket by #53; the live resource over SSE to be built by #54, gRPC streams by #110
 **Date:** 2026-11-20 (accepted 2026-12-02)
 
 ## Context
@@ -197,7 +197,7 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    service uses the feed: for `User` and `System` on `Scope`, `Adapter` and the kinds
    its loaders build. Cedar declares an action's `appliesTo` once, so a service lists
    those kinds (`JennyServer::stream_resource_kinds`) rather than declaring `subscribe`
-   itself, and its schema declares `Scope` (as built by #52). A
+   itself, and its schema declares `Scope` once, as the reference `http.cedarschema` does. A
    refused check answers `403` problem JSON, or `PERMISSION_DENIED`. After opening, a
    stream filters by kind, resource and scope. Per-event Cedar checks are not built.
    WebSocket messages after the handshake are authorized by the use case, with the
@@ -209,8 +209,9 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    an expiry records none. A stream ends at that time: SSE ends the response, WebSocket
    closes with 1008 (policy violation), and a gRPC server stream ends with
    `UNAUTHENTICATED`. The client reconnects with a fresh credential.
-8. **Resuming.** No replay. On an event stream, a request carrying `Last-Event-ID` (or,
-   over gRPC, a `last_event_id`) first receives a `reset` event, then new events only,
+8. **Resuming.** No replay. On an event stream, a request carrying `Last-Event-ID` (over
+   WebSocket `?last_event_id=`, since a browser cannot set headers on one; over gRPC, a
+   `last_event_id`) first receives a `reset` event, then new events only,
    and the client re-reads. Over SSE its data is `{}`: `EventSource` dispatches no event
    without a `data` line, and axum writes none for empty data. The live resource resumes
    by version instead (11).
@@ -221,7 +222,8 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    `resource`, `scopes`, `occurred_at`, and the payload as `google.protobuf.Value`,
    since event payloads stay JSON, ADR-021), or a `reset`.
 10. **Runtime.** Streams end when the listeners close after `shutdown_delay`, and the
-    drain does not wait for them. SSE ends the response, WebSocket closes with 1001, and
+    drain does not wait for them. SSE ends the response, WebSocket closes with 1001 (and
+    with 1011, internal error, if its feed ends while the server runs), and
     gRPC ends with `UNAVAILABLE` (already built, ADR-021). Heartbeats are SSE comment
     lines and WebSocket pings; gRPC streams get none in this series. A `server.streams`
     section sets the heartbeat interval, the open-stream limits per instance and per

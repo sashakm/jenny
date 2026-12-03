@@ -37,11 +37,11 @@ permit (principal == User::"root", action == Action::"subscribe", resource == Ad
 permit (principal, action == Action::"subscribe", resource in Scope::"acme");
 "#;
 
-/// The reference HTTP schema, with `Scope` and a `Note` type: `subscribe` is not
-/// declared, so the policies load only if the runtime merges it.
+/// The reference HTTP schema, which declares `Scope`, with a `Note` type: `subscribe` is
+/// not declared, so the policies load only if the runtime merges it.
 fn schema() -> String {
     let http = std::fs::read_to_string("../../docs/data/cedar/http.cedarschema").unwrap();
-    format!("{http}\nentity Scope in [Scope];\nentity Note in [Scope];\n")
+    format!("{http}\nentity Note in [Scope];\n")
 }
 
 fn server(dir: &Path, streams: &str) -> JennyServer {

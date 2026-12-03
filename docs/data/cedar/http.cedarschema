@@ -13,7 +13,7 @@
 // once the service uses `JennyServer::feed`: for `User` and `System` on `Scope`,
 // `Adapter` and the kinds `JennyServer::stream_resource_kinds` lists (the resources
 // stream loaders build, such as `Note`). Do not declare `subscribe` here; declare
-// `Scope` (below) and those kinds. No route grant covers it:
+// those kinds (`Scope` is below). No route grant covers it:
 //
 //   permit (principal in Role::"Writer", action == Action::"subscribe",
 //           resource in Scope::"acme");
@@ -43,6 +43,12 @@ entity Adapter;
 entity Resource in [Adapter];
 entity Route in [Resource];
 
+// A tenant, team or project: what a scoped credential is restricted to (ADR-023), what
+// stored scopes nest and hold members (ADR-025), and what event streams subscribe within
+// (ADR-022). Declared outright, since `subscribe` names it as soon as a service streams
+// events, and declared once: Cedar refuses a second declaration.
+entity Scope in [Scope];
+
 // `context.path` is the concrete path the client called.
 type HttpContext = { path: String };
 
@@ -55,8 +61,8 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 // With signed API keys (ADR-023): a key's scopes are `Scope` entities a resource is in,
 // `POST /j/keys` asks about `mint-key` and `DELETE /j/keys/{jti}` about `revoke-key` on
 // `Service::"<service_name>"`. A scoped
-// resource then names `Scope` as a parent: `entity Resource in [Adapter, Scope];`.
-// entity Scope;   // with stored scopes (below): `entity Scope in [Scope];`, declared once
+// resource then names `Scope` (declared above) as a parent:
+// `entity Resource in [Adapter, Scope];`.
 // entity Service;
 // action "mint-key" appliesTo { principal: [User], resource: [Service] };
 // action "revoke-key" appliesTo { principal: [User], resource: [Service] };
@@ -69,9 +75,10 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 //   appliesTo { principal: [User], resource: [Profile] };
 
 // With stored scopes (ADR-025, `security.scopes` or `JennyServer::with_scopes`), a schema
-// must declare `Scope`, nested in itself, and the principals as members of it, or the
-// policies do not load. Then declare `User in [Role, Scope]` and `System in [Role, Scope]`
-// above (a `User` generated from identity attributes is already). A resource names its
+// must declare `Scope`, nested in itself (as above), and the principals as members of
+// it, or the policies do not load. Then declare `User in [Role, Scope]` and
+// `System in [Role, Scope]` above (a `User` generated from identity attributes is
+// already). A resource names its
 // scope as a parent, `Resource::within(Resource::new("Scope", id))`, so its type is
 // `in [Scope]`; jenny adds the scope's stored ancestors, and the principal's
 // memberships, to every request. The `scopes` endpoint group and `ScopeAdmin` ask about
@@ -80,7 +87,6 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 // Past `security.scopes.max_staleness` without a successful refresh, every request is
 // denied and readiness reports the `scopes` check failing.
 // `merge-scope` is asked on both the scope merged and the scope it is merged into.
-// entity Scope in [Scope];
 // action "create-scope", "read-scope", "update-scope", "delete-scope", "add-member",
 //   "remove-member", "merge-scope" appliesTo { principal: [User, System], resource: [Scope] };
 

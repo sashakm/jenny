@@ -154,6 +154,16 @@
 //! curl -N 'localhost:8000/api/notes/events?scope=notes' -H "authorization: ApiKey $WRITER"
 //! ```
 //!
+//! With `websocket` too, a note's socket carries its events and takes renames, as
+//! `{ "title": "…" }`. The handshake passes the gate and `subscribe`;
+//! each message after it is authorized by the `rename` use case, which asks Cedar about
+//! `rename` on the note (`note-renamers`), with the handshake's context:
+//!
+//! ```sh
+//! websocat -H "authorization: ApiKey $WRITER" ws://localhost:8000/api/notes/$NOTE/socket
+//! {"title": "Renamed"}     # {"renamed": "<NOTE>"}, then the note.updated frame
+//! ```
+//!
 //! Then poke at it:
 //!
 //! ```sh

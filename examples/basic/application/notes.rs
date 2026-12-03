@@ -3,12 +3,13 @@
 use std::sync::{Arc, LazyLock};
 
 use jenny::port::Blob;
+use jenny::port::outbound::{AccessRequest, Resource};
 use jenny::{
     Context, Criteria, DomainError, DomainResult, Events, Loaded, PrincipalKind, StoreExt, Version,
     metrics, use_cases,
 };
 
-use crate::domain::model::{Note, NoteId};
+use crate::domain::model::{Note, NoteId, NoteTitle};
 use crate::domain::port::{Attachments, Links, NoteLinks, NoteStore};
 
 use super::command::{CreateNote, EditNote};
@@ -94,6 +95,32 @@ impl Notes {
         self.notes
             .change(&id, |note| note.edit(cmd.title, cmd.body))
             .expecting(expected)
+            .raising(&self.events, cx)
+            .announcing_changes()
+            .await?;
+        Ok(())
+    }
+
+    /// Give a note a new title, keeping its body: what a client asks for over the notes'
+    /// WebSocket (`websocket`).
+    ///
+    /// No HTTP gate sees a WebSocket message, only the handshake, so this use case asks
+    /// Cedar itself, about action `rename` on `Note::"<id>"` within its scope, for each
+    /// message, with the handshake's context (ADR-022). Without an authorizer it fails:
+    /// a use case that asks gets an answer.
+    #[cfg_attr(not(feature = "websocket"), allow(dead_code))]
+    pub async fn rename(&self, id: NoteId, title: NoteTitle, cx: &Context) -> DomainResult<()> {
+        let note = self.notes.load(&id).await?;
+        let resource = Resource::new("Note", id.to_string())
+            .within(Resource::new("Scope", note.scope().to_string()));
+        cx.authorize(&AccessRequest::new("rename", resource))
+            .await?;
+        self.notes
+            .change(&id, |note| {
+                let body = note.body().to_string();
+                note.edit(title.clone(), body)
+            })
+            .expecting(Some(note.version()))
             .raising(&self.events, cx)
             .announcing_changes()
             .await?;
