@@ -72,6 +72,12 @@
 //!   password or a token, adjusted by [`JennyServer::nats_options`]. Whenever a URL is
 //!   configured it connects before the socket is bound, opens the key-value buckets and
 //!   checks its readiness; a rotated certificate or `.creds` file reconnects it.
+//! - **Event streams** — with `streams`, the stream hub ([`JennyServer::feed`]) on the
+//!   source `server.streams.source` names, and `server.streams`' heartbeat, limits and
+//!   queue for every `jenny_rest::Routes::events` route; streams end when the listeners
+//!   close, and Cedar's `subscribe` is merged into the policies' schema
+//!   ([`JennyServer::stream_resource_kinds`], ADR-022). With `source: bus` (the default),
+//!   a stream sees only its own replica's events.
 //! - **An object store** — with `objects`, blobs from `objects.url`
 //!   ([`JennyServer::objects`]), its bucket's readiness checked.
 //! - **Hosting** — every registered adapter merged into one router, with graceful
