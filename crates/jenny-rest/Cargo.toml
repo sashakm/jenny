@@ -45,6 +45,9 @@ protobuf = ["jenny-core/protobuf"]
 # Event streams as Server-Sent Events (`Routes::events`, ADR-022), on the core's
 # `jenny_core::streams` runtime and `EventFeed` port.
 streams = ["dep:futures"]
+# WebSocket routes (`Routes::socket`, ADR-022): a handshake authorized like an events
+# route, client messages to a handler, and an optional event stream, on axum's `ws`.
+websocket = ["streams", "axum/ws"]
 
 [dev-dependencies]
 jenny-security = { workspace = true }
@@ -54,6 +57,8 @@ tokio = { workspace = true, features = ["test-util"] }
 # Test bodies that are protobuf messages with or without the feature.
 prost = { workspace = true, features = ["derive"] }
 tower = { workspace = true, features = ["util"] }
+# The WebSocket client of the `websocket` tests.
+tokio-tungstenite = { workspace = true }
 # Forwarded client certificates in the tests arrive URL-encoded.
 percent-encoding = { workspace = true }
 

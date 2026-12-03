@@ -112,6 +112,8 @@ mod problem;
 mod request_id;
 mod routes;
 pub mod security;
+#[cfg(feature = "websocket")]
+pub mod socket;
 
 /// The underlying web framework, re-exported so a service needs one dependency rather
 /// than three. Reach for it whenever you want something jenny does not wrap:

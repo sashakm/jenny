@@ -1,6 +1,6 @@
 # ADR-022: Streaming with Server-Sent Events, WebSocket and gRPC
 
-**Status:** Accepted — partly implemented: the event feed by #51, its NATS source by #109, SSE streams and the shared runtime (`jenny_core::streams`) by #52; WebSocket to be built by #53, the live resource over SSE by #54, gRPC streams by #110
+**Status:** Accepted — partly implemented: the event feed by #51, its NATS source by #109, SSE streams and the shared runtime (`jenny_core::streams`) by #52, WebSocket by #53; the live resource over SSE to be built by #54, gRPC streams by #110
 **Date:** 2026-11-20 (accepted 2026-12-02)
 
 ## Context
@@ -209,8 +209,9 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    an expiry records none. A stream ends at that time: SSE ends the response, WebSocket
    closes with 1008 (policy violation), and a gRPC server stream ends with
    `UNAUTHENTICATED`. The client reconnects with a fresh credential.
-8. **Resuming.** No replay. On an event stream, a request carrying `Last-Event-ID` (or,
-   over gRPC, a `last_event_id`) first receives a `reset` event, then new events only,
+8. **Resuming.** No replay. On an event stream, a request carrying `Last-Event-ID` (over
+   WebSocket `?last_event_id=`, since a browser cannot set headers on one; over gRPC, a
+   `last_event_id`) first receives a `reset` event, then new events only,
    and the client re-reads. Over SSE its data is `{}`: `EventSource` dispatches no event
    without a `data` line, and axum writes none for empty data. The live resource resumes
    by version instead (11).

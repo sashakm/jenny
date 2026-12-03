@@ -51,7 +51,7 @@ features:
   echo "==> jenny-grpc"
   cargo check -p jenny-grpc --tests
   # `Body`'s bound and negotiation change with `protobuf` (ADR-021).
-  for f in "" openapi protobuf openapi,protobuf streams streams,protobuf; do
+  for f in "" openapi protobuf openapi,protobuf streams streams,protobuf websocket; do
     echo "==> jenny-rest [${f:-none}]"
     cargo check -p jenny-rest --no-default-features ${f:+--features "$f"} --tests
   done
@@ -60,7 +60,8 @@ features:
            server,messaging,openapi \
            server,persistence server,graph server,objects server,telemetry-otlp \
            server,telemetry-prometheus server,security grpc grpc,security grpc,persistence \
-           streams server,streams server,streams,security full; do
+           streams server,streams server,streams,security websocket rest,websocket \
+           server,websocket server,websocket,security full; do
     echo "==> jenny [${f:-none}]"
     cargo check -p jenny --no-default-features ${f:+--features "$f"}
   done

@@ -249,6 +249,46 @@ where
         self
     }
 
+    /// Serve `socket` as a WebSocket on a `GET` of `path` (ADR-022, see
+    /// [`crate::socket`]), with the `websocket` feature.
+    ///
+    /// The handshake passes the adapter's layers like any other route, then, with an
+    /// event stream, its `subscribe` check, then the limits it shares with the events
+    /// routes. Each message is handled with the handshake's context, and the use case the
+    /// handler calls authorizes it. Like an events route, it never joins the routes a
+    /// derived JSON Patch `PATCH` calls.
+    ///
+    /// A socket [`validate`](crate::socket::Socket::validate) refuses (neither an event
+    /// stream nor a handler), or a resource stream whose parameter is not in `path` as
+    /// `{param}`, makes [`RestAdapter::mount`](crate::RestAdapter::mount) fail.
+    #[cfg(feature = "websocket")]
+    pub fn socket(mut self, path: &str, socket: crate::socket::Socket) -> Self {
+        let path = normalize_path(path);
+        if let Err(e) = socket.validate() {
+            self.errors.push(format!("the socket route `{path}`: {e}"));
+        }
+        if let Some(param) = crate::socket::missing_param(&socket, &path) {
+            self.errors.push(format!(
+                "the socket route `{path}` streams the resource `{{{param}}}`, which its path \
+                 does not name"
+            ));
+        }
+        self.replaceable.entry(path.clone()).or_default().claimed = true;
+        self.endpoints.push(Endpoint {
+            method: Method::GET.to_string(),
+            path: path.clone(),
+        });
+        let served = crate::socket::Served::new(socket, path.clone());
+        self.router = self.router.route(
+            &path,
+            routing::get(move |request: axum::extract::Request| {
+                crate::socket::serve(served.clone(), request)
+            })
+            .head(crate::method_not_allowed),
+        );
+        self
+    }
+
     /// Apply a tower [`Layer`](tower::Layer) to the routes declared so far — a stricter
     /// body limit here, an authorization check there.
     ///

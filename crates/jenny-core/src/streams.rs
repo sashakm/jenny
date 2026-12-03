@@ -4,9 +4,9 @@
 //! heartbeat of a [`StreamRuntime`], the declaration of an [`EventStream`], and its
 //! [metrics](StreamMetrics).
 //!
-//! No web crate in here: `jenny-rest` serves an [`EventStream`] as Server-Sent Events,
-//! and WebSocket (#53) and `jenny-grpc`'s streams (#110) are to reuse the same pieces
-//! without depending on it.
+//! No web crate in here: `jenny-rest` serves an [`EventStream`] as Server-Sent Events and
+//! over WebSocket, where the limits count both together, and `jenny-grpc`'s streams
+//! (#110) are to reuse the same pieces without depending on it.
 //!
 //! ### Opening a stream
 //!
@@ -328,7 +328,7 @@ pub fn until_expiry(cx: &Context) -> impl Future<Output = ()> + Send + 'static {
 /// What every stream on a server shares: the [`StreamLimits`], the heartbeat interval
 /// (`server.streams.heartbeat_seconds`) and the stop signal that ends streams when the
 /// listeners close. `jenny-server` builds one from `server.streams` and puts it into
-/// every API request's extensions, where `jenny-rest`'s events routes read it; without
+/// every API request's extensions, where `jenny-rest`'s events and socket routes read it; without
 /// one they use [`StreamRuntime::shared_default`].
 #[derive(Clone, Debug)]
 pub struct StreamRuntime {
@@ -399,12 +399,12 @@ pub type ResourceLoader = Arc<
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum StreamTarget {
-    /// One resource, whose id is the request's `param` (an SSE route's path parameter).
+    /// One resource, whose id is the request's `param` (the route's path parameter).
     Resource {
         param: String,
         loader: ResourceLoader,
     },
-    /// A scope the request names (`?scope=` over SSE), and the scopes below it.
+    /// A scope the request names (`?scope=` on the route), and the scopes below it.
     Scope,
     /// Every event of the declared kinds, in every tenant.
     Unscoped,
@@ -425,7 +425,8 @@ impl fmt::Debug for StreamTarget {
 
 /// An event stream as a service declares it: an explicit list of event kinds, exactly
 /// one target, and the feed to follow. No protocol in it: `jenny-rest` serves it as SSE
-/// (`Routes::events`), and gRPC's event streams are to reuse it (#110).
+/// (`Routes::events`) and over WebSocket (`Routes::socket`), and gRPC's event streams
+/// are to reuse it (#110).
 ///
 /// Only the kinds declared here ever reach [`EventFeed::subscribe`]; nothing a client
 /// sends adds or names one. With a NATS source each distinct name is a subscription kept
