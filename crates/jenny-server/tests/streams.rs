@@ -175,14 +175,12 @@ async fn with_the_nats_source_both_replicas_stream_an_event_raised_on_one_once()
     let stream = format!("STREAMS{suffix}");
     let namespace = format!("streams{suffix}");
 
-    // The stream the gateways publish to, made as an operator would.
-    let client = async_nats::ConnectOptions::new()
-        .add_root_certificates(certs.join("ca.crt"))
-        .add_client_certificate(certs.join("client-a.crt"), certs.join("client-a.key"))
-        .require_tls(true)
-        .connect(url.as_str())
-        .await
-        .unwrap();
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = replica(dir_a.path(), &url, &certs, &stream, &namespace);
+    let mut b = replica(dir_b.path(), &url, &certs, &stream, &namespace);
+    // The stream the gateways publish to, made as an operator would, over A's connection
+    // (which also picks rustls's crypto provider, as the runtime does).
+    let client = a.nats().unwrap().client().await.unwrap();
     let jetstream = async_nats::jetstream::new(client);
     jetstream
         .create_stream(async_nats::jetstream::stream::Config {
@@ -192,10 +190,6 @@ async fn with_the_nats_source_both_replicas_stream_an_event_raised_on_one_once()
         })
         .await
         .unwrap();
-
-    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mut a = replica(dir_a.path(), &url, &certs, &stream, &namespace);
-    let mut b = replica(dir_b.path(), &url, &certs, &stream, &namespace);
     let events = a.events().unwrap();
     let (mut all_a, mut all_b, mut acme_b) = (
         follow(&mut a, FeedFilter::Unfiltered).await,
@@ -235,12 +229,13 @@ async fn with_the_nats_source_both_replicas_stream_an_event_raised_on_one_once()
     gets(&mut acme_b, 2, "acme").await;
     nothing_more(&mut acme_b).await;
 
+    // Over A's connection, which shutdown closes.
+    jetstream.delete_stream(&stream).await.unwrap();
     // Shutdown drops the hubs' subscriptions before the connections close.
     handle_a.shutdown();
     handle_b.shutdown();
     serving_a.await.unwrap().unwrap();
     serving_b.await.unwrap().unwrap();
-    jetstream.delete_stream(&stream).await.unwrap();
 }
 
 #[tokio::test]
