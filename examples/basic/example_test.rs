@@ -1876,6 +1876,210 @@ async fn a_delegate_links_a_template_for_a_member_who_can_then_read() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The next SSE event on `response`: its `event` and its `data`, as JSON. Heartbeats
+/// (comment lines) are skipped.
+#[cfg(all(feature = "security", feature = "streams"))]
+async fn next_event(response: &mut reqwest::Response, buffer: &mut String) -> (String, Value) {
+    loop {
+        while let Some(end) = buffer.find("\n\n") {
+            let frame: String = buffer.drain(..end + 2).collect();
+            let field = |name: &str| {
+                frame
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&format!("{name}: ")))
+                    .map(str::to_string)
+            };
+            if let Some(event) = field("event") {
+                let data = field("data").unwrap_or_default();
+                return (event, serde_json::from_str(&data).unwrap_or(Value::Null));
+            }
+        }
+        let chunk = tokio::time::timeout(std::time::Duration::from_secs(10), response.chunk())
+            .await
+            .expect("an event within 10 s")
+            .unwrap()
+            .expect("the stream is still open");
+        buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+    }
+}
+
+/// With `streams`, a note's changes and a scope's notes as Server-Sent Events (ADR-022):
+/// a `Writer` may follow them (`stream-followers`), a reader who may `GET` every note
+/// may not, since no route grant covers `subscribe`. Under the default environment
+/// prefix, so `just test-postgres` runs it with the notes in Postgres and their events
+/// through the outbox.
+#[cfg(all(feature = "security", feature = "streams"))]
+#[tokio::test]
+async fn a_writer_follows_a_notes_changes_as_server_sent_events() {
+    use sha2::Digest;
+
+    let dir = std::env::temp_dir().join(format!("basic-example-streams-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = Uuid::new_v4().simple().to_string();
+    let hashed = |secret: &str| -> String {
+        sha2::Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let store = dir.join("api-keys.json");
+    std::fs::write(
+        &store,
+        json!({
+            hashed("writer-secret"): { "id": format!("writer-{run}"), "roles": ["Writer"] },
+            hashed("reader-secret"): { "id": format!("reader-{run}"), "email": "reader@example.com" },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let policies = policies_section();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "service_name: basic-example\n\
+             security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             {policies}\
+             applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
+            env!("CARGO_MANIFEST_DIR"),
+            store.display()
+        ),
+    )
+    .unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(config.display().to_string()),
+        ..Default::default()
+    };
+    let source = ConfigSource::load(&args).unwrap();
+    let server_config = source.server_config(&args).unwrap();
+    let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    let parts = crate::build(server).unwrap().bind().await.unwrap();
+    let base = format!("http://{}", parts.local_addr().unwrap());
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+    let client = Client::new();
+    let as_ = |request: reqwest::RequestBuilder, key: &str| {
+        request.header("authorization", format!("ApiKey {key}"))
+    };
+    let follow = |path: &str, key: &str| {
+        as_(client.get(format!("{base}/api{path}")), key)
+            .header("accept", "text/event-stream")
+            .send()
+    };
+    let create = |title: &str| {
+        let request = as_(client.post(format!("{base}/api/notes")), "writer-secret")
+            .json(&json!({ "title": title }));
+        async move {
+            let created = request.send().await.unwrap();
+            assert_eq!(created.status(), StatusCode::CREATED);
+            created.json::<Value>().await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+
+    let id = create("Followed").await;
+    let mut note = follow(&format!("/notes/{id}/events"), "writer-secret")
+        .await
+        .unwrap();
+    assert_eq!(note.status(), StatusCode::OK);
+    assert_eq!(note.headers()["content-type"], "text/event-stream");
+    let mut scope = follow("/notes/events?scope=notes", "writer-secret")
+        .await
+        .unwrap();
+    assert_eq!(scope.status(), StatusCode::OK);
+
+    // A change through the use case (and, with an outbox, through the relay) reaches
+    // the note's stream, with what it is about and where.
+    let edited = as_(
+        client.put(format!("{base}/api/notes/{id}")),
+        "writer-secret",
+    )
+    .json(&json!({ "title": "Followed, edited" }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(edited.status(), StatusCode::NO_CONTENT);
+    let mut buffer = String::new();
+    let (event, data) = next_event(&mut note, &mut buffer).await;
+    assert_eq!(event, "note.updated");
+    assert_eq!(data["resource"], id.as_str());
+    assert_eq!(data["scopes"], json!(["notes"]));
+    let archived = as_(
+        client.post(format!("{base}/api/notes/{id}/archive")),
+        "writer-secret",
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(archived.status(), StatusCode::NO_CONTENT);
+    assert_eq!(next_event(&mut note, &mut buffer).await.0, "note.archived");
+
+    // The scope's stream saw those, and sees a new note in it.
+    let other = create("In the scope").await;
+    let mut buffer = String::new();
+    loop {
+        let (event, data) = next_event(&mut scope, &mut buffer).await;
+        if event == "note.created" && data["resource"] == other.as_str() {
+            break;
+        }
+    }
+
+    // Resuming gets `reset` first: there is no replay.
+    let mut resumed = as_(
+        client.get(format!("{base}/api/notes/{other}/events")),
+        "writer-secret",
+    )
+    .header("last-event-id", Uuid::new_v4().to_string())
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(
+        next_event(&mut resumed, &mut String::new()).await.0,
+        "reset"
+    );
+
+    // A reader may `GET` the note, and follow nothing: `subscribe` is granted on its own.
+    let read = as_(
+        client.get(format!("{base}/api/notes/{other}")),
+        "reader-secret",
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(read.status(), StatusCode::OK);
+    for path in [
+        format!("/notes/{other}/events"),
+        "/notes/events?scope=notes".to_string(),
+    ] {
+        let refused = follow(&path, "reader-secret").await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    // Another scope, a missing note, no scope.
+    for (path, expected) in [
+        (
+            "/notes/events?scope=elsewhere".to_string(),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            format!("/notes/{}/events", Uuid::new_v4()),
+            StatusCode::NOT_FOUND,
+        ),
+        ("/notes/events".to_string(), StatusCode::BAD_REQUEST),
+    ] {
+        let refused = follow(&path, "writer-secret").await.unwrap();
+        assert_eq!(refused.status(), expected, "{path}");
+    }
+
+    // Open streams do not hold the shutdown: they end when the listeners close.
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+    drop((note, scope, resumed));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The protobuf contract of the notes API, as the DTOs derive it and the gRPC service
 /// declares it (ADR-021).
 ///

@@ -138,6 +138,22 @@
 //! curl localhost:8000/api/notes -H "authorization: ApiKey $GRACE"         # 403 again
 //! ```
 //!
+//! With `streams` (and `security`, since opening a stream asks Cedar's `subscribe`), a
+//! note's changes and a scope's notes arrive as Server-Sent Events (ADR-022). A `Writer`
+//! may follow the notes of `Scope::"notes"` (`stream-followers`); a reader who may `GET`
+//! every note follows none. With `server.streams.source: bus`, the default, a stream
+//! sees only the events of the replica its client is connected to:
+//!
+//! ```sh
+//! WRITER=$(cargo run -q --example basic --features server,security,streams -- \
+//!   --config-path examples/basic/config.yaml keys mint --owner wes --expires 1h \
+//!   --attr 'roles=["Writer"]')
+//! NOTE=$(curl -sX POST localhost:8000/api/notes -H "authorization: ApiKey $WRITER" \
+//!   -H 'content-type: application/json' -d '{"title": "Followed"}' | jq -r .id)
+//! curl -N localhost:8000/api/notes/$NOTE/events -H "authorization: ApiKey $WRITER"
+//! curl -N 'localhost:8000/api/notes/events?scope=notes' -H "authorization: ApiKey $WRITER"
+//! ```
+//!
 //! Then poke at it:
 //!
 //! ```sh
@@ -468,10 +484,20 @@ fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
     // representational: PUT replaces, PATCH is 405.
     #[cfg(feature = "grpc")]
     let grpc_notes = notes.clone();
+    // With `streams`, the notes' event streams follow the server's stream hub, and Cedar's
+    // `subscribe` is declared for `Note` too when the policies have a schema.
+    #[cfg(feature = "streams")]
+    let feed = server.feed()?;
+    #[cfg(feature = "streams")]
+    let server = server.stream_resource_kinds(["Note"]);
     let rest = RestAdapter::new("my-notes")?
         .describe("Note taking")
         .accept_json_patch()?
-        .mount(adapter::inbound::rest::routes(notes))?;
+        .mount(adapter::inbound::rest::routes(
+            notes,
+            #[cfg(feature = "streams")]
+            feed,
+        ))?;
     // Layered after mounting, and the authorization layer first, so it runs inside
     // authentication and sees the principal.
     #[cfg(all(feature = "security", feature = "grpc"))]

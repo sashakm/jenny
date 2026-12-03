@@ -5,6 +5,7 @@
 //! that: [`NoteTitle`] deserialises through its constructor, so a stored blank title
 //! fails to load instead of becoming a note the domain would never have built.
 
+use jenny::domain::ScopeId;
 use jenny::{Aggregate, DomainError, DomainResult};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -99,13 +100,26 @@ impl std::fmt::Display for NoteTitle {
 /// change, which publishes it with the write, in one transaction where it can.
 ///
 /// `#[derive(Aggregate)]` makes `id` its identity and `"note"` its kind, which is all a
-/// store needs to know about it.
+/// store needs to know about it. `scopes = scope` says which scope it is in, so the
+/// `note.updated` a change announces carries it, and a scope stream sees it (ADR-022).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Aggregate)]
+#[aggregate(scopes = scope)]
 pub struct Note {
     id: NoteId,
     title: NoteTitle,
     body: String,
     archived: bool,
+    /// Every note is in `Scope::"notes"`, as `policies/entities.json` puts the notes
+    /// resource there; a note stored before it had a scope loads into it too.
+    #[serde(default = "notes_scope")]
+    scope: ScopeId,
+}
+
+/// The scope every note is in (see [`Note`]).
+pub const NOTES_SCOPE: &str = "notes";
+
+pub fn notes_scope() -> ScopeId {
+    ScopeId::new(NOTES_SCOPE).expect("a valid scope id")
 }
 
 impl Note {
@@ -116,10 +130,12 @@ impl Note {
             title,
             body,
             archived: false,
+            scope: notes_scope(),
         };
         let event = NoteCreated {
             id: note.id,
             title: note.title.clone(),
+            scope: note.scope.clone(),
         };
         (note, event)
     }
@@ -138,6 +154,12 @@ impl Note {
 
     pub fn is_archived(&self) -> bool {
         self.archived
+    }
+
+    /// Read by the event streams' loader, so unused without `streams`.
+    #[cfg_attr(not(feature = "streams"), allow(dead_code))]
+    pub fn scope(&self) -> &ScopeId {
+        &self.scope
     }
 
     /// Edit a note. Archived notes are immutable.
@@ -176,7 +198,10 @@ impl Note {
             return Err(DomainError::conflict("note is already archived"));
         }
         self.archived = true;
-        Ok(NoteArchived { id: self.id })
+        Ok(NoteArchived {
+            id: self.id,
+            scope: self.scope.clone(),
+        })
     }
 }
 
@@ -251,5 +276,29 @@ mod tests {
         });
         let err = serde_json::from_value::<Note>(stored).unwrap_err();
         assert!(err.to_string().contains("title must not be empty"), "{err}");
+    }
+
+    #[test]
+    fn a_note_and_its_events_are_in_the_notes_scope() {
+        use jenny::DomainEvent;
+        let (mut note, created) = Note::create(title("Shopping"), String::new());
+        assert_eq!(jenny::Aggregate::scopes(&note), [notes_scope()]);
+        assert_eq!(created.resource(), Some(note.id().to_string()));
+        assert_eq!(created.scopes(), [notes_scope()]);
+        let archived = note.archive().unwrap();
+        assert_eq!(archived.resource(), Some(note.id().to_string()));
+        assert_eq!(archived.scopes(), [notes_scope()]);
+
+        // Stored before notes had a scope.
+        let stored = serde_json::json!({
+            "id": NoteId::generate(),
+            "title": "Old",
+            "body": "",
+            "archived": false,
+        });
+        assert_eq!(
+            serde_json::from_value::<Note>(stored).unwrap().scope(),
+            &notes_scope()
+        );
     }
 }

@@ -16,6 +16,14 @@
 //!
 //! The attachment has a GET and a PUT too, but it is a file, not JSON, so its derived
 //! PATCH answers 415: no patch format applies to it.
+//!
+//! With the `streams` feature, two event streams as Server-Sent Events (ADR-022):
+//! `GET /notes/{id}/events`, a note's changes, and `GET /notes/events?scope=<id>`, the
+//! notes of a scope. Each is a `GET` through the gate like any route, then a Cedar
+//! `subscribe` check (`policies/notes.cedar`'s `stream-followers`): on the note, as the
+//! notes use case reads it (so a missing note is 404), or on the scope. With
+//! `server.streams.source: bus`, the default, a stream sees only the events of the
+//! replica its client is connected to; `{ nats: { stream } }` shows every replica's.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -287,8 +295,13 @@ async fn links(
 }
 
 /// The whole adapter, as one value. No trait to implement, nothing to erase.
-pub fn routes(notes: Notes) -> Routes {
-    Routes::new("notes")
+///
+/// With `streams`, `feed` is what the event streams follow (`JennyServer::feed`).
+pub fn routes(
+    notes: Notes,
+    #[cfg(feature = "streams")] feed: std::sync::Arc<dyn jenny::port::EventFeed>,
+) -> Routes {
+    let routes = Routes::new("notes")
         .describe("Create, read, update, archive and delete notes, attach a file, link them")
         .label("kind", "crud")
         .get("/notes", list)
@@ -301,6 +314,60 @@ pub fn routes(notes: Notes) -> Routes {
         .put("/notes/{id}/attachment", attach)
         .get("/notes/{id}/links", links)
         .put("/notes/{id}/links/{target}", link)
-        .delete("/notes/{id}/links/{target}", unlink)
-        .with_state(notes)
+        .delete("/notes/{id}/links/{target}", unlink);
+    #[cfg(feature = "streams")]
+    let routes = streams::routes(routes, &notes, feed);
+    routes.with_state(notes)
+}
+
+/// The event streams (see the module documentation).
+#[cfg(feature = "streams")]
+mod streams {
+    use std::sync::Arc;
+
+    use jenny::port::EventFeed;
+    use jenny::port::outbound::Resource;
+    use jenny::rest::Routes;
+    use jenny::streams::EventStream;
+    use jenny::{Context, DomainError, DomainResult};
+    use uuid::Uuid;
+
+    use crate::application::Notes;
+    use crate::domain::model::NoteId;
+
+    /// What a note's own stream carries. Only these ever reach the feed: nothing a
+    /// client sends names a kind.
+    const NOTE_EVENTS: [&str; 2] = ["note.updated", "note.archived"];
+    /// What a scope's stream carries: its notes' creation too.
+    const SCOPE_EVENTS: [&str; 3] = ["note.created", "note.updated", "note.archived"];
+
+    pub(super) fn routes(
+        routes: Routes<Notes>,
+        notes: &Notes,
+        feed: Arc<dyn EventFeed>,
+    ) -> Routes<Notes> {
+        let reader = notes.clone();
+        routes
+            .events(
+                "/notes/{id}/events",
+                EventStream::of(NOTE_EVENTS)
+                    .for_resource("id", move |id: String, cx: Context| {
+                        let notes = reader.clone();
+                        async move { note(&notes, id, cx).await }
+                    })
+                    .feed(feed.clone()),
+            )
+            .events(
+                "/notes/events",
+                EventStream::of(SCOPE_EVENTS).within_scope().feed(feed),
+            )
+    }
+
+    /// The note as Cedar sees it, read through the use case: `Note::"<id>"`, in its scope.
+    /// Its id is the one its events carry as their resource, so the stream follows them.
+    async fn note(notes: &Notes, id: String, cx: Context) -> DomainResult<Resource> {
+        let id = Uuid::parse_str(&id).map_err(|_| DomainError::not_found())?;
+        let note = notes.fetch(NoteId::from_uuid(id), &cx).await?;
+        Ok(Resource::new("Note", note.id()).within(Resource::new("Scope", note.scope())))
+    }
 }
