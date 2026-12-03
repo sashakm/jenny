@@ -1,7 +1,8 @@
 //! The live resource (ADR-022, decision 11): one resource's `<kind>.updated` patches,
 //! from the version a client read on, as a [`LiveResource`] declares it and
 //! [`LiveVersions`] orders them. No protocol in here: `jenny-rest` serves it as SSE
-//! (`Routes::changes`), and gRPC is to reuse it (#110).
+//! (`Routes::changes`), and `jenny-grpc` as a server-streaming method
+//! (`GrpcRoutes::live`).
 
 use std::fmt;
 use std::future::Future;

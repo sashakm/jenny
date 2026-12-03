@@ -7,8 +7,9 @@
 //! No web crate in here: `jenny-rest` serves an [`EventStream`] as Server-Sent Events and
 //! over WebSocket, where the limits count both together, and a [`LiveResource`] as
 //! Server-Sent Events (`Routes::changes`, whose read runs again after step 4 for the
-//! version it starts from), and `jenny-grpc`'s streams
-//! (#110) are to reuse the same pieces without depending on it.
+//! version it starts from); `jenny-grpc` serves both as server-streaming methods
+//! (`GrpcRoutes::events`, `GrpcRoutes::live`) with the same pieces, without depending on
+//! it, and gives every other server stream of a service the limits and the expiry.
 //!
 //! ### Opening a stream
 //!
@@ -220,7 +221,24 @@ impl StreamLimits {
         open.total += 1;
         Ok(StreamSlot {
             limits: self.inner.clone(),
-            principal: key,
+            principal: Some(key),
+        })
+    }
+
+    /// A slot for a stream no principal opened (a gRPC method served without
+    /// authentication): counted against the instance's limit only, since there is no
+    /// one to count it for.
+    pub fn acquire_anonymous(&self) -> Result<StreamSlot, LimitReached> {
+        let mut open = self.inner.lock();
+        if open.total >= self.inner.per_instance {
+            return Err(LimitReached::Instance {
+                limit: self.inner.per_instance,
+            });
+        }
+        open.total += 1;
+        Ok(StreamSlot {
+            limits: self.inner.clone(),
+            principal: None,
         })
     }
 
@@ -279,17 +297,20 @@ impl Limits {
 /// One open stream's place within the [`StreamLimits`]: dropping it frees the place.
 pub struct StreamSlot {
     limits: Arc<Limits>,
-    principal: String,
+    /// `None` for an [anonymous](StreamLimits::acquire_anonymous) one.
+    principal: Option<String>,
 }
 
 impl Drop for StreamSlot {
     fn drop(&mut self) {
         let mut open = self.limits.lock();
         open.total = open.total.saturating_sub(1);
-        if let Some(mine) = open.by_principal.get_mut(&self.principal) {
+        if let Some(principal) = &self.principal
+            && let Some(mine) = open.by_principal.get_mut(principal)
+        {
             *mine = mine.saturating_sub(1);
             if *mine == 0 {
-                open.by_principal.remove(&self.principal);
+                open.by_principal.remove(principal);
             }
         }
     }
@@ -303,8 +324,8 @@ impl fmt::Debug for StreamSlot {
     }
 }
 
-/// No stream may open: a limit of [`StreamLimits`] is reached. `429` over HTTP (and
-/// `RESOURCE_EXHAUSTED` over gRPC once #110 builds its streams).
+/// No stream may open: a limit of [`StreamLimits`] is reached. `429` over HTTP,
+/// `RESOURCE_EXHAUSTED` over gRPC.
 #[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LimitReached {
@@ -404,12 +425,14 @@ pub type ResourceLoader = Arc<
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum StreamTarget {
-    /// One resource, whose id is the request's `param` (the route's path parameter).
+    /// One resource, whose id is the request's `param` (the route's path parameter; over
+    /// gRPC, the `resource` field of the request message).
     Resource {
         param: String,
         loader: ResourceLoader,
     },
-    /// A scope the request names (`?scope=` on the route), and the scopes below it.
+    /// A scope the request names (`?scope=` on the route, the `scope` field over gRPC),
+    /// and the scopes below it.
     Scope,
     /// Every event of the declared kinds, in every tenant.
     Unscoped,
@@ -430,8 +453,8 @@ impl fmt::Debug for StreamTarget {
 
 /// An event stream as a service declares it: an explicit list of event kinds, exactly
 /// one target, and the feed to follow. No protocol in it: `jenny-rest` serves it as SSE
-/// (`Routes::events`) and over WebSocket (`Routes::socket`), and gRPC's event streams
-/// are to reuse it (#110).
+/// (`Routes::events`) and over WebSocket (`Routes::socket`), and `jenny-grpc` as a
+/// server-streaming method (`GrpcRoutes::events`).
 ///
 /// Only the kinds declared here ever reach [`EventFeed::subscribe`]; nothing a client
 /// sends adds or names one. With a NATS source each distinct name is a subscription kept
@@ -751,6 +774,24 @@ mod tests {
         drop(first);
         assert_eq!((limits.open(), limits.open_for(&ada)), (2, 1));
         let _again = limits.acquire(&ada).unwrap();
+    }
+
+    #[test]
+    fn an_anonymous_slot_counts_against_the_instance_only() {
+        let limits = StreamLimits::new(2, 1);
+        let first = limits.acquire_anonymous().unwrap();
+        let _second = limits.acquire_anonymous().unwrap();
+        assert_eq!(
+            limits.acquire_anonymous().unwrap_err(),
+            LimitReached::Instance { limit: 2 }
+        );
+        assert_eq!(
+            limits.acquire(&user("ada")).unwrap_err(),
+            LimitReached::Instance { limit: 2 }
+        );
+        drop(first);
+        let _ada = limits.acquire(&user("ada")).unwrap();
+        assert_eq!((limits.open(), limits.open_for(&user("ada"))), (2, 1));
     }
 
     #[test]
