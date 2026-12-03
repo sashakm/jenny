@@ -289,7 +289,7 @@ JetStream enabled (`nats-server -js`), `server.nats()` hands out a connection an
 server starts. Versions, conditional writes and listings behave exactly as in memory —
 listing reads every key, so it suits hundreds of aggregates, not millions.
 
-That connection is the service's only one: `nats.gateway("my-notes", "my-notes.>")`
+That connection is the service's only one: `nats.gateway("my-notes", "my-notes.*")`
 forwards events to JetStream over it, with the same credentials. `messaging.nats`
 secures it and says who the service is (ADR-031): a client certificate first, or a
 `.creds` file, an NKey, a user and password, or a token.

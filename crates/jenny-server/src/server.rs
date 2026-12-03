@@ -1579,7 +1579,7 @@ impl JennyServer {
     /// # fn wire(mut server: JennyServer) -> anyhow::Result<()> {
     /// let sessions: Arc<dyn Store<Session>> = match server.nats() {
     ///     Some(nats) => {
-    ///         server.subscribe(nats.gateway("my-notes", "my-notes.>"))?; // events to JetStream
+    ///         server.subscribe(nats.gateway("my-notes", "my-notes.*"))?; // events to JetStream
     ///         Arc::new(nats.kv::<Session>())
     ///     }
     ///     None => Arc::new(Memory::<Session>::new()),
