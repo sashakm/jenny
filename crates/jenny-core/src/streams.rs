@@ -626,6 +626,11 @@ static EVENTS: LazyLock<Counter> = LazyLock::new(|| {
         .description("Events sent on streams")
         .build()
 });
+static MESSAGES: LazyLock<Counter> = LazyLock::new(|| {
+    framework::counter("jenny.streams.messages", "{message}")
+        .description("Messages received from clients on streams that take them")
+        .build()
+});
 static DROPPED: LazyLock<Counter> = LazyLock::new(|| {
     framework::counter("jenny.streams.dropped", "{stream}")
         .description("Streams the server ended, by reason")
@@ -633,9 +638,9 @@ static DROPPED: LazyLock<Counter> = LazyLock::new(|| {
 });
 
 /// The stream metrics of one route or method (ADR-026): `jenny.streams.open`,
-/// `opened`, `refused`, `events` and `dropped`, each with `jenny.stream.protocol` and
-/// `jenny.stream.route`, both from bounded sets (a protocol name in code, a route
-/// template).
+/// `opened`, `refused`, `events`, `messages` and `dropped`, each with
+/// `jenny.stream.protocol` and `jenny.stream.route`, both from bounded sets (a protocol
+/// name in code, a route template).
 #[derive(Clone, Debug)]
 pub struct StreamMetrics {
     protocol: &'static str,
@@ -686,6 +691,13 @@ impl StreamMetrics {
     /// An event was sent.
     pub fn event(&self) {
         EVENTS.add(1, &self.attributes());
+    }
+
+    /// A message was received from the client: a WebSocket text frame. Pings, pongs,
+    /// close frames and the binary frames that close a `jenny.json` socket are not
+    /// counted.
+    pub fn message(&self) {
+        MESSAGES.add(1, &self.attributes());
     }
 
     pub fn dropped(&self, reason: Dropped) {
@@ -892,6 +904,7 @@ mod tests {
         let metrics = StreamMetrics::new("sse", route);
         let open = metrics.opened();
         metrics.event();
+        metrics.message();
         metrics.refused(Refusal::Limit);
         metrics.refused(Refusal::Forbidden);
         metrics.dropped(Dropped::Lagged);
@@ -910,6 +923,7 @@ mod tests {
             "jenny.streams.open",
             "jenny.streams.opened",
             "jenny.streams.events",
+            "jenny.streams.messages",
         ] {
             let points = mine(name);
             assert!(!points.is_empty(), "{name}");
