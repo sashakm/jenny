@@ -33,7 +33,8 @@ server = ["dep:jenny-server", "rest"]
 # connection from `messaging.nats`, with TLS and credentials.
 messaging = ["dep:jenny-messaging", "jenny-server?/messaging"]
 # Event streams (ADR-022): `jenny::rest::Routes::events` serves a
-# `jenny::streams::EventStream` as Server-Sent Events, and with `server`,
+# `jenny::streams::EventStream` as Server-Sent Events, and `Routes::changes` a
+# `jenny::streams::LiveResource`, and with `server`,
 # `server.streams`' heartbeat and limits, streams ended at shutdown, and Cedar's
 # `subscribe` merged into the policies' schema. Implies `messaging`, whose stream hub is
 # the feed.

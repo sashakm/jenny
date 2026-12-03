@@ -102,6 +102,8 @@
 
 mod adapter;
 mod body;
+#[cfg(feature = "streams")]
+pub mod changes;
 mod conditional;
 #[cfg(feature = "streams")]
 pub mod events;

@@ -1444,7 +1444,9 @@ impl JennyServer {
 
     /// The resource types this service's resource streams ask Cedar's `subscribe` about:
     /// the kinds its loaders build (`Resource::new("Note", …)`, see
-    /// [`EventStream::for_resource`](jenny_core::streams::EventStream::for_resource)).
+    /// [`EventStream::for_resource`](jenny_core::streams::EventStream::for_resource)),
+    /// and those its live resources' reads return
+    /// ([`LiveResource::of`](jenny_core::streams::LiveResource::of)).
     ///
     /// Once [`feed`](Self::feed) is used, or this is called, and the policies have a
     /// schema, `bind` merges the declaration of `subscribe` into it, as it merges gRPC's

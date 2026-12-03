@@ -249,6 +249,51 @@ where
         self
     }
 
+    /// Serve `live`, one resource's patches from the version a client read on, as
+    /// Server-Sent Events on a `GET` of `path` (ADR-022, see [`crate::changes`]), with the
+    /// `streams` feature: usually `<item>/changes`, such as `/notes/{id}/changes`.
+    ///
+    /// Like [`events`](Self::events): the adapter's layers, then the read, the
+    /// `subscribe` check on the resource it returns, and the limits. It never joins the
+    /// routes a derived JSON Patch `PATCH` calls.
+    ///
+    /// A live resource [`validate`](jenny_core::streams::LiveResource::validate) refuses,
+    /// or one whose parameter is not in `path` as `{param}`, makes
+    /// [`RestAdapter::mount`](crate::RestAdapter::mount) fail.
+    #[cfg(feature = "streams")]
+    pub fn changes<A: jenny_core::domain::Aggregate>(
+        mut self,
+        path: &str,
+        live: jenny_core::streams::LiveResource<A>,
+    ) -> Self {
+        let path = normalize_path(path);
+        if let Err(e) = live.validate() {
+            self.errors.push(format!("the changes route `{path}`: {e}"));
+        } else if !path.contains(&format!("{{{}}}", live.param())) {
+            self.errors.push(format!(
+                "the changes route `{path}` streams the resource `{{{}}}`, which its path \
+                 does not name",
+                live.param()
+            ));
+        }
+        // Claimed, with no GET kept for a derived PATCH to call.
+        self.replaceable.entry(path.clone()).or_default().claimed = true;
+        self.endpoints.push(Endpoint {
+            method: Method::GET.to_string(),
+            path: path.clone(),
+        });
+        let served = crate::changes::Served::new(live, path.clone());
+        self.router = self.router.route(
+            &path,
+            routing::get(move |request: axum::extract::Request| {
+                crate::changes::serve(served.clone(), request)
+            })
+            // As for an events route: a `HEAD` would open a stream only to drop it.
+            .head(crate::method_not_allowed),
+        );
+        self
+    }
+
     /// Serve `socket` as a WebSocket on a `GET` of `path` (ADR-022, see
     /// [`crate::socket`]), with the `websocket` feature.
     ///

@@ -1,6 +1,6 @@
 # ADR-022: Streaming with Server-Sent Events, WebSocket and gRPC
 
-**Status:** Accepted — partly implemented: the event feed by #51, its NATS source by #109, SSE streams and the shared runtime (`jenny_core::streams`) by #52, WebSocket by #53; the live resource over SSE to be built by #54, gRPC streams by #110
+**Status:** Accepted — partly implemented: the event feed by #51, its NATS source by #109, SSE streams and the shared runtime (`jenny_core::streams`) by #52, WebSocket by #53, the live resource over SSE by #54; gRPC streams to be built by #110
 **Date:** 2026-11-20 (accepted 2026-12-02)
 
 ## Context
@@ -119,6 +119,14 @@ A `change(…)` can already publish `<kind>.updated`, carrying the id, the new v
 what changed as an RFC 6902 patch (`Changes`, ADR-012). A client that read a resource at
 `ETag: "3"` subscribes to its changes and receives the patches from then on, each tagged
 with the version it produces. That makes a live view without a new wire format.
+
+Built by #54 as `jenny_core::streams::LiveResource` (the aggregate, the path parameter,
+the opening read returning the version and the Cedar resource, the feed) and
+`LiveVersions` (which patch is sent, dropped, or turned into a `reset`), served over SSE
+by `jenny_rest`'s `Routes::changes` (see `jenny_rest::changes`) and, in the reference
+service, at `GET /api/notes/{id}/changes`. The read runs twice: before the `subscribe`
+check, for the resource, and after subscribing, for the version the stream starts from,
+so that no change made in between is lost.
 
 ## Decisions
 
@@ -240,8 +248,9 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
     it lists, the live resource carries only the patches of one resource.
     `GET <resource>/changes`, with `Last-Event-ID: <version>` or `?since=<version>`,
     streams `<kind>.updated` patches. Each SSE event's id is the version that patch
-    produces. A client whose version is behind the current one receives `reset` and
-    re-reads. Its opening read, through the use case, is also the resource stream's
+    produces. A client whose version is not the current one, or that gave none,
+    receives `reset` (`{ "version": n }`, no id), as does one whose stream misses a
+    patch, and re-reads. Its opening read, through the use case, is also the resource stream's
     loader (6). Over gRPC it is a server-streaming method (`Watch` in ADR-021's example)
     taking the id and `since`, each message holding the version and the patch's
     operations, or a `reset`; it is authorized and resumed the same way.
