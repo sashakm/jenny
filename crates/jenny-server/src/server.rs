@@ -74,7 +74,7 @@ pub struct JennyServer {
     broker: Option<SharedBroker>,
     /// The stream hub, once `feed` built it.
     #[cfg(feature = "messaging")]
-    feed: Option<Arc<dyn jenny_core::port::EventFeed>>,
+    feed: Option<Arc<jenny_messaging::StreamHub>>,
     #[cfg(feature = "persistence")]
     postgres: Option<jenny_persistence::Postgres>,
     #[cfg(feature = "messaging")]
@@ -127,6 +127,11 @@ pub struct JennyServer {
 #[cfg(feature = "messaging")]
 type SharedBroker =
     Arc<std::sync::Mutex<Option<topmesys::EventBroker<topmesys::type_states::Running>>>>;
+
+/// Why `server.streams.source: nats` cannot work without a NATS connection.
+#[cfg(feature = "messaging")]
+const NATS_SOURCE_WITHOUT_NATS: &str =
+    "`server.streams.source` is `nats`, which needs a NATS connection: set `messaging.nats.url`";
 
 /// Subscribe `consumer` to the broker in `shared`, unless it has stopped.
 #[cfg(feature = "messaging")]
@@ -310,6 +315,9 @@ pub struct ServerParts {
     /// The NATS connection, closed once the broker's listeners are done with it.
     #[cfg(feature = "messaging")]
     nats: Option<jenny_messaging::kv::Nats>,
+    /// The stream hub, whose NATS subscriptions are dropped before the connection closes.
+    #[cfg(feature = "messaging")]
+    hub: Option<Arc<jenny_messaging::StreamHub>>,
     /// The JetStream consumers, which stop fetching as soon as shutdown begins.
     #[cfg(feature = "messaging")]
     consumers: Vec<tokio::task::JoinHandle<()>>,
@@ -359,8 +367,9 @@ impl ServerParts {
     /// Serve until [`ServerHandle::shutdown`] is called, then drain, flush and stop.
     ///
     /// Readiness turns false first, the API keeps serving for `shutdown_delay`, then
-    /// closes and drains; the `security.policies` reload, the outbox relay, the broker, the NATS connection and the
-    /// Postgres pool stop in that order; the management listener closes last, so a
+    /// closes and drains; the `security.policies` reload, the outbox relay, the broker, the
+    /// stream hub's NATS subscriptions, the NATS connection and the Postgres pool stop in
+    /// that order; the management listener closes last, so a
     /// load balancer sees "not ready" rather than a refused connection for all of it.
     /// `shutdown_delay + shutdown_timeout` bounds the whole sequence's waiting on
     /// requests, management listener included.
@@ -383,6 +392,8 @@ impl ServerParts {
             broker,
             #[cfg(feature = "messaging")]
             nats,
+            #[cfg(feature = "messaging")]
+            hub,
             #[cfg(feature = "messaging")]
             consumers,
             #[cfg(feature = "persistence")]
@@ -502,6 +513,11 @@ impl ServerParts {
             if let Some(broker) = running {
                 broker.stop().await;
             }
+        }
+        // The stream hub's NATS subscriptions, before the connection they are on.
+        #[cfg(feature = "messaging")]
+        if let Some(hub) = hub {
+            hub.close().await;
         }
         // After the broker, whose listeners (a gateway among them) may still have been
         // publishing: stops the credential watcher and drains the connection.
@@ -1342,15 +1358,25 @@ impl JennyServer {
     }
 
     /// The event feed stream adapters follow events through (ADR-022): a
-    /// [`StreamHub`](jenny_messaging::StreamHub) on the in-process bus, built on the
-    /// first call and shared after it.
+    /// [`StreamHub`](jenny_messaging::StreamHub), built on the first call and shared after
+    /// it, on the source `server.streams.source` names
+    /// ([`StreamsConfig`](crate::StreamsConfig)):
     ///
-    /// It sees this replica's events only. It matches scope filters through the
-    /// [`security.policies`](Self::policies) authorizer, so with stored scopes
-    /// ([`with_scopes`](Self::with_scopes) or `security.scopes.store`) a scope takes in
-    /// the scopes below it, from the snapshot requests are authorized with, and
-    /// scope-filtered feeds end when that snapshot is stale. Without them, a scope
-    /// matches itself only ([`ExactScopes`](jenny_core::port::ExactScopes)).
+    /// - `bus` (the default): the in-process bus. It sees this replica's events only.
+    /// - `{ nats: { stream: <name> } }`: what the service's
+    ///   [`NatsGateway`](jenny_messaging::nats::NatsGateway) publishes to that stream, on
+    ///   every replica, through a plain subscription per event name over the service's
+    ///   NATS connection, and nothing from the bus. A kind the gateway does not forward is
+    ///   never streamed. `bind` refuses to start unless the NATS server requires
+    ///   authentication; the subscriptions are dropped at shutdown before the connection
+    ///   closes.
+    ///
+    /// It matches scope filters through the [`security.policies`](Self::policies)
+    /// authorizer, so with stored scopes ([`with_scopes`](Self::with_scopes) or
+    /// `security.scopes.store`) a scope takes in the scopes below it, from the snapshot
+    /// requests are authorized with, and scope-filtered feeds end when that snapshot is
+    /// stale. Without them, a scope matches itself only
+    /// ([`ExactScopes`](jenny_core::port::ExactScopes)).
     ///
     /// The feed does not authorize. Its queues hold
     /// [`DEFAULT_FEED_CAPACITY`](jenny_core::memory::DEFAULT_FEED_CAPACITY) events per
@@ -1366,28 +1392,39 @@ impl JennyServer {
     /// # Ok(()) }
     /// ```
     ///
-    /// Fails only when there is no tokio runtime to run the broker's event loop on.
+    /// Fails when there is no tokio runtime to run the broker's event loop on, or, with
+    /// the `nats` source, without `messaging.nats.url`.
     #[cfg(feature = "messaging")]
     pub fn feed(&mut self) -> anyhow::Result<Arc<dyn jenny_core::port::EventFeed>> {
         if let Some(feed) = &self.feed {
             return Ok(feed.clone());
         }
-        self.ensure_broker()?;
-        let shared = self.broker.clone().expect("broker was just started");
         // Changed only with `security`, which may be off.
         #[allow(unused_mut)]
-        let mut hub = jenny_messaging::StreamHub::on_bus(self.namespace(), move |listener| {
-            add_consumer(&shared, listener).map(drop)
-        });
+        let mut hub = match self.config.server.streams.source.clone() {
+            crate::config::StreamSource::Bus => {
+                self.ensure_broker()?;
+                let shared = self.broker.clone().expect("broker was just started");
+                jenny_messaging::StreamHub::on_bus(self.namespace(), move |listener| {
+                    add_consumer(&shared, listener).map(drop)
+                })
+            }
+            crate::config::StreamSource::Nats { stream } => {
+                let nats = self
+                    .nats()
+                    .ok_or_else(|| anyhow::anyhow!(NATS_SOURCE_WITHOUT_NATS))?;
+                jenny_messaging::StreamHub::on_nats(&nats, stream, self.namespace())
+            }
+        };
         #[cfg(feature = "security")]
         if let Some(policies) = &self.policies {
             // Without stored scopes it matches a scope to itself, as `ExactScopes` does;
             // scopes attached later are seen as soon as they load.
             hub = hub.with_scope_tree(policies.clone());
         }
-        let feed: Arc<dyn jenny_core::port::EventFeed> = Arc::new(hub);
-        self.feed = Some(feed.clone());
-        Ok(feed)
+        let hub = Arc::new(hub);
+        self.feed = Some(hub.clone());
+        Ok(hub)
     }
 
     /// Subscribe a listener to the in-process bus.
@@ -1528,7 +1565,10 @@ impl JennyServer {
     ///
     /// The hook receives the options built from the section and returns the ones to
     /// connect with. It may extend or replace them; replacing them is the only way to
-    /// set an auth callback, which async-nats offers only as a constructor. It runs
+    /// set an auth callback, which async-nats offers only as a constructor. Replacing
+    /// them also drops the event callback jenny installs, so the `nats` stream source
+    /// (`server.streams.source`) then logs no warning when it resubscribes after a
+    /// reconnect. It runs
     /// again before each attempt to make the first connection. The files the section
     /// names are the only ones watched for rotation.
     ///
@@ -2077,7 +2117,7 @@ impl JennyServer {
             #[cfg(feature = "messaging")]
             broker,
             #[cfg(feature = "messaging")]
-                feed: _,
+                feed: hub,
             #[cfg(feature = "persistence")]
             postgres,
             #[cfg(feature = "messaging")]
@@ -2284,6 +2324,21 @@ impl JennyServer {
                 .map_err(|e| e.context("preparing the NATS connection (`messaging.nats`)"))?;
             info!("nats connected, buckets prepared");
             checks.push(Arc::new(nats.health_check()));
+        }
+        // Whether or not `feed()` was called: a misconfigured source stops the service now.
+        #[cfg(feature = "messaging")]
+        if let crate::config::StreamSource::Nats { .. } = &config.server.streams.source {
+            let Some(nats) = nats.as_ref() else {
+                anyhow::bail!(NATS_SOURCE_WITHOUT_NATS);
+            };
+            if !nats.is_authenticated().await? {
+                anyhow::bail!(
+                    "`server.streams.source` is `nats`, but the NATS server does not require \
+                     authentication, so anyone could publish the `event-resource` and \
+                     `event-scopes` headers that decide which tenant sees an event; configure \
+                     NATS users (or client certificates mapped to them) or use `bus`"
+                );
+            }
         }
 
         // Schema first: nothing should be served against tables that do not exist yet.
@@ -2764,6 +2819,8 @@ impl JennyServer {
             broker,
             #[cfg(feature = "messaging")]
             nats,
+            #[cfg(feature = "messaging")]
+            hub,
             #[cfg(feature = "messaging")]
             consumers,
             #[cfg(feature = "persistence")]

@@ -1,6 +1,6 @@
 # ADR-022: Streaming with Server-Sent Events, WebSocket and gRPC
 
-**Status:** Accepted — not implemented: the event feed is built by #51, its NATS source by #109, SSE streams by #52, WebSocket by #53, the live resource over SSE by #54, gRPC streams by #110
+**Status:** Accepted — partly implemented: the event feed by #51 and its NATS source by #109; SSE streams to be built by #52, WebSocket by #53, the live resource over SSE by #54, gRPC streams by #110
 **Date:** 2026-11-20 (accepted 2026-12-02)
 
 ## Context
@@ -58,7 +58,7 @@ to live.
 By default the hub listens on the in-process bus, so a client sees only the events of
 the replica it is connected to: enough for one replica and for development. Putting
 events on NATS does not change that by itself. `NatsGateway` publishes them to
-`<stream>.<event name>`, and the inbound side is one durable JetStream consumer per
+`<stream>.<namespace>.<event name>`, and the inbound side is one durable JetStream consumer per
 adapter, shared by the replicas, so each message reaches one replica, and its handlers
 rather than the bus. Streaming across replicas therefore gives the hub a source of its
 own: a plain (non-durable, at-most-once) NATS subscription per replica on the subjects
@@ -141,13 +141,21 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    leaves limits and metrics nowhere to live.
 3. **Which replica sees what.** The hub's source is the in-process bus by default: a
    stream sees its own replica's events only, which is enough for one replica and for
-   development. `server.streams.source` can name the gateway's NATS stream instead:
-   each replica's hub then holds a plain NATS subscription on `<stream>.<event name>`
-   for each kind it serves, sees every event the gateway forwards (its own included),
-   and nothing from the bus, so no event arrives twice. A kind the gateway does not
-   forward is never streamed. JetStream's durable consumers are not used for this: they
-   hand each message to one replica. Both setups are documented where streams are
-   configured.
+   development. `server.streams.source` (`jenny_server::StreamsConfig`: `bus`,
+   or `{ nats: { stream: <name> } }`) can name the gateway's NATS stream instead
+   (`StreamHub::on_nats`): each replica's hub then holds a plain (core, at-most-once)
+   NATS subscription on `<stream>.<namespace>.<event name>`, the subject the gateway
+   publishes to, for each kind it serves, made on its first subscriber, sees every event
+   the gateway forwards (its own included), and nothing from the bus, so no event
+   arrives twice. A kind the gateway does not forward is never streamed, and the gateway
+   forwards concurrently, so events may arrive in another order than they were raised.
+   A lost connection keeps open streams; the client subscribes again on reconnect
+   (logged at `warn`, unless a `nats_options` hook replaced the connect options), and
+   what was published in between is lost; a gateway retry after a lost acknowledgement
+   arrives again. The subscriptions are
+   dropped at shutdown before the NATS connection closes. JetStream's durable consumers
+   are not used for this: they hand each message to one replica. Both setups are
+   documented where streams are configured.
 4. **Resources and scopes.** `DomainEvent` gets `fn resource(&self) -> Option<String>`
    and `fn scopes(&self) -> Vec<ScopeId>` (defaults `None` and empty), set by
    `#[event(resource = <field>)]` and `#[event(scopes = <field>)]` in the derive (a
@@ -213,7 +221,7 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
     section sets the heartbeat interval, the open-stream limits per instance and per
     principal, shared by SSE, WebSocket and a service's gRPC streams (exceeding either
     answers `429` problem JSON, or `RESOURCE_EXHAUSTED`), the queue size for each feed
-    subscriber, and the source (3). The framework's own gRPC streams (`grpc_health`'s
+    subscriber, and the source (3); only `source` is built (#109), the rest comes with #52. The framework's own gRPC streams (`grpc_health`'s
     `Watch`, reflection) are not counted, nor ended at expiry: they are not the
     service's. A feed subscriber whose queue is full is disconnected and counted
     (ADR-026), never buffered without bound.

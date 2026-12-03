@@ -7,7 +7,7 @@
 //! | [`kv`] | driven | [`Nats`](kv::Nats) — the one connection, shared — and [`NatsKv`](kv::NatsKv), a [`Store`](jenny_core::port::Store) over a JetStream key-value bucket |
 //! | [`lease`] | driven | [`NatsLease`](lease::NatsLease) — the [`Lease`](jenny_core::port::Lease) port over a key-value bucket, `<namespace>-leases` (ADR-029) |
 //! | [`nats`] | driven | [`NatsGateway`](nats::NatsGateway) — a bus listener that forwards events to JetStream |
-//! | [`stream`] | driven | [`StreamHub`] — the [`EventFeed`](jenny_core::port::EventFeed) port on the in-process bus, which stream adapters follow events through (ADR-022) |
+//! | [`stream`] | driven | [`StreamHub`] — the [`EventFeed`](jenny_core::port::EventFeed) port on the in-process bus or, across replicas, on what the gateway forwards to NATS, which stream adapters follow events through (ADR-022) |
 //! | [`subscription`] | driving | [`MessagingAdapter`] — the subjects this service consumes from JetStream, and their handlers |
 //! | [`inbound`] | driving | the dispatch core: a received event becomes a [`Context`](jenny_core::port::Context) and a typed [`Handler`](inbound::Handler) call |
 //! | [`consumer`] | driving | [`JetStreamConsumer`](consumer::JetStreamConsumer) — one durable pull consumer per adapter: ack, nak with backoff, term, dead letters |

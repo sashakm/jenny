@@ -1,6 +1,6 @@
 # ADR-026: Observability for Day 2 — Meters, Instrumentation, Log Modes
 
-**Status:** Accepted — built, except exemplars and the stream rows (ADR-022); the gRPC rows built by #18 (ADR-021)
+**Status:** Accepted — built, except exemplars and the stream rows (ADR-022) other than `jenny.feed.dropped` (#109); the gRPC rows built by #18 (ADR-021)
 **Date:** 2026-11-20
 
 ## Context
@@ -100,6 +100,7 @@ containing `123`.
 | `jenny.events.published` | `{event}` | counter | `jenny.event.name`, `jenny.events.source` | the event's name, a constant of the code that raised it; `bus`, or `jetstream` for what the gateway forwards |
 | `jenny.events.delivered` | `{event}` | counter | as published | on the bus, the event's name (written by this process); on JetStream, the subject the handler was bound to, because the publisher wrote the name header |
 | `jenny.events.handler_failures` | `{event}` | counter | as delivered | as delivered; a failed or undecodable delivery |
+| `jenny.feed.dropped` | `{message}` | counter | `jenny.event.name`, `reason` | the name the stream hub subscribed under (ADR-022), from the code that asked for the feed, never the message; `no_event_id` (absent or not a UUID) or `no_event_name`, for a NATS message the hub cannot make a feed item of |
 | `jenny.auth.failures` | `{request}` | counter | `reason` | `missing`, `malformed`, `untrusted_proxy`, `expired`, `bad_signature`, `unknown_key`, `revoked`, `revocation_stale`, `inactive` (an opaque token introspection refused), `unavailable` (introspection, or a `required` `userinfo`, could not be asked), `other` |
 | `jenny.identity.source.duration` | `s` | histogram | `jenny.source`, `outcome` | `introspection` or `userinfo` (ADR-024); `ok`, `timeout` or `error`; one point per call to the identity provider, none for a cache hit |
 | `jenny.authz.denials` | `{request}` | counter | `policy`, `action` | the determining Cedar policy id, or `default`, or `jenny::scopes-stale` when stored scopes are stale or not loaded yet (ADR-025); an action a policy names by id, else `other`, which is every action under a policy with `action` unconstrained or constrained to an action group |
