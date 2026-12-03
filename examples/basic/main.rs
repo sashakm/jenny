@@ -139,7 +139,8 @@
 //! ```
 //!
 //! With `streams` (and `security`, since opening a stream asks Cedar's `subscribe`), a
-//! note's changes and a scope's notes arrive as Server-Sent Events (ADR-022). A `Writer`
+//! note's events, a scope's notes and a note's patches (a live note) arrive as
+//! Server-Sent Events (ADR-022). A `Writer`
 //! may follow the notes of `Scope::"notes"` (`stream-followers`); a reader who may `GET`
 //! every note follows none. With `server.streams.source: bus`, the default, a stream
 //! sees only the events of the replica its client is connected to:
@@ -152,6 +153,7 @@
 //!   -H 'content-type: application/json' -d '{"title": "Followed"}' | jq -r .id)
 //! curl -N localhost:8000/api/notes/$NOTE/events -H "authorization: ApiKey $WRITER"
 //! curl -N 'localhost:8000/api/notes/events?scope=notes' -H "authorization: ApiKey $WRITER"
+//! curl -N "localhost:8000/api/notes/$NOTE/changes?since=1" -H "authorization: ApiKey $WRITER"
 //! ```
 //!
 //! With `websocket` too, a note's socket carries its events and takes renames, as

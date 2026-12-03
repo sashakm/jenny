@@ -38,6 +38,15 @@ impl std::fmt::Display for NoteId {
     }
 }
 
+/// The id a path names, such as a live note's (`LiveResource::<Note>`, with `streams`).
+impl std::str::FromStr for NoteId {
+    type Err = uuid::Error;
+
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        Uuid::parse_str(id).map(Self)
+    }
+}
+
 /// A note's title, guaranteed non-empty and at most [`NoteTitle::MAX_LEN`] characters.
 ///
 /// This is the "make illegal states unrepresentable" rule at work. Because the only

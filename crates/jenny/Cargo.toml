@@ -105,6 +105,8 @@ tonic-prost = { workspace = true }
 tower = { workspace = true }
 # The example test's WebSocket client.
 tokio-tungstenite = { workspace = true }
+# The example test applies a live note's patches.
+json-patch = { workspace = true }
 
 [[example]]
 name = "basic"

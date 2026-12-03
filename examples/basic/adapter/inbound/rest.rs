@@ -18,12 +18,37 @@
 //! PATCH answers 415: no patch format applies to it.
 //!
 //! With the `streams` feature, two event streams as Server-Sent Events (ADR-022):
-//! `GET /notes/{id}/events`, a note's changes, and `GET /notes/events?scope=<id>`, the
-//! notes of a scope. Each is a `GET` through the gate like any route, then a Cedar
-//! `subscribe` check (`policies/notes.cedar`'s `stream-followers`): on the note, as the
+//! `GET /notes/{id}/events`, a note's events, and `GET /notes/events?scope=<id>`, the
+//! notes of a scope. And a live note, `GET /notes/{id}/changes` (see below). Each is a
+//! `GET` through the gate like any route, then a Cedar `subscribe` check (`policies/notes.cedar`'s `stream-followers`): on the note, as the
 //! notes use case reads it (so a missing note is 404), or on the scope. With
 //! `server.streams.source: bus`, the default, a stream sees only the events of the
 //! replica its client is connected to; `{ nats: { stream } }` shows every replica's.
+//!
+//! A live note is its patches from the version a client read on: read the note (its
+//! `ETag` is `"3"`), open `GET /notes/{id}/changes?since=3`, and apply each `patch`
+//! event's operations (RFC 6902) to the copy read; the event's `id` is the version that
+//! makes. On `reset`, re-read the note and open the stream again with the new `since`.
+//! In Rust, with the `json-patch` crate:
+//!
+//! ```text
+//! let mut note: serde_json::Value = /* GET /api/notes/{id} */;
+//! let mut since = /* its ETag, unquoted */;
+//! // for each SSE event of GET /api/notes/{id}/changes?since={since}:
+//! match event.as_str() {
+//!     "patch" => {
+//!         let patch: json_patch::Patch = serde_json::from_str(&data)?;
+//!         json_patch::patch(&mut note, &patch)?;
+//!         since = id; // the version the note is at now
+//!     }
+//!     // The copy cannot be patched: a change was missed, or it was read before.
+//!     // Close this stream: one kept open would send patches the re-read already has.
+//!     "reset" => { /* re-read the note, reopen with ?since=<its ETag> */ }
+//!     _ => {}
+//! }
+//! ```
+//!
+//! The same `stream-followers` grant opens it, on the note as `fetch` reads it.
 //!
 //! With the `websocket` feature, `GET /notes/{id}/socket` is a WebSocket on a note: its
 //! events arrive as text frames, and a client renames a note by sending
@@ -407,12 +432,12 @@ mod streams {
     use jenny::port::EventFeed;
     use jenny::port::outbound::Resource;
     use jenny::rest::Routes;
-    use jenny::streams::EventStream;
+    use jenny::streams::{EventStream, LiveResource};
     use jenny::{Context, DomainError, DomainResult};
     use uuid::Uuid;
 
     use crate::application::Notes;
-    use crate::domain::model::NoteId;
+    use crate::domain::model::{Note, NoteId};
 
     /// What a note's own stream carries. Only these ever reach the feed: nothing a
     /// client sends names a kind.
@@ -438,8 +463,27 @@ mod streams {
             )
             .events(
                 "/notes/events",
-                EventStream::of(SCOPE_EVENTS).within_scope().feed(feed),
+                EventStream::of(SCOPE_EVENTS)
+                    .within_scope()
+                    .feed(feed.clone()),
             )
+            .changes("/notes/{id}/changes", live(notes, feed))
+    }
+
+    /// A live note: its `note.updated` patches, from the version a client read on. The
+    /// note's `edit` and `rename` announce them (`announcing_changes`).
+    fn live(notes: &Notes, feed: Arc<dyn EventFeed>) -> LiveResource<Note> {
+        let notes = notes.clone();
+        LiveResource::<Note>::of("id", move |id: NoteId, cx: Context| {
+            let notes = notes.clone();
+            async move {
+                let note = notes.fetch(id, &cx).await?;
+                let resource =
+                    Resource::new("Note", note.id()).within(Resource::new("Scope", note.scope()));
+                Ok((note.version(), resource))
+            }
+        })
+        .feed(feed)
     }
 
     /// The note as Cedar sees it, read through the use case: `Note::"<id>"`, in its scope.
