@@ -24,6 +24,13 @@
 //! notes use case reads it (so a missing note is 404), or on the scope. With
 //! `server.streams.source: bus`, the default, a stream sees only the events of the
 //! replica its client is connected to; `{ nats: { stream } }` shows every replica's.
+//!
+//! With the `websocket` feature, `GET /notes/{id}/socket` is a WebSocket on a note: its
+//! events arrive as text frames, and a client renames a note by sending
+//! `{ "note": "<id>", "title": "…" }`. The handshake passes the gate and the same
+//! `subscribe` check as the note's SSE stream; after it, no gate sees a message, so the
+//! `rename` use case asks Cedar itself, for each one, with the handshake's context
+//! (`policies/notes.cedar`'s `note-renamers`).
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -315,9 +322,78 @@ pub fn routes(
         .get("/notes/{id}/links", links)
         .put("/notes/{id}/links/{target}", link)
         .delete("/notes/{id}/links/{target}", unlink);
+    #[cfg(feature = "websocket")]
+    let routes = socket::routes(routes, &notes, feed.clone());
     #[cfg(feature = "streams")]
     let routes = streams::routes(routes, &notes, feed);
     routes.with_state(notes)
+}
+
+/// A note's WebSocket (see the module documentation).
+#[cfg(feature = "websocket")]
+mod socket {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use jenny::port::EventFeed;
+    use jenny::rest::Routes;
+    use jenny::rest::socket::{Socket, SocketHandler, SocketSender};
+    use jenny::streams::EventStream;
+    use jenny::{Context, DomainResult};
+    use serde::Deserialize;
+    use uuid::Uuid;
+
+    use crate::application::Notes;
+    use crate::domain::model::{NoteId, NoteTitle};
+
+    /// What a client sends: rename a note, `{ "note": "<id>", "title": "…" }`. The
+    /// message names its note, as a handler sees the message and the handshake's context,
+    /// not the route's `{id}`.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Rename {
+        note: Uuid,
+        title: String,
+    }
+
+    /// Hands each message to the use case, which authorizes it: no gate sees a message.
+    struct Renames(Notes);
+
+    #[async_trait]
+    impl SocketHandler<Rename> for Renames {
+        async fn handle(
+            &self,
+            rename: Rename,
+            cx: &Context,
+            out: &SocketSender,
+        ) -> DomainResult<()> {
+            let id = NoteId::from_uuid(rename.note);
+            self.0.rename(id, NoteTitle::new(rename.title)?, cx).await?;
+            out.send(&serde_json::json!({ "renamed": rename.note }))
+                .await
+        }
+    }
+
+    pub(super) fn routes(
+        routes: Routes<Notes>,
+        notes: &Notes,
+        feed: Arc<dyn EventFeed>,
+    ) -> Routes<Notes> {
+        let reader = notes.clone();
+        routes.socket(
+            "/notes/{id}/socket",
+            Socket::new()
+                .events(
+                    EventStream::of(super::streams::NOTE_EVENTS)
+                        .for_resource("id", move |id: String, cx: Context| {
+                            let notes = reader.clone();
+                            async move { super::streams::note(&notes, id, cx).await }
+                        })
+                        .feed(feed),
+                )
+                .on_message(Renames(notes.clone())),
+        )
+    }
 }
 
 /// The event streams (see the module documentation).
@@ -337,7 +413,7 @@ mod streams {
 
     /// What a note's own stream carries. Only these ever reach the feed: nothing a
     /// client sends names a kind.
-    const NOTE_EVENTS: [&str; 2] = ["note.updated", "note.archived"];
+    pub(super) const NOTE_EVENTS: [&str; 2] = ["note.updated", "note.archived"];
     /// What a scope's stream carries: its notes' creation too.
     const SCOPE_EVENTS: [&str; 3] = ["note.created", "note.updated", "note.archived"];
 
@@ -365,7 +441,7 @@ mod streams {
 
     /// The note as Cedar sees it, read through the use case: `Note::"<id>"`, in its scope.
     /// Its id is the one its events carry as their resource, so the stream follows them.
-    async fn note(notes: &Notes, id: String, cx: Context) -> DomainResult<Resource> {
+    pub(super) async fn note(notes: &Notes, id: String, cx: Context) -> DomainResult<Resource> {
         let id = Uuid::parse_str(&id).map_err(|_| DomainError::not_found())?;
         let note = notes.fetch(NoteId::from_uuid(id), &cx).await?;
         Ok(Resource::new("Note", note.id()).within(Resource::new("Scope", note.scope())))

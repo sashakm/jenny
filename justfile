@@ -954,12 +954,17 @@ test-postgres:
       cargo test -p jenny --features server,persistence,security,grpc --example basic -- \
       a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links \
       a_grpc_method
-  # Event streams (ADR-022): a note changed through the outbox reaches its stream. Alone,
-  # since every server in the process relays from the one outbox table.
+  # Event streams (ADR-022): a note changed through the outbox reaches its SSE stream and
+  # its WebSocket. Each alone, since every server in the process relays from the one
+  # outbox table.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
-      cargo test -p jenny --features server,persistence,security,streams --example basic -- \
-      a_writer_follows
+      cargo test -p jenny --features server,persistence,security,streams,websocket --example basic -- \
+      a_writer_follows_a_notes_changes
+  JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
+  JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
+      cargo test -p jenny --features server,persistence,security,streams,websocket --example basic -- \
+      a_writer_follows_and_renames
 
 # The NATS tests read `JENNY_TEST_NATS_URL` and skip without it (fail, under CI). This
 # gives them one: a disposable NATS with JetStream on a free port, removed on exit. And
@@ -1002,7 +1007,7 @@ test-nats:
   # With `security` too: profiles, scopes and policy links in buckets beside the notes (the security
   # tests only, as for Postgres).
   JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" JENNY__MESSAGING__NAMESPACE="example-sec-$$" \
-      cargo test -p jenny --features server,messaging,security,grpc,streams --example basic -- \
+      cargo test -p jenny --features server,messaging,security,grpc,streams,websocket --example basic -- \
       a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links \
       a_grpc_method a_writer_follows
 

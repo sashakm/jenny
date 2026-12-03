@@ -28,6 +28,10 @@
 // No route grant covers `subscribe`, so a reader may `GET` every note and still follow
 // none: a `Writer` follows the notes of `Scope::"notes"` (`stream-followers`).
 //
+// With `websocket`, a note's socket (`GET /api/notes/{id}/socket`) opens through the same
+// gate and `subscribe` check. Its messages pass no gate: the `rename` use case asks about
+// action `rename` on `Note::"<id>"`, in its scope, for each one (`note-renamers`).
+//
 // And delegation through templates (ADR-025): entities.json puts the notes in
 // `Scope::"shared"` too, where being a member grants nothing by itself. A `Delegate`
 // there links `scope-reader` for a member at `/j/scopes/shared/links`, who may then read
@@ -68,6 +72,9 @@ when { principal in Scope::"notes" && resource in Scope::"notes" };
 
 @id("stream-followers")
 permit (principal in Role::"Writer", action == Action::"subscribe", resource in Scope::"notes");
+
+@id("note-renamers")
+permit (principal in Role::"Writer", action == Action::"rename", resource in Scope::"notes");
 
 @id("scope-admins")
 permit (

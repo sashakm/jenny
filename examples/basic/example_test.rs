@@ -2080,6 +2080,188 @@ async fn a_writer_follows_a_notes_changes_as_server_sent_events() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With `websocket`, a note's socket (ADR-022): the handshake passes the gate and
+/// `subscribe` like the note's SSE stream, its events arrive as text frames, and a rename
+/// sent on it goes through the `rename` use case, which authorizes each message itself.
+/// Under the default environment prefix, so `just test-postgres` and `just test-nats`
+/// run it against their stores too; `test-postgres` runs it apart from the SSE test, as
+/// both servers would relay from the one outbox table.
+#[cfg(all(feature = "security", feature = "websocket"))]
+#[tokio::test]
+async fn a_writer_follows_and_renames_a_note_over_a_websocket() {
+    use sha2::Digest;
+    use tokio_tungstenite::tungstenite::Error as WsError;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let dir = std::env::temp_dir().join(format!("basic-example-socket-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = Uuid::new_v4().simple().to_string();
+    let hashed = |secret: &str| -> String {
+        sha2::Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let store = dir.join("api-keys.json");
+    std::fs::write(
+        &store,
+        json!({
+            hashed("writer-secret"): { "id": format!("writer-{run}"), "roles": ["Writer"] },
+            hashed("reader-secret"): { "id": format!("reader-{run}"), "email": "reader@example.com" },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let policies = policies_section();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "service_name: basic-example\n\
+             server:\n  shutdown_delay_seconds: 0\n\
+             security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             {policies}\
+             applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
+            env!("CARGO_MANIFEST_DIR"),
+            store.display()
+        ),
+    )
+    .unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(config.display().to_string()),
+        ..Default::default()
+    };
+    let source = ConfigSource::load(&args).unwrap();
+    let server_config = source.server_config(&args).unwrap();
+    let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    let parts = crate::build(server).unwrap().bind().await.unwrap();
+    let addr = parts.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+    let client = Client::new();
+
+    let created = client
+        .post(format!("{base}/api/notes"))
+        .header("authorization", "ApiKey writer-secret")
+        .json(&json!({ "title": "Before", "body": "kept" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let id = created.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let open = |key: &str| {
+        let mut request = format!("ws://{addr}/api/notes/{id}/socket")
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        headers.insert("authorization", format!("ApiKey {key}").parse().unwrap());
+        headers.insert("sec-websocket-protocol", "jenny.json".parse().unwrap());
+        tokio_tungstenite::connect_async(request)
+    };
+    let (mut socket, response) = open("writer-secret").await.unwrap();
+    assert_eq!(response.headers()["sec-websocket-protocol"], "jenny.json");
+
+    // A rename through the use case: answered on the socket, and its event follows (with
+    // an outbox, through the relay), in whichever order they arrive.
+    socket_send(&mut socket, json!({ "note": id, "title": "Renamed" })).await;
+    let (mut renamed, mut updated) = (false, false);
+    while !(renamed && updated) {
+        let frame = socket_next(&mut socket).await;
+        if frame["renamed"] == id.as_str() {
+            renamed = true;
+        } else if frame["event"] == "note.updated" {
+            assert_eq!(frame["resource"], id.as_str());
+            assert_eq!(frame["scopes"], json!(["notes"]));
+            updated = true;
+        } else {
+            panic!("unexpected frame {frame}");
+        }
+    }
+    let note = client
+        .get(format!("{base}/api/notes/{id}"))
+        .header("authorization", "ApiKey writer-secret")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        (note["title"].as_str(), note["body"].as_str()),
+        (Some("Renamed"), Some("kept"))
+    );
+
+    // What the use case refuses is answered on the socket, which stays open.
+    socket_send(&mut socket, json!({ "note": id, "title": "  " })).await;
+    assert_eq!(socket_next(&mut socket).await["error"]["status"], 400);
+    socket_send(
+        &mut socket,
+        json!({ "note": Uuid::new_v4(), "title": "Nobody" }),
+    )
+    .await;
+    assert_eq!(socket_next(&mut socket).await["error"]["status"], 404);
+
+    // A reader may `GET` the note and open no socket: `subscribe` is granted on its own.
+    match open("reader-secret").await {
+        Err(WsError::Http(response)) => assert_eq!(response.status(), StatusCode::FORBIDDEN),
+        other => panic!("the reader's handshake: {other:?}"),
+    }
+
+    // The listeners close: so does the socket, with 1001 (going away).
+    handle.shutdown();
+    assert_eq!(socket_next(&mut socket).await, json!({ "closed": 1001 }));
+    serving.await.unwrap().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The next text frame as JSON, or `{ "closed": <code> }`; pings and pongs are skipped.
+#[cfg(all(feature = "security", feature = "websocket"))]
+async fn socket_next<S>(socket: &mut S) -> Value
+where
+    S: futures::Stream<
+            Item = Result<
+                tokio_tungstenite::tungstenite::Message,
+                tokio_tungstenite::tungstenite::Error,
+            >,
+        > + Unpin,
+{
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+            .await
+            .expect("a frame within 10 s")
+            .expect("the socket is open")
+            .unwrap();
+        match frame {
+            Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+            Message::Close(frame) => return json!({ "closed": frame.map(|f| u16::from(f.code)) }),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(all(feature = "security", feature = "websocket"))]
+async fn socket_send<S>(socket: &mut S, message: Value)
+where
+    S: futures::Sink<tokio_tungstenite::tungstenite::Message> + Unpin,
+    S::Error: std::fmt::Debug,
+{
+    use futures::SinkExt;
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::text(
+            message.to_string(),
+        ))
+        .await
+        .unwrap();
+}
+
 /// The protobuf contract of the notes API, as the DTOs derive it and the gRPC service
 /// declares it (ADR-021).
 ///
