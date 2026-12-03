@@ -114,7 +114,7 @@ impl NatsGateway {
 }
 
 /// A message's headers as NATS headers, with the event id doubling as `Nats-Msg-Id`.
-fn nats_headers(msg: &EventMessage) -> async_nats::HeaderMap {
+pub(crate) fn nats_headers(msg: &EventMessage) -> async_nats::HeaderMap {
     let mut headers = async_nats::HeaderMap::new();
     for (name, value) in msg.headers() {
         headers.insert(name.as_str(), value.as_str());

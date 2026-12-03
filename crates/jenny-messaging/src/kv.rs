@@ -69,6 +69,9 @@ pub(crate) struct Inner {
     /// Tells the file watcher to stop; dropped with the last handle, which stops it too.
     stop: watch::Sender<bool>,
     watcher: Mutex<Option<JoinHandle<()>>>,
+    /// How many times the client has connected again after losing the connection, from
+    /// its event callback; what the stream hub's NATS source logs a resubscription on.
+    reconnects: Arc<watch::Sender<u64>>,
 }
 
 /// One bucket, opened — or created — once.
@@ -89,7 +92,11 @@ impl Nats {
     /// `config` — for credentials kept somewhere the configuration cannot name. It runs
     /// before each attempt at the first connection; reconnects reuse what it returned.
     /// It may extend or replace them; the files `config` names are still the only ones
-    /// watched.
+    /// watched. They come with an event callback of jenny's that tells the stream hub
+    /// about reconnects. A hook that sets an `event_callback` of its own, or returns new
+    /// `ConnectOptions` rather than extending the ones it is given (as
+    /// `with_auth_callback` requires), drops it, and the hub then logs no
+    /// resubscription.
     pub fn with_options(
         config: NatsConnectionConfig,
         prefix: impl Into<String>,
@@ -113,6 +120,7 @@ impl Nats {
                 leases: Mutex::new(Vec::new()),
                 stop: watch::Sender::new(false),
                 watcher: Mutex::new(None),
+                reconnects: Arc::new(watch::Sender::new(0)),
             }),
         }
     }
@@ -273,6 +281,25 @@ impl Nats {
     }
 }
 
+/// An event callback counting reconnects into `count`: a `Connected` that follows a
+/// `Disconnected`, so the first connection is not one.
+fn reconnect_counter(
+    count: Arc<watch::Sender<u64>>,
+) -> impl Fn(async_nats::Event) -> std::future::Ready<()> + Send + Sync + 'static {
+    let disconnected = std::sync::atomic::AtomicBool::new(false);
+    move |event| {
+        use std::sync::atomic::Ordering;
+        match event {
+            async_nats::Event::Disconnected => disconnected.store(true, Ordering::SeqCst),
+            async_nats::Event::Connected if disconnected.swap(false, Ordering::SeqCst) => {
+                count.send_modify(|n| *n += 1);
+            }
+            _ => {}
+        }
+        std::future::ready(())
+    }
+}
+
 impl Inner {
     pub(crate) async fn client(&self) -> anyhow::Result<&async_nats::Client> {
         self.client
@@ -281,6 +308,9 @@ impl Inner {
                 let mut options = config
                     .connect_options()
                     .map_err(|e| anyhow::anyhow!("invalid NATS configuration: {e}"))?;
+                // Before the hook, so a callback of its own replaces this one (and the
+                // stream hub then logs no resubscription).
+                options = options.event_callback(reconnect_counter(self.reconnects.clone()));
                 if let Some(hook) = &self.hook {
                     options = hook(options);
                 }
@@ -306,6 +336,11 @@ impl Inner {
                 Ok(client)
             })
             .await
+    }
+
+    /// Changes each time the client connects again after losing the connection.
+    pub(crate) fn reconnects(&self) -> watch::Receiver<u64> {
+        self.reconnects.subscribe()
     }
 
     async fn store<'a>(&self, bucket: &'a Bucket) -> DomainResult<&'a kv::Store> {
@@ -637,6 +672,26 @@ fn stale_write<A: Aggregate>(key: &str, read_at: Version, now: Version) -> Domai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_reconnect_is_a_connect_after_a_disconnect() {
+        use async_nats::Event;
+        let count = Arc::new(watch::Sender::new(0));
+        let callback = reconnect_counter(count.clone());
+        for event in [
+            Event::Connected,
+            Event::Connected,
+            Event::Disconnected,
+            Event::Disconnected,
+            Event::Connected,
+            Event::Draining,
+            Event::Disconnected,
+            Event::Connected,
+        ] {
+            callback(event).await;
+        }
+        assert_eq!(*count.borrow(), 2);
+    }
 
     #[derive(Serialize, Deserialize)]
     struct Note {

@@ -27,7 +27,7 @@ pub const DEFAULT_FEED_CAPACITY: usize = 64;
 /// every subscriber whose request it matches (ADR-022).
 ///
 /// It is the fan-out, without a source of its own: tests publish into it (it is an
-/// [`EventPublisher`] too), and `jenny-messaging`'s `StreamHub` feeds it from the bus.
+/// [`EventPublisher`] too), and `jenny-messaging`'s `StreamHub` feeds it from the bus or from NATS.
 ///
 /// - Subscribers are indexed by event name, then by resource, by scope or as
 ///   unfiltered, so an event costs nothing for subscribers of other kinds, other

@@ -4,6 +4,9 @@
 //! event's name is a constant of the code that raised it; on JetStream, where another
 //! service's publisher wrote the headers, a delivery is labelled with the subject the
 //! handler was bound to instead, which configuration fixes.
+//!
+//! The stream hub's NATS source counts what it drops (`jenny.feed.dropped`), labelled
+//! with the name it subscribed under and a fixed `reason`.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -33,6 +36,29 @@ static FAILURES: LazyLock<Counter> = LazyLock::new(|| {
         .description("Deliveries whose handler failed or could not decode the event")
         .build()
 });
+
+static FEED_DROPPED: LazyLock<Counter> = LazyLock::new(|| {
+    framework::counter("jenny.feed.dropped", "{message}")
+        .description("NATS messages the stream hub dropped, by event name and reason")
+        .build()
+});
+
+/// Why the stream hub's NATS source dropped a message: no usable `event-id`.
+pub(crate) const NO_EVENT_ID: &str = "no_event_id";
+/// Why the stream hub's NATS source dropped a message: no `event-name`.
+pub(crate) const NO_EVENT_NAME: &str = "no_event_name";
+
+/// Count a message the stream hub's NATS source dropped. `event` is the name it was
+/// subscribed under, from the code that asked for the feed, never the message's header.
+pub(crate) fn feed_dropped(event: &str, reason: &'static str) {
+    FEED_DROPPED.add(
+        1,
+        &[
+            ("jenny.event.name", Cow::Owned(event.to_string())),
+            ("reason", Cow::Borrowed(reason)),
+        ],
+    );
+}
 
 fn labels(source: &'static str, event: &str) -> [(&'static str, Cow<'static, str>); 2] {
     [
@@ -114,6 +140,28 @@ mod tests {
             assert_eq!(point.keys(), ["jenny.event.name", "jenny.events.source"]);
             assert_eq!(point.attribute("jenny.events.source"), Some("bus"));
         }
+    }
+
+    #[test]
+    fn a_dropped_feed_message_counts_by_name_and_reason() {
+        let recording = recording();
+        feed_dropped("metrics.dropped", NO_EVENT_ID);
+        feed_dropped("metrics.dropped", NO_EVENT_NAME);
+        let points: Vec<_> = recording
+            .points("jenny.feed.dropped")
+            .into_iter()
+            .filter(|p| p.attribute("jenny.event.name") == Some("metrics.dropped"))
+            .collect();
+        assert_eq!(points.len(), 2);
+        for point in &points {
+            assert_eq!(point.keys(), ["jenny.event.name", "reason"]);
+        }
+        let mut reasons: Vec<_> = points
+            .iter()
+            .filter_map(|p| p.attribute("reason"))
+            .collect();
+        reasons.sort_unstable();
+        assert_eq!(reasons, ["no_event_id", "no_event_name"]);
     }
 
     #[tokio::test]

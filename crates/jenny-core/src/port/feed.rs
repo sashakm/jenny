@@ -5,7 +5,7 @@
 //! an [`EventFeed`] for the events of an explicit list of kinds, about one resource,
 //! within one scope and the scopes below it, or, for a stream declared unscoped, all of
 //! them. The adapters depend on this port only; `jenny-messaging`'s `StreamHub`
-//! implements it over the in-process bus, and
+//! implements it over the in-process bus or, across replicas, NATS, and
 //! [`MemoryFeed`](crate::memory::MemoryFeed) in memory.
 //!
 //! ```
