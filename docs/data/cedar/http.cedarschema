@@ -8,6 +8,15 @@
 // With gRPC (ADR-021), `jenny-server` merges `entity GrpcService in [Resource];` and one
 // action per method (`"/notes.v1.Notes/Get"`) into this schema when it loads: do not
 // declare them here.
+//
+// With event streams (ADR-022, the `streams` feature), it merges action `subscribe`
+// once the service uses `JennyServer::feed`: for `User` and `System` on `Scope`,
+// `Adapter` and the kinds `JennyServer::stream_resource_kinds` lists (the resources
+// stream loaders build, such as `Note`). Do not declare `subscribe` here; declare
+// `Scope` (below) and those kinds. No route grant covers it:
+//
+//   permit (principal in Role::"Writer", action == Action::"subscribe",
+//           resource in Scope::"acme");
 
 // A role may be a member of another role. The hierarchy comes from static entities.
 entity Role in [Role];
