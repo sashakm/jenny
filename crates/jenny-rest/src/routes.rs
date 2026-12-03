@@ -77,6 +77,8 @@ pub struct Routes<S = ()> {
     /// Each template's `GET` and `PUT`, kept beside the router and layered exactly like
     /// it, so that the JSON Patch mode can derive a `PATCH` that calls them.
     replaceable: BTreeMap<String, Replaceable<S>>,
+    /// What was declared wrong, reported by [`RestAdapter::mount`](crate::RestAdapter::mount).
+    errors: Vec<String>,
 }
 
 /// What a route template offers for deriving a `PATCH`.
@@ -112,6 +114,7 @@ where
             endpoints: Vec::new(),
             router: Router::new(),
             replaceable: BTreeMap::new(),
+            errors: Vec::new(),
         }
     }
 
@@ -202,6 +205,50 @@ where
         self
     }
 
+    /// Serve `stream` as Server-Sent Events on a `GET` of `path` (ADR-022, see
+    /// [`crate::events`]), with the `streams` feature.
+    ///
+    /// The route passes the adapter's layers like any other, then the stream's own
+    /// `subscribe` check and limits. It never joins the routes a derived JSON Patch
+    /// `PATCH` calls, and a `PATCH` is not derived for its template.
+    ///
+    /// A stream [`validate`](jenny_core::streams::EventStream::validate) refuses, or a
+    /// resource stream whose parameter is not in `path` as `{param}` (a wildcard
+    /// `{*param}` is not one), makes
+    /// [`RestAdapter::mount`](crate::RestAdapter::mount) fail.
+    #[cfg(feature = "streams")]
+    pub fn events(mut self, path: &str, stream: jenny_core::streams::EventStream) -> Self {
+        let path = normalize_path(path);
+        if let Err(e) = stream.validate() {
+            self.errors.push(format!("the events route `{path}`: {e}"));
+        }
+        if let Some(jenny_core::streams::StreamTarget::Resource { param, .. }) = stream.target()
+            && !path.contains(&format!("{{{param}}}"))
+        {
+            self.errors.push(format!(
+                "the events route `{path}` streams the resource `{{{param}}}`, which its path \
+                 does not name"
+            ));
+        }
+        // Claimed, with no GET kept for a derived PATCH to call.
+        self.replaceable.entry(path.clone()).or_default().claimed = true;
+        self.endpoints.push(Endpoint {
+            method: Method::GET.to_string(),
+            path: path.clone(),
+        });
+        let served = crate::events::Served::new(stream, path.clone());
+        self.router = self.router.route(
+            &path,
+            routing::get(move |request: axum::extract::Request| {
+                crate::events::serve(served.clone(), request)
+            })
+            // axum answers `HEAD` with the `GET` handler, which would open a stream, take
+            // a slot and subscribe only to drop the body.
+            .head(crate::method_not_allowed),
+        );
+        self
+    }
+
     /// Apply a tower [`Layer`](tower::Layer) to the routes declared so far — a stricter
     /// body limit here, an authorization check there.
     ///
@@ -250,6 +297,7 @@ where
             endpoints: self.endpoints,
             router: self.router.with_state(state),
             replaceable,
+            errors: self.errors,
         }
     }
 
@@ -291,6 +339,11 @@ where
 }
 
 impl Routes<()> {
+    /// What was declared wrong, if anything.
+    pub(crate) fn errors(&self) -> &[String] {
+        &self.errors
+    }
+
     /// The templates the JSON Patch mode derives a `PATCH` for: those with both a `GET`
     /// and a `PUT`, and no `PATCH` or raw route of their own.
     pub(crate) fn patchable(&self) -> Vec<String> {

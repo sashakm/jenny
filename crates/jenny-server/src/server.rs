@@ -75,6 +75,9 @@ pub struct JennyServer {
     /// The stream hub, once `feed` built it.
     #[cfg(feature = "messaging")]
     feed: Option<Arc<jenny_messaging::StreamHub>>,
+    /// The resource types resource streams ask `subscribe` about, for the schema.
+    #[cfg(feature = "streams")]
+    stream_resource_kinds: Vec<String>,
     #[cfg(feature = "persistence")]
     postgres: Option<jenny_persistence::Postgres>,
     #[cfg(feature = "messaging")]
@@ -299,6 +302,9 @@ pub struct ServerParts {
     /// Ends the gRPC server streams when the listeners close.
     #[cfg(feature = "grpc")]
     grpc_stop: tokio::sync::watch::Sender<bool>,
+    /// What the event streams share, stopped when the listeners close.
+    #[cfg(feature = "streams")]
+    streams: jenny_core::streams::StreamRuntime,
     shutdown: watch::Sender<bool>,
     shutdown_delay: Duration,
     shutdown_timeout: Duration,
@@ -382,6 +388,8 @@ impl ServerParts {
             grpc,
             #[cfg(feature = "grpc")]
             grpc_stop,
+            #[cfg(feature = "streams")]
+            streams,
             shutdown,
             shutdown_delay,
             shutdown_timeout,
@@ -417,6 +425,8 @@ impl ServerParts {
             // Server streams would hold the drain until its timeout: end them now.
             #[cfg(feature = "grpc")]
             let _ = grpc_stop.send(true);
+            #[cfg(feature = "streams")]
+            streams.stop();
         };
         // gRPC's own listener closes with the API's, and drains beside it.
         let close_listener = futures::FutureExt::shared(Box::pin(close_listener));
@@ -696,6 +706,8 @@ impl JennyServer {
             broker: None,
             #[cfg(feature = "messaging")]
             feed: None,
+            #[cfg(feature = "streams")]
+            stream_resource_kinds: Vec::new(),
             #[cfg(feature = "persistence")]
             postgres: None,
             #[cfg(feature = "messaging")]
@@ -1378,9 +1390,12 @@ impl JennyServer {
     /// stale. Without them, a scope matches itself only
     /// ([`ExactScopes`](jenny_core::port::ExactScopes)).
     ///
-    /// The feed does not authorize. Its queues hold
-    /// [`DEFAULT_FEED_CAPACITY`](jenny_core::memory::DEFAULT_FEED_CAPACITY) events per
-    /// subscriber.
+    /// The feed does not authorize. Its queues hold `server.streams.queue` events per
+    /// subscriber (64 by default).
+    ///
+    /// With `streams`, using it also merges Cedar's `subscribe` action into the
+    /// policies' schema when they have one (see
+    /// [`stream_resource_kinds`](Self::stream_resource_kinds)).
     ///
     /// ```no_run
     /// # use jenny_core::port::{Context, FeedFilter, FeedRequest};
@@ -1422,9 +1437,38 @@ impl JennyServer {
             // scopes attached later are seen as soon as they load.
             hub = hub.with_scope_tree(policies.clone());
         }
-        let hub = Arc::new(hub);
+        let hub = Arc::new(hub.with_capacity(self.config.server.streams.queue));
         self.feed = Some(hub.clone());
         Ok(hub)
+    }
+
+    /// The resource types this service's resource streams ask Cedar's `subscribe` about:
+    /// the kinds its loaders build (`Resource::new("Note", …)`, see
+    /// [`EventStream::for_resource`](jenny_core::streams::EventStream::for_resource)).
+    ///
+    /// Once [`feed`](Self::feed) is used, or this is called, and the policies have a
+    /// schema, `bind` merges the declaration of `subscribe` into it, as it merges gRPC's
+    /// methods. A service whose streams follow an `EventFeed` of its own calls this (with
+    /// no kinds, if its streams are scope or unscoped streams only) to get it. For `User`
+    /// and `System` on `Scope`, `Adapter` and these kinds
+    /// ([`subscribe_schema_fragment_for`](jenny_core::streams::subscribe_schema_fragment_for)).
+    /// Cedar declares an action once, so a service lists its kinds here rather than
+    /// declaring `subscribe` itself; its schema declares the types, and `Scope`.
+    /// Without a schema, nothing needs declaring.
+    ///
+    /// ```no_run
+    /// # fn wire(server: jenny_server::JennyServer) -> jenny_server::JennyServer {
+    /// server.stream_resource_kinds(["Note"])
+    /// # }
+    /// ```
+    #[cfg(feature = "streams")]
+    pub fn stream_resource_kinds(
+        mut self,
+        kinds: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.stream_resource_kinds
+            .extend(kinds.into_iter().map(Into::into));
+        self
     }
 
     /// Subscribe a listener to the in-process bus.
@@ -1535,7 +1579,7 @@ impl JennyServer {
     /// # fn wire(mut server: JennyServer) -> anyhow::Result<()> {
     /// let sessions: Arc<dyn Store<Session>> = match server.nats() {
     ///     Some(nats) => {
-    ///         server.subscribe(nats.gateway("my-notes", "my-notes.>"))?; // events to JetStream
+    ///         server.subscribe(nats.gateway("my-notes", "my-notes.*"))?; // events to JetStream
     ///         Arc::new(nats.kv::<Session>())
     ///     }
     ///     None => Arc::new(Memory::<Session>::new()),
@@ -2060,6 +2104,17 @@ impl JennyServer {
                     .map_err(|e| anyhow::anyhow!("gRPC's Cedar declarations: {e}"))?;
             }
         }
+        // And `subscribe`, once anything follows the feed or a service named its kinds.
+        #[cfg(all(feature = "streams", feature = "security"))]
+        if let Some(policies) = &self.policies
+            && (self.feed.is_some() || !self.stream_resource_kinds.is_empty())
+        {
+            policies
+                .add_schema_fragment(jenny_core::streams::subscribe_schema_fragment_for(
+                    &self.stream_resource_kinds,
+                ))
+                .map_err(|e| anyhow::anyhow!("streams' Cedar declarations: {e}"))?;
+        }
         // Stored scopes are attached before the policies first load, which check that
         // their schema declares `Scope`.
         #[cfg(feature = "security")]
@@ -2118,6 +2173,8 @@ impl JennyServer {
             broker,
             #[cfg(feature = "messaging")]
                 feed: hub,
+            #[cfg(feature = "streams")]
+                stream_resource_kinds: _,
             #[cfg(feature = "persistence")]
             postgres,
             #[cfg(feature = "messaging")]
@@ -2697,6 +2754,19 @@ impl JennyServer {
                 .layer(RequestIdLayer)
         };
         let mut router = finish(api, true);
+        // What every events route shares; stopped when the listeners close.
+        #[cfg(feature = "streams")]
+        let streams = jenny_core::streams::StreamRuntime::new(
+            jenny_core::streams::StreamLimits::new(
+                config.server.streams.max_per_instance,
+                config.server.streams.max_per_principal,
+            ),
+            Duration::from_secs(config.server.streams.heartbeat_seconds),
+        );
+        #[cfg(feature = "streams")]
+        {
+            router = router.layer(axum::Extension(streams.clone()));
+        }
         #[allow(unused_mut)]
         let mut management = management.map(|router| finish(router, false));
         // gRPC goes before every REST layer, so a call is traced and measured once, as
@@ -2809,6 +2879,8 @@ impl JennyServer {
             grpc,
             #[cfg(feature = "grpc")]
             grpc_stop,
+            #[cfg(feature = "streams")]
+            streams,
             shutdown,
             shutdown_delay: Duration::from_secs(config.server.shutdown_delay_seconds),
             shutdown_timeout: Duration::from_secs(config.server.shutdown_timeout_seconds),

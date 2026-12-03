@@ -22,6 +22,12 @@
 // `notes`, or of a scope nested in it, may read the notes (`scope-members`), and an
 // `Admin` manages scopes and their members at `/j/scopes` (`scope-admins`).
 //
+// With `streams`, the notes' event streams (ADR-022): opening one passes the gate like a
+// `GET`, then asks `subscribe` about the note (`GET /api/notes/{id}/events`), which is in
+// `Scope::"notes"`, or about the scope a client names (`GET /api/notes/events?scope=…`).
+// No route grant covers `subscribe`, so a reader may `GET` every note and still follow
+// none: a `Writer` follows the notes of `Scope::"notes"` (`stream-followers`).
+//
 // And delegation through templates (ADR-025): entities.json puts the notes in
 // `Scope::"shared"` too, where being a member grants nothing by itself. A `Delegate`
 // there links `scope-reader` for a member at `/j/scopes/shared/links`, who may then read
@@ -59,6 +65,9 @@ when { principal has department && principal.department == "editorial" };
 @id("scope-members")
 permit (principal, action == Action::"GET", resource in Adapter::"urn:my-notes")
 when { principal in Scope::"notes" && resource in Scope::"notes" };
+
+@id("stream-followers")
+permit (principal in Role::"Writer", action == Action::"subscribe", resource in Scope::"notes");
 
 @id("scope-admins")
 permit (

@@ -28,6 +28,15 @@ server:
   #   address: "[::]:50051"
   # endpoints:
   #   grpc_reflection: { enabled: true }
+  # With the `streams` feature, the notes' event streams (ADR-022, see main.rs). With
+  # `source: bus` a stream sees only this replica's events; `{ nats: { stream: NOTES } }`
+  # shows every replica's, through the gateway, on a NATS that requires authentication.
+  # streams:
+  #   heartbeat_seconds: 15
+  #   max_per_instance: 1000
+  #   max_per_principal: 10
+  #   queue: 64
+  #   source: bus
 telemetry:
   logs:
     stdout: { format: pretty, level: info }  # pretty | compact | json; RUST_LOG replaces the level

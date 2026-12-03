@@ -34,6 +34,19 @@ server:
   # shutdown_delay_seconds: 5
   # Then wait at most this long for in-flight requests and scheduled runs.
   # shutdown_timeout_seconds: 30
+  # With jenny's `streams` feature: event streams (`Routes::events`, Server-Sent Events,
+  # ADR-022). Past either limit a stream is refused (429); one whose queue fills ends,
+  # and its client reconnects; streams end when the listener closes at shutdown.
+  # `source: bus` streams this replica's events only. `{ nats: { stream: … } }` streams
+  # every replica's, what your NatsGateway forwards to that stream, but only from a
+  # NATS that requires authentication (the dev NATS does, unless the project was
+  # generated with `--no-dev-tls`); the service refuses to start otherwise.
+  # streams:
+  #   heartbeat_seconds: 15     # an SSE comment line on an idle stream
+  #   max_per_instance: 1000
+  #   max_per_principal: 10
+  #   queue: 64                 # events held per stream
+  #   source: bus               # or { nats: { stream: EVENTS } }
 {{#if dev_tls}}
   # The dev environment (compose.yaml's `app`) sets these through the environment, with
   # the dev CA's certificates, renewed hourly and reloaded:

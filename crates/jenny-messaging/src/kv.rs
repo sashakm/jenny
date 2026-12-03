@@ -46,7 +46,7 @@ use crate::rotation::Watcher;
 /// # async fn wire() -> anyhow::Result<()> {
 /// let nats = Nats::new(NatsConnectionConfig::new("nats://localhost:4222"), "my-notes");
 /// let sessions = nats.kv::<Session>();          // bucket `my-notes-session`
-/// let events = nats.gateway("my-notes", "my-notes.>"); // the same connection
+/// let events = nats.gateway("my-notes", "my-notes.*"); // the same connection
 /// nats.prepare().await?;                        // the runtime does this before serving
 /// # Ok(()) }
 /// ```

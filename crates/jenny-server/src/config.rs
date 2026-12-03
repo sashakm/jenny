@@ -48,8 +48,12 @@
 //!         password: s3cret
 //!     swagger: { enabled: true }   # off by default; follows `openapi`
 //!     public_status: { enabled: true, listener: api, path: /status }
-//!   streams:              # with `messaging`: where the stream hub's events come from
-//!     source: bus         # the default; or { nats: { stream: NOTES } } (StreamsConfig)
+//!   streams:              # with `messaging` (StreamsConfig): event streams, ADR-022
+//!     heartbeat_seconds: 15       # an SSE comment line on an idle stream
+//!     max_per_instance: 1000      # open streams; past either limit, 429
+//!     max_per_principal: 10
+//!     queue: 64                   # events held per stream; one that falls behind ends
+//!     source: bus         # the default; or { nats: { stream: NOTES } }
 //! telemetry:
 //!   logs:                       # service_name and service_version default to the above
 //!     stdout: { format: pretty, level: info }   # pretty | compact | json; RUST_LOG wins
@@ -439,38 +443,78 @@ pub struct GrpcConfig {
     pub max_message_size: Option<usize>,
 }
 
-/// `server.streams`: where the stream hub behind
-/// [`JennyServer::feed`](crate::JennyServer::feed) gets its events (ADR-022), with the
-/// `messaging` feature.
+/// `server.streams` (ADR-022), with the `messaging` feature: where the stream hub behind
+/// [`JennyServer::feed`](crate::JennyServer::feed) gets its events, and, with
+/// `streams`, the runtime every event stream shares (`jenny_core::streams`).
 ///
 /// ```yaml
 /// server:
 ///   streams:
+///     heartbeat_seconds: 15           # an SSE comment line on an idle stream
+///     max_per_instance: 1000          # open streams on this instance; past it, 429
+///     max_per_principal: 10           # open streams of one principal on it; past it, 429
+///     queue: 64                       # events held per stream; a stream that falls behind ends
 ///     source: bus                     # the default: this replica's events only
 ///     # source: { nats: { stream: NOTES } }   # every replica's, through the gateway
 /// ```
 ///
-/// - **`bus`**: the in-process bus. A stream sees the events of the replica its client is
-///   connected to and no other: enough for one replica and for development, and the
-///   first thing that goes wrong behind a load balancer.
-/// - **`nats`**: a plain NATS subscription per replica on what the service's
-///   [`NatsGateway`](jenny_messaging::nats::NatsGateway) publishes to `stream`
-///   (`<stream>.<namespace>.<event name>`), and nothing from the bus. Every replica sees
-///   every event the gateway forwards, its own included, once per publish; a kind the
-///   gateway does not forward is never streamed, so its subscription must cover the
-///   streamed kinds.
+/// - **`heartbeat_seconds`**, **`max_per_instance`**, **`max_per_principal`**: the
+///   heartbeat interval and the open-stream limits (`jenny_core::streams::StreamLimits`),
+///   shared by every stream the server serves. A stream past a limit is refused before
+///   it opens: `429` problem JSON. Each must be at least 1.
+/// - **`queue`**: the bounded queue each feed subscriber gets
+///   ([`StreamHub::with_capacity`](jenny_messaging::StreamHub::with_capacity)). A stream
+///   whose queue fills is ended, never buffered without bound; the client reconnects.
+/// - **`source: bus`**: the in-process bus. A stream sees the events of the replica its
+///   client is connected to and no other: enough for one replica and for development,
+///   and the first thing that goes wrong behind a load balancer.
+/// - **`source: { nats: { stream } }`**: a plain NATS subscription per replica on what
+///   the service's [`NatsGateway`](jenny_messaging::nats::NatsGateway) publishes to
+///   `stream` (`<stream>.<namespace>.<event name>`), and nothing from the bus. Every
+///   replica sees every event the gateway forwards, its own included, once per publish;
+///   a kind the gateway does not forward is never streamed, so its subscription must
+///   cover the streamed kinds.
 ///   The gateway forwards concurrently, so the order may differ from the order the
 ///   events were raised in. Delivery is at most once: what is published while a replica
 ///   is disconnected is not streamed there. It needs `messaging.nats.url`, and a NATS server that requires
 ///   authentication (`event-resource` and `event-scopes` decide which tenant sees an
 ///   event, ADR-006): without it, `bind` fails naming this key.
+///
+/// Streams end when the listeners close after `shutdown_delay_seconds`; the drain does
+/// not wait for them.
 #[cfg(feature = "messaging")]
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct StreamsConfig {
     /// `bus` (the default) or `{ nats: { stream: <name> } }`.
     pub source: StreamSource,
+    /// Seconds between heartbeats on an idle stream, 1 to 3600. Defaults to 15.
+    pub heartbeat_seconds: u64,
+    /// Streams open at once on this instance. Defaults to 1000.
+    pub max_per_instance: usize,
+    /// Streams one principal may have open at once on this instance. Defaults to 10.
+    pub max_per_principal: usize,
+    /// Events each feed subscriber may hold. Defaults to 64.
+    pub queue: usize,
+}
+
+/// The longest `server.streams.heartbeat_seconds`: an hour, far beyond any proxy's idle
+/// timeout, and far from overflowing a deadline.
+#[cfg(feature = "messaging")]
+const MAX_HEARTBEAT_SECONDS: u64 = 3600;
+
+#[cfg(feature = "messaging")]
+impl Default for StreamsConfig {
+    fn default() -> Self {
+        Self {
+            source: StreamSource::default(),
+            heartbeat_seconds: 15,
+            max_per_instance: 1000,
+            max_per_principal: 10,
+            queue: jenny_core::memory::DEFAULT_FEED_CAPACITY,
+        }
+    }
 }
 
 /// `server.streams.source`. See [`StreamsConfig`].
@@ -492,8 +536,23 @@ pub enum StreamSource {
 #[cfg(feature = "messaging")]
 impl StreamsConfig {
     /// Fails on a `nats` stream that is empty or holds a wildcard, whitespace or an
-    /// empty token, which would subscribe to something other than the gateway's subjects.
+    /// empty token, which would subscribe to something other than the gateway's subjects,
+    /// on a limit or queue of 0, and on a heartbeat outside 1 to 3600 seconds.
     pub fn validate(&self) -> anyhow::Result<()> {
+        if !(1..=MAX_HEARTBEAT_SECONDS).contains(&self.heartbeat_seconds) {
+            anyhow::bail!(
+                "`server.streams.heartbeat_seconds` must be between 1 and {MAX_HEARTBEAT_SECONDS}"
+            );
+        }
+        for (key, value) in [
+            ("max_per_instance", self.max_per_instance),
+            ("max_per_principal", self.max_per_principal),
+            ("queue", self.queue),
+        ] {
+            if value == 0 {
+                anyhow::bail!("`server.streams.{key}` must be at least 1");
+            }
+        }
         if let StreamSource::Nats { stream } = &self.source {
             let bad = stream.is_empty()
                 || stream.split('.').any(|token| {
@@ -1148,6 +1207,52 @@ mod tests {
             let err = format!("{:#}", streams(yaml).unwrap_err());
             assert!(err.contains(says), "{yaml}: {err}");
         }
+    }
+
+    #[cfg(feature = "messaging")]
+    #[test]
+    fn the_stream_runtime_has_defaults_and_refuses_zero() {
+        let defaults = streams("{}").unwrap();
+        assert_eq!(
+            (
+                defaults.heartbeat_seconds,
+                defaults.max_per_instance,
+                defaults.max_per_principal,
+                defaults.queue
+            ),
+            (15, 1000, 10, 64)
+        );
+        let set = streams(
+            "server: { streams: { heartbeat_seconds: 5, max_per_instance: 20, \
+             max_per_principal: 2, queue: 8 } }",
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                set.heartbeat_seconds,
+                set.max_per_instance,
+                set.max_per_principal,
+                set.queue
+            ),
+            (5, 20, 2, 8)
+        );
+        for key in [
+            "heartbeat_seconds",
+            "max_per_instance",
+            "max_per_principal",
+            "queue",
+        ] {
+            let err = format!(
+                "{:#}",
+                streams(&format!("server: {{ streams: {{ {key}: 0 }} }}")).unwrap_err()
+            );
+            assert!(err.contains(&format!("server.streams.{key}")), "{err}");
+        }
+        let err = format!(
+            "{:#}",
+            streams("server: { streams: { heartbeat_seconds: 3601 } }").unwrap_err()
+        );
+        assert!(err.contains("between 1 and 3600"), "{err}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # ADR-022: Streaming with Server-Sent Events, WebSocket and gRPC
 
-**Status:** Accepted — partly implemented: the event feed by #51 and its NATS source by #109; SSE streams to be built by #52, WebSocket by #53, the live resource over SSE by #54, gRPC streams by #110
+**Status:** Accepted — partly implemented: the event feed by #51, its NATS source by #109, SSE streams and the shared runtime (`jenny_core::streams`) by #52; WebSocket to be built by #53, the live resource over SSE by #54, gRPC streams by #110
 **Date:** 2026-11-20 (accepted 2026-12-02)
 
 ## Context
@@ -193,7 +193,11 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
      and sees every tenant.
    A route grant does not cover `subscribe`, so a policy must grant it, in the scopes'
    terms (`resource in Scope::"acme"`). `jenny-server` merges the action into the
-   service's Cedar schema, as it merges gRPC's methods (`add_schema_fragment`). A
+   service's Cedar schema, as it merges gRPC's methods (`add_schema_fragment`), once the
+   service uses the feed: for `User` and `System` on `Scope`, `Adapter` and the kinds
+   its loaders build. Cedar declares an action's `appliesTo` once, so a service lists
+   those kinds (`JennyServer::stream_resource_kinds`) rather than declaring `subscribe`
+   itself, and its schema declares `Scope` (as built by #52). A
    refused check answers `403` problem JSON, or `PERMISSION_DENIED`. After opening, a
    stream filters by kind, resource and scope. Per-event Cedar checks are not built.
    WebSocket messages after the handshake are authorized by the use case, with the
@@ -207,7 +211,9 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    `UNAUTHENTICATED`. The client reconnects with a fresh credential.
 8. **Resuming.** No replay. On an event stream, a request carrying `Last-Event-ID` (or,
    over gRPC, a `last_event_id`) first receives a `reset` event, then new events only,
-   and the client re-reads. The live resource resumes by version instead (11).
+   and the client re-reads. Over SSE its data is `{}`: `EventSource` dispatches no event
+   without a `data` line, and axum writes none for empty data. The live resource resumes
+   by version instead (11).
 9. **Frames.** `Sec-WebSocket-Protocol` selects the WebSocket encoding. `jenny.json`
    (text frames, JSON) is built. `jenny.proto` (binary protobuf, ADR-021) is reserved. A
    handshake that names no subprotocol gets JSON, and one that names only unknown
@@ -221,7 +227,10 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
     section sets the heartbeat interval, the open-stream limits per instance and per
     principal, shared by SSE, WebSocket and a service's gRPC streams (exceeding either
     answers `429` problem JSON, or `RESOURCE_EXHAUSTED`), the queue size for each feed
-    subscriber, and the source (3); only `source` is built (#109), the rest comes with #52. The framework's own gRPC streams (`grpc_health`'s
+    subscriber, and the source (3): `heartbeat_seconds` (15), `max_per_instance` (1000),
+    `max_per_principal` (10), `queue` (64) and `source`, built by #52 and #109; the
+    runtime is `jenny_core::streams`' `StreamRuntime`, which `jenny-server` hands to every
+    request and stops when the listeners close. The framework's own gRPC streams (`grpc_health`'s
     `Watch`, reflection) are not counted, nor ended at expiry: they are not the
     service's. A feed subscriber whose queue is full is disconnected and counted
     (ADR-026), never buffered without bound.
