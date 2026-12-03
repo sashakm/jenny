@@ -48,6 +48,8 @@
 //!         password: s3cret
 //!     swagger: { enabled: true }   # off by default; follows `openapi`
 //!     public_status: { enabled: true, listener: api, path: /status }
+//!   streams:              # with `messaging`: where the stream hub's events come from
+//!     source: bus         # the default; or { nats: { stream: NOTES } } (StreamsConfig)
 //! telemetry:
 //!   logs:                       # service_name and service_version default to the above
 //!     stdout: { format: pretty, level: info }   # pretty | compact | json; RUST_LOG wins
@@ -235,6 +237,10 @@ pub struct HttpConfig {
     /// message size limit. Unset, gRPC shares [`address`](Self::address).
     #[cfg(feature = "grpc")]
     pub grpc: GrpcConfig,
+    /// Where the stream hub gets its events (ADR-022), with the `messaging` feature: this
+    /// replica's bus (the default) or, across replicas, NATS. See [`StreamsConfig`].
+    #[cfg(feature = "messaging")]
+    pub streams: StreamsConfig,
     /// After `SIGTERM` (or `SIGINT`, or [`ServerHandle::shutdown`]), how long to keep
     /// accepting requests while `/health/ready` already reports the server as stopping.
     ///
@@ -264,6 +270,8 @@ impl Default for HttpConfig {
             endpoints: EndpointsConfig::default(),
             #[cfg(feature = "grpc")]
             grpc: GrpcConfig::default(),
+            #[cfg(feature = "messaging")]
+            streams: StreamsConfig::default(),
             shutdown_delay_seconds: 0,
             shutdown_timeout_seconds: DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
         }
@@ -429,6 +437,81 @@ pub struct GrpcConfig {
     /// The largest request message accepted, in bytes; a larger one is
     /// `RESOURCE_EXHAUSTED`. Defaults to [`HttpConfig::body_limit`].
     pub max_message_size: Option<usize>,
+}
+
+/// `server.streams`: where the stream hub behind
+/// [`JennyServer::feed`](crate::JennyServer::feed) gets its events (ADR-022), with the
+/// `messaging` feature.
+///
+/// ```yaml
+/// server:
+///   streams:
+///     source: bus                     # the default: this replica's events only
+///     # source: { nats: { stream: NOTES } }   # every replica's, through the gateway
+/// ```
+///
+/// - **`bus`**: the in-process bus. A stream sees the events of the replica its client is
+///   connected to and no other: enough for one replica and for development, and the
+///   first thing that goes wrong behind a load balancer.
+/// - **`nats`**: a plain NATS subscription per replica on what the service's
+///   [`NatsGateway`](jenny_messaging::nats::NatsGateway) publishes to `stream`
+///   (`<stream>.<namespace>.<event name>`), and nothing from the bus. Every replica sees
+///   every event the gateway forwards, its own included, once per publish; a kind the
+///   gateway does not forward is never streamed, so its subscription must cover the
+///   streamed kinds.
+///   The gateway forwards concurrently, so the order may differ from the order the
+///   events were raised in. Delivery is at most once: what is published while a replica
+///   is disconnected is not streamed there. It needs `messaging.nats.url`, and a NATS server that requires
+///   authentication (`event-resource` and `event-scopes` decide which tenant sees an
+///   event, ADR-006): without it, `bind` fails naming this key.
+#[cfg(feature = "messaging")]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct StreamsConfig {
+    /// `bus` (the default) or `{ nats: { stream: <name> } }`.
+    pub source: StreamSource,
+}
+
+/// `server.streams.source`. See [`StreamsConfig`].
+#[cfg(feature = "messaging")]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum StreamSource {
+    /// The in-process bus: this replica's events only.
+    #[default]
+    Bus,
+    /// What the service's gateway forwards to NATS, on every replica.
+    Nats {
+        /// The `stream` the service's `NatsGateway` publishes to.
+        stream: String,
+    },
+}
+
+#[cfg(feature = "messaging")]
+impl StreamsConfig {
+    /// Fails on a `nats` stream that is empty or holds a wildcard, whitespace or an
+    /// empty token, which would subscribe to something other than the gateway's subjects.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if let StreamSource::Nats { stream } = &self.source {
+            let bad = stream.is_empty()
+                || stream.split('.').any(|token| {
+                    token.is_empty()
+                        || token == "*"
+                        || token == ">"
+                        || token
+                            .chars()
+                            .any(|c| c.is_whitespace() || c == '*' || c == '>')
+                });
+            if bad {
+                anyhow::bail!(
+                    "`server.streams.source`: `{stream}` is not a NATS stream subject prefix"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Which listener an endpoint group is served on.
@@ -984,6 +1067,8 @@ impl ConfigSource {
             .inbound
             .validate()
             .map_err(|e| anyhow::anyhow!("invalid `messaging.inbound` configuration: {e}"))?;
+        #[cfg(feature = "messaging")]
+        config.server.streams.validate()?;
         if let Some(address) = &args.address {
             config.server.address = address.clone();
         }
@@ -1005,6 +1090,64 @@ mod tests {
         file.write_all(content.as_bytes()).unwrap();
         file.flush().unwrap();
         file
+    }
+
+    #[cfg(feature = "messaging")]
+    fn streams(yaml: &str) -> anyhow::Result<StreamsConfig> {
+        let file = write_yaml(yaml);
+        let args = ServerArgs {
+            env_prefix: Some("JENNY_TEST_STREAMS_NONE".into()),
+            config_path: Some(file.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        Ok(ConfigSource::load(&args)?
+            .server_config(&args)?
+            .server
+            .streams)
+    }
+
+    #[cfg(feature = "messaging")]
+    #[test]
+    fn the_stream_source_is_the_bus_unless_it_names_the_gateways_nats_stream() {
+        assert_eq!(streams("{}").unwrap().source, StreamSource::Bus);
+        assert_eq!(
+            streams("server: { streams: { source: bus } }")
+                .unwrap()
+                .source,
+            StreamSource::Bus
+        );
+        assert_eq!(
+            streams("server: { streams: { source: { nats: { stream: NOTES.v1 } } } }")
+                .unwrap()
+                .source,
+            StreamSource::Nats {
+                stream: "NOTES.v1".into()
+            }
+        );
+        for (yaml, says) in [
+            ("server: { streams: { sauce: bus } }", "sauce"),
+            ("server: { streams: { source: kafka } }", "kafka"),
+            (
+                "server: { streams: { source: { nats: { stream: N, durable: x } } } }",
+                "durable",
+            ),
+            ("server: { streams: { source: { nats: {} } } }", "stream"),
+            (
+                "server: { streams: { source: { nats: { stream: \"N.>\" } } } }",
+                "server.streams.source",
+            ),
+            (
+                "server: { streams: { source: { nats: { stream: \"A..B\" } } } }",
+                "server.streams.source",
+            ),
+            (
+                "server: { streams: { source: { nats: { stream: \"\" } } } }",
+                "server.streams.source",
+            ),
+        ] {
+            let err = format!("{:#}", streams(yaml).unwrap_err());
+            assert!(err.contains(says), "{yaml}: {err}");
+        }
     }
 
     #[test]

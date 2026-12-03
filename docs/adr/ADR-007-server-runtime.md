@@ -101,8 +101,8 @@ On a signal or `ServerHandle::shutdown`:
    began; they finish the messages they are handling, beside the requests (ADR-006).
 4. All of them are bounded together by `server.shutdown_timeout_seconds` (default `30`, what
    Kubernetes waits before `SIGKILL`); what is still running then is abandoned.
-5. The outbox relay, the broker (draining its listeners), the NATS connection and the
-   Postgres pool stop, in that order. With `server.management`, the management listener
+5. The outbox relay, the broker (draining its listeners), the stream hub's NATS
+   subscriptions, the NATS connection and the Postgres pool stop, in that order. With `server.management`, the management listener
    closes after them, so readiness reports `stopping` throughout (ADR-020). Then
    telemetry flushes.
 

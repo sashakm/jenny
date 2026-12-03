@@ -131,6 +131,9 @@ pub use config::{
 #[cfg(feature = "security")]
 #[doc(inline)]
 pub use config::{IdentityConfig, SecurityConfig};
+#[cfg(feature = "messaging")]
+#[doc(inline)]
+pub use config::{StreamSource, StreamsConfig};
 pub use context::ServerContext;
 pub use health::{CheckReport, FRAMEWORK_VERSION, HealthCheck, HealthRegistry, Reachable};
 #[cfg(feature = "telemetry-prometheus")]

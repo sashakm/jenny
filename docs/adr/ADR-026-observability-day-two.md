@@ -1,6 +1,6 @@
 # ADR-026: Observability for Day 2 — Meters, Instrumentation, Log Modes
 
-**Status:** Accepted — built, except exemplars and the stream rows (ADR-022); the gRPC rows built by #18 (ADR-021)
+**Status:** Accepted — built, except exemplars and the stream rows (ADR-022) other than `jenny.feed.dropped` (#109); the gRPC rows built by #18 (ADR-021)
 **Date:** 2026-11-20
 
 ## Context

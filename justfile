@@ -985,6 +985,7 @@ test-nats:
   cargo test -p jenny-messaging --test kv_test --test tls_test --test inbound_test --test lease_test --test stream_test
   cargo test -p jenny-server --features messaging --lib -- nats buckets handler
   cargo test -p jenny-server --features messaging,telemetry-otlp --test trace_context
+  cargo test -p jenny-server --features messaging --test streams
   cargo test -p jenny-server --features security,messaging --test revocation -- nats
   cargo test -p jenny-server --features security,messaging --test scopes -- nats
   # The example's end-to-end suite, with its notes in a NATS bucket.
