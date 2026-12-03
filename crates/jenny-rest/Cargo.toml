@@ -42,7 +42,8 @@ openapi = ["dep:utoipa"]
 # `Body` also reads and writes binary protobuf (`application/protobuf`), and needs its
 # types to be protobuf messages, which `#[derive(Dto)]` makes them (ADR-021).
 protobuf = ["jenny-core/protobuf"]
-# Event streams as Server-Sent Events (`Routes::events`, ADR-022), on the core's
+# Event streams and live resources as Server-Sent Events (`Routes::events`,
+# `Routes::changes`, ADR-022), on the core's
 # `jenny_core::streams` runtime and `EventFeed` port.
 streams = ["dep:futures"]
 # WebSocket routes (`Routes::socket`, ADR-022): a handshake authorized like an events

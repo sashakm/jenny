@@ -1880,6 +1880,16 @@ async fn a_delegate_links_a_template_for_a_member_who_can_then_read() {
 /// (comment lines) are skipped.
 #[cfg(all(feature = "security", feature = "streams"))]
 async fn next_event(response: &mut reqwest::Response, buffer: &mut String) -> (String, Value) {
+    let (_, event, data) = next_frame(response, buffer).await;
+    (event, data)
+}
+
+/// [`next_event`], with the event's `id` when it has one.
+#[cfg(all(feature = "security", feature = "streams"))]
+async fn next_frame(
+    response: &mut reqwest::Response,
+    buffer: &mut String,
+) -> (Option<String>, String, Value) {
     loop {
         while let Some(end) = buffer.find("\n\n") {
             let frame: String = buffer.drain(..end + 2).collect();
@@ -1891,7 +1901,11 @@ async fn next_event(response: &mut reqwest::Response, buffer: &mut String) -> (S
             };
             if let Some(event) = field("event") {
                 let data = field("data").unwrap_or_default();
-                return (event, serde_json::from_str(&data).unwrap_or(Value::Null));
+                return (
+                    field("id"),
+                    event,
+                    serde_json::from_str(&data).unwrap_or(Value::Null),
+                );
             }
         }
         let chunk = tokio::time::timeout(std::time::Duration::from_secs(10), response.chunk())
@@ -1903,9 +1917,9 @@ async fn next_event(response: &mut reqwest::Response, buffer: &mut String) -> (S
     }
 }
 
-/// With `streams`, a note's changes and a scope's notes as Server-Sent Events (ADR-022):
-/// a `Writer` may follow them (`stream-followers`), a reader who may `GET` every note
-/// may not, since no route grant covers `subscribe`. Under the default environment
+/// With `streams`, a note's changes and a scope's notes as Server-Sent Events (ADR-022),
+/// and a live note's patches: a `Writer` may follow them (`stream-followers`), a reader
+/// who may `GET` every note may not, since no route grant covers `subscribe`. Under the default environment
 /// prefix, so `just test-postgres` runs it with the notes in Postgres and their events
 /// through the outbox.
 #[cfg(all(feature = "security", feature = "streams"))]
@@ -2073,10 +2087,67 @@ async fn a_writer_follows_a_notes_changes_as_server_sent_events() {
         assert_eq!(refused.status(), expected, "{path}");
     }
 
+    // A live note: read it, follow its patches from that version on, apply each to the
+    // copy read, and it is the note as it is now.
+    let live = create("Live").await;
+    let read = as_(
+        client.get(format!("{base}/api/notes/{live}")),
+        "writer-secret",
+    )
+    .send()
+    .await
+    .unwrap();
+    let since = read.headers()["etag"]
+        .to_str()
+        .unwrap()
+        .trim_matches('"')
+        .to_string();
+    let mut copy: Value = read.json().await.unwrap();
+    let mut changes = follow(
+        &format!("/notes/{live}/changes?since={since}"),
+        "writer-secret",
+    )
+    .await
+    .unwrap();
+    assert_eq!(changes.status(), StatusCode::OK);
+    let edited = as_(
+        client.put(format!("{base}/api/notes/{live}")),
+        "writer-secret",
+    )
+    .json(&json!({ "title": "Live, edited", "body": "and a body" }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(edited.status(), StatusCode::NO_CONTENT);
+    let (version, event, operations) = next_frame(&mut changes, &mut String::new()).await;
+    assert_eq!((version.as_deref(), event.as_str()), (Some("2"), "patch"));
+    let operations: json_patch::Patch = serde_json::from_value(operations).unwrap();
+    json_patch::patch(&mut copy, &operations).unwrap();
+    let now = as_(
+        client.get(format!("{base}/api/notes/{live}")),
+        "writer-secret",
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(now.headers()["etag"], "\"2\"");
+    assert_eq!(copy, now.json::<Value>().await.unwrap());
+    // A copy read before that is told to re-read.
+    let mut behind = follow(&format!("/notes/{live}/changes?since=1"), "writer-secret")
+        .await
+        .unwrap();
+    let (_, event, data) = next_frame(&mut behind, &mut String::new()).await;
+    assert_eq!((event.as_str(), data), ("reset", json!({ "version": 2 })));
+    // The reader may read it, and not follow it.
+    let refused = follow(&format!("/notes/{live}/changes"), "reader-secret")
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
     // Open streams do not hold the shutdown: they end when the listeners close.
     handle.shutdown();
     serving.await.unwrap().unwrap();
-    drop((note, scope, resumed));
+    drop((note, scope, resumed, changes, behind));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

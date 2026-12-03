@@ -121,19 +121,27 @@ pub(crate) async fn serve(served: Arc<Served>, request: Request) -> Response {
         Err(refused) => return refused,
     };
 
-    let open = metrics.opened();
-    let reset = parts.headers.contains_key(LAST_EVENT_ID);
-    let events = events(State {
-        feed,
-        reset,
-        expiry: Box::pin(until_expiry(&cx)),
-        stopped: Box::pin(runtime.stopped()),
-        metrics,
-        _open: open,
-        _slot: slot,
-    });
-    Sse::new(events)
-        .keep_alive(KeepAlive::new().interval(runtime.heartbeat()))
+    let reset = parts
+        .headers
+        .contains_key(LAST_EVENT_ID)
+        // `{}` rather than no data: `EventSource` never dispatches an event without a
+        // `data` line, and axum writes none for empty data.
+        .then(|| Event::default().event("reset").data("{}"));
+    respond(
+        State::open(feed, reset, &cx, &runtime, metrics, slot),
+        event,
+    )
+}
+
+/// The SSE response streaming `state` as `convert` turns each item into an event, with
+/// the runtime's heartbeat.
+pub(crate) fn respond<C>(state: State, convert: C) -> Response
+where
+    C: FnMut(FeedItem) -> Option<Event> + Send + 'static,
+{
+    let heartbeat = state.heartbeat;
+    Sse::new(events(state, convert))
+        .keep_alive(KeepAlive::new().interval(heartbeat))
         .into_response()
 }
 
@@ -179,31 +187,13 @@ pub(crate) async fn admit(
     metrics: &StreamMetrics,
 ) -> Result<(Option<Feed>, StreamSlot), Response> {
     let mut filter = None;
+    let mut subscription = None;
     if let Some(stream) = stream {
-        let (subscription, wanted) = target(stream, parts, cx).await?;
-        if let Err(e) = authorize_subscription(cx, subscription).await {
-            // A refusal by the policies; a request without a principal (401) is not one.
-            if matches!(e, DomainError::Forbidden { .. }) {
-                metrics.refused(Refusal::Forbidden);
-            }
-            return Err(Problem::from(e).into_response());
-        }
+        let (target, wanted) = target(stream, parts, cx).await?;
+        subscription = Some(target);
         filter = Some(wanted);
     }
-    let Some(principal) = cx.principal() else {
-        // authorize_subscription refuses an anonymous request already; a socket without
-        // an event stream gets here. Its slot is counted per principal.
-        return Err(Problem::unauthenticated("no authenticated principal").into_response());
-    };
-    let slot = match runtime.limits().acquire(principal) {
-        Ok(slot) => slot,
-        Err(e) => {
-            metrics.refused(Refusal::Limit);
-            return Err(Problem::from_status(StatusCode::TOO_MANY_REQUESTS)
-                .with_detail(e.to_string())
-                .into_response());
-        }
-    };
+    let slot = hold(subscription, cx, runtime, metrics).await?;
     let feed = match (stream, filter) {
         (Some(stream), Some(filter)) => match stream.subscribe(filter, cx).await {
             Ok(feed) => Some(feed),
@@ -212,6 +202,42 @@ pub(crate) async fn admit(
         _ => None,
     };
     Ok((feed, slot))
+}
+
+/// The steps of opening a stream between its target and its feed: the `subscribe` check
+/// on `subscription` when there is one (`403`), an authenticated principal (`401`), then
+/// a slot within the limits (`429`).
+// The refusal is the response itself, built once per stream.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn hold(
+    subscription: Option<SubscriptionTarget>,
+    cx: &Context,
+    runtime: &StreamRuntime,
+    metrics: &StreamMetrics,
+) -> Result<StreamSlot, Response> {
+    if let Some(subscription) = subscription
+        && let Err(e) = authorize_subscription(cx, subscription).await
+    {
+        // A refusal by the policies; a request without a principal (401) is not one.
+        if matches!(e, DomainError::Forbidden { .. }) {
+            metrics.refused(Refusal::Forbidden);
+        }
+        return Err(Problem::from(e).into_response());
+    }
+    let Some(principal) = cx.principal() else {
+        // authorize_subscription refuses an anonymous request already; a socket without
+        // an event stream gets here. Its slot is counted per principal.
+        return Err(Problem::unauthenticated("no authenticated principal").into_response());
+    };
+    match runtime.limits().acquire(principal) {
+        Ok(slot) => Ok(slot),
+        Err(e) => {
+            metrics.refused(Refusal::Limit);
+            Err(Problem::from_status(StatusCode::TOO_MANY_REQUESTS)
+                .with_detail(e.to_string())
+                .into_response())
+        }
+    }
 }
 
 /// What `stream` is about for this request, as Cedar is asked and the feed filtered.
@@ -285,7 +311,7 @@ pub(crate) async fn query(parts: &mut http::request::Parts) -> HashMap<String, S
         .unwrap_or_default()
 }
 
-async fn path_param(parts: &mut http::request::Parts, name: &str) -> Option<String> {
+pub(crate) async fn path_param(parts: &mut http::request::Parts, name: &str) -> Option<String> {
     let params = RawPathParams::from_request_parts(parts, &()).await.ok()?;
     params
         .iter()
@@ -297,9 +323,11 @@ type Pending = Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
 /// An open stream, and everything that ends with it: the slot and the open count are
 /// freed when the response body is dropped, whoever ends it.
-struct State {
+pub(crate) struct State {
     feed: Feed,
-    reset: bool,
+    /// Sent before anything from the feed.
+    first: Option<Event>,
+    heartbeat: std::time::Duration,
     expiry: Pending,
     stopped: Pending,
     metrics: StreamMetrics,
@@ -307,14 +335,41 @@ struct State {
     _slot: StreamSlot,
 }
 
-/// What the client receives, the [`State`] moved in.
-fn events(state: State) -> impl Stream<Item = Result<Event, Infallible>> + Send + 'static {
-    futures::stream::unfold(state, |mut state| async move {
-        if state.reset {
-            state.reset = false;
-            // `{}` rather than no data: `EventSource` never dispatches an event without a
-            // `data` line, and axum writes none for empty data.
-            return Some((Ok(Event::default().event("reset").data("{}")), state));
+impl State {
+    /// The stream is open from here on: counted, until its expiry or the runtime's stop.
+    pub(crate) fn open(
+        feed: Feed,
+        first: Option<Event>,
+        cx: &Context,
+        runtime: &StreamRuntime,
+        metrics: StreamMetrics,
+        slot: StreamSlot,
+    ) -> Self {
+        Self {
+            feed,
+            first,
+            heartbeat: runtime.heartbeat(),
+            expiry: Box::pin(until_expiry(cx)),
+            stopped: Box::pin(runtime.stopped()),
+            _open: metrics.opened(),
+            metrics,
+            _slot: slot,
+        }
+    }
+}
+
+/// What the client receives, the [`State`] moved in: its first event, then each item
+/// `convert` makes an event of; the others are skipped.
+fn events<C>(
+    state: State,
+    convert: C,
+) -> impl Stream<Item = Result<Event, Infallible>> + Send + 'static
+where
+    C: FnMut(FeedItem) -> Option<Event> + Send + 'static,
+{
+    futures::stream::unfold((state, convert), |(mut state, mut convert)| async move {
+        if let Some(first) = state.first.take() {
+            return Some((Ok(first), (state, convert)));
         }
         loop {
             enum Next {
@@ -339,10 +394,9 @@ fn events(state: State) -> impl Stream<Item = Result<Event, Infallible>> + Send 
                         state.metrics.dropped(reason);
                         return None;
                     }
-                    // An item of a kind this adapter does not know is skipped.
-                    if let Some(event) = event(item) {
+                    if let Some(event) = convert(item) {
                         state.metrics.event();
-                        return Some((Ok(event), state));
+                        return Some((Ok(event), (state, convert)));
                     }
                 }
             }
@@ -350,6 +404,7 @@ fn events(state: State) -> impl Stream<Item = Result<Event, Infallible>> + Send 
     })
 }
 
+/// An event stream's SSE event; `None` for an item of a kind this adapter does not know.
 fn event(item: FeedItem) -> Option<Event> {
     let FeedItem::Event {
         id,

@@ -2005,6 +2005,7 @@ dependencies = [
  "jenny-rest",
  "jenny-security",
  "jenny-server",
+ "json-patch",
  "prost",
  "prost-types",
  "reqwest",

@@ -23,7 +23,8 @@
 // `Admin` manages scopes and their members at `/j/scopes` (`scope-admins`).
 //
 // With `streams`, the notes' event streams (ADR-022): opening one passes the gate like a
-// `GET`, then asks `subscribe` about the note (`GET /api/notes/{id}/events`), which is in
+// `GET`, then asks `subscribe` about the note (`GET /api/notes/{id}/events`, and its
+// patches at `GET /api/notes/{id}/changes`), which is in
 // `Scope::"notes"`, or about the scope a client names (`GET /api/notes/events?scope=…`).
 // No route grant covers `subscribe`, so a reader may `GET` every note and still follow
 // none: a `Writer` follows the notes of `Scope::"notes"` (`stream-followers`).
