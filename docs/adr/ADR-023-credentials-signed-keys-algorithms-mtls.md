@@ -113,8 +113,8 @@ introspected opaque tokens (ADR-024) set the kind, and their `jti` when they hav
 `jenny::credential-actions` for `unless { action in context.credential.actions }`) as a
 policy set of their own, with a `permit` so that only a forbid decides, without the
 service's schema and over the request's entities, with a context holding only
-`credential`. So a schema needs no `context.credential`, and declares `Scope` only if
-its entities name it as a parent. Principals without a restricted credential skip it.
+`credential`. So a schema needs no `context.credential`, and no `Scope` beyond the
+reference schema's declaration. Principals without a restricted credential skip it.
 
 ### Minting, rotation and revocation
 

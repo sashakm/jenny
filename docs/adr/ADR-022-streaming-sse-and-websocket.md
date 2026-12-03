@@ -197,7 +197,7 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    service uses the feed: for `User` and `System` on `Scope`, `Adapter` and the kinds
    its loaders build. Cedar declares an action's `appliesTo` once, so a service lists
    those kinds (`JennyServer::stream_resource_kinds`) rather than declaring `subscribe`
-   itself, and its schema declares `Scope` (as built by #52). A
+   itself, and its schema declares `Scope` once, as the reference `http.cedarschema` does. A
    refused check answers `403` problem JSON, or `PERMISSION_DENIED`. After opening, a
    stream filters by kind, resource and scope. Per-event Cedar checks are not built.
    WebSocket messages after the handshake are authorized by the use case, with the

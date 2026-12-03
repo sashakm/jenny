@@ -45,8 +45,9 @@
 //! Without a schema, nothing needs declaring. With one, [`subscribe_schema_fragment`] is
 //! what `jenny-server` merges into it when the service streams events: action
 //! `subscribe` for `User` and `System` on `Scope` and `Adapter`, so the service's schema
-//! must declare `Scope` (`entity Scope;`, or `entity Scope in [Scope];` with stored
-//! scopes) and `System`. Cedar declares an action's `appliesTo` once, so a service whose
+//! must declare `Scope` and `System`, as the reference `docs/data/cedar/http.cedarschema`
+//! does (`entity Scope in [Scope];`), and only once: Cedar refuses a second
+//! declaration. Cedar declares an action's `appliesTo` once, so a service whose
 //! resource streams name kinds of its own (a loader's `Resource::new("Note", …)`) lists
 //! them for the same declaration ([`subscribe_schema_fragment_for`], or
 //! `JennyServer::stream_resource_kinds`) rather than declaring `subscribe` itself.

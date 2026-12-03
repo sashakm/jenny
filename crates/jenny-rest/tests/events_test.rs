@@ -51,7 +51,8 @@ impl Authenticator for ByName {
     }
 }
 
-const SCHEMA_EXTRA: &str = "entity Scope in [Scope];\nentity Note in [Scope];\n";
+/// The reference schema declares `Scope`; the notes are in one.
+const SCHEMA_EXTRA: &str = "entity Note in [Scope];\n";
 
 /// Everyone may `GET` every route; `subscribe` is granted on its own.
 const POLICIES: &str = r#"

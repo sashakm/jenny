@@ -760,9 +760,8 @@ Opening one passes the gate like any `GET`, then a Cedar check on its own action
 `subscribe`, about the note (with the scopes the loader gave it), the `Scope`, or the
 adapter. No route grant covers it, and without an authorizer every stream is refused
 (403). Once `feed()` is used, the server merges `subscribe` into the policies' schema,
-which must then declare `Scope` (`entity Scope;`, or `entity Scope in [Scope];` with
-stored scopes);
-name the entity types a resource stream's loader returns with `stream_resource_kinds`
+which must then declare `Scope`, once: the reference `docs/data/cedar/http.cedarschema`
+declares `entity Scope in [Scope];`. Name the entity types a resource stream's loader returns with `stream_resource_kinds`
 (`["Note"]`). A resource or scope stream sees only events that declare what they are
 about: `#[event(resource = id, scopes = scope)]`.
 
@@ -849,8 +848,8 @@ the service's policies permit. A resource is in a scope through its parents, fro
 request (`Resource::new("Note", id).within(Resource::new("Scope", "project-1"))`) or
 from a static entity, which then repeats the parents the request would give it;
 `examples/basic` puts its notes resource in `Scope::"notes"` that way. A Cedar schema
-declares `Scope`, `Service`, `action "mint-key"` and `action "revoke-key"` if the
-service uses them.
+declares `Service`, `action "mint-key"` and `action "revoke-key"` if the service uses
+them (`Scope` is in the reference schema already).
 
 Without a store, revocation is expiry plus retiring a `kid`: a key is revoked by
 expiring, or by removing the `kid` that signed it. With
@@ -1011,8 +1010,8 @@ serves them under `<framework_path>/scopes` (`POST /scopes`, `GET`/`DELETE
 and `POST /scopes/{id}/merge`, below). Each asks Cedar about an action on
 `Scope::"<id>"` (`create-scope`, `read-scope`, `update-scope`, `delete-scope`,
 `add-member`, `remove-member`, `merge-scope`), refuses a cycle, and raises its event with
-the write. With a schema, declare `entity Scope in [Scope];` and
-the principals `in [Role, Scope]`. `POST /scopes` takes `"open_grants": true` for a scope
+the write. With a schema, `Scope` must be `entity Scope in [Scope];`, as the reference
+schema declares it (once), and the principals `in [Role, Scope]`. `POST /scopes` takes `"open_grants": true` for a scope
 whose delegates may grant to anyone, not only its members.
 
 `POST /scopes/{a}/merge` with `{"into": "<b>"}` merges scope A into B (`merge-scope` on

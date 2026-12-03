@@ -339,7 +339,8 @@ persistence:
 # them, each asking Cedar about `Scope::"<id>"`. Each replica re-reads them every
 # `refresh_interval`, and sees its own writes at once; past `max_staleness` without a
 # successful read, every request is denied and readiness fails. Needs `policies`; with
-# a schema, declare `entity Scope in [Scope];` and the principals `in [Role, Scope]`.
+# a schema, `Scope` must be `entity Scope in [Scope];` (declared once, as the reference
+# schema does) and the principals `in [Role, Scope]`.
 # security:
 #   scopes:
 #     store: memory                     # memory | postgres | nats; or server.with_scopes(…)
