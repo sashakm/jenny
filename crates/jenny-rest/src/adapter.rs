@@ -211,8 +211,13 @@ impl RestAdapter {
         self
     }
 
-    /// Mount a resource. Fails when the resource's name is not a valid URN segment.
+    /// Mount a resource. Fails when the resource's name is not a valid URN segment, or
+    /// when one of its routes was declared wrong (an
+    /// [events route](crate::Routes::events) without kinds, target or feed).
     pub fn mount(mut self, routes: Routes) -> anyhow::Result<Self> {
+        if let Some(error) = routes.errors().first() {
+            anyhow::bail!("the resource `{}`: {error}", routes.name());
+        }
         let urn = self.urn.clone().child(routes.name())?;
         let mut endpoints = routes.endpoints().to_vec();
         if self.json_patch {

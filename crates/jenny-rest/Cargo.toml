@@ -33,6 +33,8 @@ uuid = { workspace = true }
 
 # OpenAPI schema generation for the wire types.
 utoipa = { workspace = true, optional = true }
+# Event streams over Server-Sent Events (`streams`).
+futures = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -40,9 +42,15 @@ openapi = ["dep:utoipa"]
 # `Body` also reads and writes binary protobuf (`application/protobuf`), and needs its
 # types to be protobuf messages, which `#[derive(Dto)]` makes them (ADR-021).
 protobuf = ["jenny-core/protobuf"]
+# Event streams as Server-Sent Events (`Routes::events`, ADR-022), on the core's
+# `jenny_core::streams` runtime and `EventFeed` port.
+streams = ["dep:futures"]
 
 [dev-dependencies]
 jenny-security = { workspace = true }
+# Reading SSE bodies, and a paused clock for heartbeats and expiry.
+futures = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 # Test bodies that are protobuf messages with or without the feature.
 prost = { workspace = true, features = ["derive"] }
 tower = { workspace = true, features = ["util"] }

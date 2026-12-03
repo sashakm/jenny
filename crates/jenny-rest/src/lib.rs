@@ -103,6 +103,8 @@
 mod adapter;
 mod body;
 mod conditional;
+#[cfg(feature = "streams")]
+pub mod events;
 mod extract;
 pub mod metrics;
 pub mod patch;
