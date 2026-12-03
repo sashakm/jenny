@@ -2169,7 +2169,7 @@ async fn a_writer_follows_and_renames_a_note_over_a_websocket() {
 
     // A rename through the use case: answered on the socket, and its event follows (with
     // an outbox, through the relay), in whichever order they arrive.
-    socket_send(&mut socket, json!({ "note": id, "title": "Renamed" })).await;
+    socket_send(&mut socket, json!({ "title": "Renamed" })).await;
     let (mut renamed, mut updated) = (false, false);
     while !(renamed && updated) {
         let frame = socket_next(&mut socket).await;
@@ -2198,14 +2198,19 @@ async fn a_writer_follows_and_renames_a_note_over_a_websocket() {
     );
 
     // What the use case refuses is answered on the socket, which stays open.
-    socket_send(&mut socket, json!({ "note": id, "title": "  " })).await;
+    socket_send(&mut socket, json!({ "title": "  " })).await;
     assert_eq!(socket_next(&mut socket).await["error"]["status"], 400);
+    // The note is the route's: a message cannot name another.
     socket_send(
         &mut socket,
-        json!({ "note": Uuid::new_v4(), "title": "Nobody" }),
+        json!({ "note": Uuid::new_v4(), "title": "Elsewhere" }),
     )
     .await;
-    assert_eq!(socket_next(&mut socket).await["error"]["status"], 404);
+    let refused = socket_next(&mut socket).await;
+    assert_eq!(
+        refused["error"]["type"], "urn:jenny:problem:invalid",
+        "{refused}"
+    );
 
     // A reader may `GET` the note and open no socket: `subscribe` is granted on its own.
     match open("reader-secret").await {

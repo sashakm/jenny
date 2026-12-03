@@ -27,7 +27,7 @@
 //!
 //! With the `websocket` feature, `GET /notes/{id}/socket` is a WebSocket on a note: its
 //! events arrive as text frames, and a client renames a note by sending
-//! `{ "note": "<id>", "title": "…" }`. The handshake passes the gate and the same
+//! `{ "title": "…" }`. The handshake passes the gate and the same
 //! `subscribe` check as the note's SSE stream; after it, no gate sees a message, so the
 //! `rename` use case asks Cedar itself, for each one, with the handshake's context
 //! (`policies/notes.cedar`'s `note-renamers`).
@@ -337,22 +337,19 @@ mod socket {
     use async_trait::async_trait;
     use jenny::port::EventFeed;
     use jenny::rest::Routes;
-    use jenny::rest::socket::{Socket, SocketHandler, SocketSender};
+    use jenny::rest::socket::{PathParams, Socket, SocketHandler, SocketSender};
     use jenny::streams::EventStream;
-    use jenny::{Context, DomainResult};
+    use jenny::{Context, DomainError, DomainResult};
     use serde::Deserialize;
     use uuid::Uuid;
 
     use crate::application::Notes;
     use crate::domain::model::{NoteId, NoteTitle};
 
-    /// What a client sends: rename a note, `{ "note": "<id>", "title": "…" }`. The
-    /// message names its note, as a handler sees the message and the handshake's context,
-    /// not the route's `{id}`.
+    /// What a client sends: rename the socket's note, `{ "title": "…" }`.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     pub(super) struct Rename {
-        note: Uuid,
         title: String,
     }
 
@@ -367,10 +364,16 @@ mod socket {
             cx: &Context,
             out: &SocketSender,
         ) -> DomainResult<()> {
-            let id = NoteId::from_uuid(rename.note);
-            self.0.rename(id, NoteTitle::new(rename.title)?, cx).await?;
-            out.send(&serde_json::json!({ "renamed": rename.note }))
-                .await
+            // The note of the route, `{id}`, which the handshake's loader found.
+            let id = cx
+                .get::<PathParams>()
+                .and_then(|params| params.get("id"))
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or_else(DomainError::not_found)?;
+            self.0
+                .rename(NoteId::from_uuid(id), NoteTitle::new(rename.title)?, cx)
+                .await?;
+            out.send(&serde_json::json!({ "renamed": id })).await
         }
     }
 

@@ -786,9 +786,10 @@ Routes::new("notes").socket("/notes/{id}/socket", Socket::new()
     .on_message(move |rename: Rename, cx: Arc<Context>, out: SocketSender| {
         let notes = notes.clone();
         async move {
-            let note = NoteId::from_uuid(rename.note);              // a `Uuid` field
-            notes.rename(note, NoteTitle::new(rename.title)?, &cx).await?;  // it authorizes
-            out.send(&json!({ "renamed": rename.note })).await
+            let id = cx.get::<PathParams>().and_then(|p| p.get("id"))   // the route's `{id}`
+                .ok_or_else(DomainError::not_found)?;
+            notes.rename(id.parse()?, NoteTitle::new(rename.title)?, &cx).await?;  // it authorizes
+            out.send(&json!({ "renamed": id })).await
         }
     }))
 ```
