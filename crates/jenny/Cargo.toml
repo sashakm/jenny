@@ -32,6 +32,12 @@ server = ["dep:jenny-server", "rest"]
 # `server`, one NATS
 # connection from `messaging.nats`, with TLS and credentials.
 messaging = ["dep:jenny-messaging", "jenny-server?/messaging"]
+# Event streams (ADR-022): `jenny::rest::Routes::events` serves a
+# `jenny::streams::EventStream` as Server-Sent Events, and with `server`,
+# `server.streams`' heartbeat and limits, streams ended at shutdown, and Cedar's
+# `subscribe` merged into the policies' schema. Implies `messaging`, whose stream hub is
+# the feed.
+streams = ["messaging", "jenny-rest?/streams", "jenny-server?/streams"]
 # Postgres stores, the lease and helpers (driven adapter); with `server`, a pool from
 # `persistence.postgres` that the runtime prepares before serving.
 persistence = ["dep:jenny-persistence", "jenny-server?/persistence"]
@@ -62,7 +68,7 @@ swagger-ui = ["openapi", "jenny-server?/swagger-ui"]
 telemetry-otlp = ["server", "jenny-server/telemetry-otlp"]
 telemetry-prometheus = ["server", "jenny-server/telemetry-prometheus"]
 # Everything.
-full = ["rest", "server", "messaging", "persistence", "graph", "objects", "security", "openapi", "protobuf", "grpc"]
+full = ["rest", "server", "messaging", "streams", "persistence", "graph", "objects", "security", "openapi", "protobuf", "grpc"]
 
 [dev-dependencies]
 anyhow = { workspace = true }

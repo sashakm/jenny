@@ -27,7 +27,7 @@ features:
   for f in "" telemetry-otlp telemetry-prometheus telemetry-otlp,telemetry-prometheus \
            persistence persistence,messaging objects objects,persistence security \
            security,openapi security,persistence security,messaging \
-           grpc grpc,persistence grpc,security; do
+           grpc grpc,persistence grpc,security streams streams,security streams,grpc; do
     echo "==> jenny-server [${f:-none}]"
     cargo check -p jenny-server --no-default-features ${f:+--features "$f"}
   done
@@ -51,7 +51,7 @@ features:
   echo "==> jenny-grpc"
   cargo check -p jenny-grpc --tests
   # `Body`'s bound and negotiation change with `protobuf` (ADR-021).
-  for f in "" openapi protobuf openapi,protobuf; do
+  for f in "" openapi protobuf openapi,protobuf streams streams,protobuf; do
     echo "==> jenny-rest [${f:-none}]"
     cargo check -p jenny-rest --no-default-features ${f:+--features "$f"} --tests
   done
@@ -59,7 +59,8 @@ features:
            openapi,protobuf rest,protobuf server,protobuf server,openapi server,swagger-ui server,messaging \
            server,messaging,openapi \
            server,persistence server,graph server,objects server,telemetry-otlp \
-           server,telemetry-prometheus server,security grpc grpc,security grpc,persistence full; do
+           server,telemetry-prometheus server,security grpc grpc,security grpc,persistence \
+           streams server,streams server,streams,security full; do
     echo "==> jenny [${f:-none}]"
     cargo check -p jenny --no-default-features ${f:+--features "$f"}
   done
