@@ -5,7 +5,9 @@
 //! [metrics](StreamMetrics).
 //!
 //! No web crate in here: `jenny-rest` serves an [`EventStream`] as Server-Sent Events and
-//! over WebSocket, where the limits count both together, and `jenny-grpc`'s streams
+//! over WebSocket, where the limits count both together, and a [`LiveResource`] as
+//! Server-Sent Events (`Routes::changes`, whose read runs again after step 4 for the
+//! version it starts from), and `jenny-grpc`'s streams
 //! (#110) are to reuse the same pieces without depending on it.
 //!
 //! ### Opening a stream
@@ -68,6 +70,9 @@ use crate::domain::{DomainError, DomainResult, Principal, ScopeId, Urn};
 use crate::metrics::{Counter, UpDownCounter, framework};
 use crate::port::outbound::{AccessRequest, Resource};
 use crate::port::{Context, EventFeed, FeedFilter, FeedItem, FeedRequest};
+
+mod live;
+pub use live::{LiveResource, LiveUpdate, LiveVersions, VersionedReader};
 
 /// The Cedar action opening a stream asks about. No route grant covers it.
 pub const SUBSCRIBE: &str = "subscribe";

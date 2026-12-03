@@ -13,7 +13,7 @@
 //! | [`task`] | clock-driven inbound adapter | adapters, composition root |
 //! | [`metrics`] | counters, histograms and gauges, and the recorder hook | everywhere |
 //! | [`trace`] | the W3C trace-context propagation hook | adapters, composition root |
-//! | [`streams`] | what every stream shares: the `subscribe` check, limits, expiry, `EventStream` (ADR-022) | adapters, composition root |
+//! | [`streams`] | what every stream shares: the `subscribe` check, limits, expiry, `EventStream`, `LiveResource` (ADR-022) | adapters, composition root |
 //! | `proto` (feature `protobuf`) | protobuf contracts of inbound DTOs: descriptors, `ProtoContract` (ADR-021) | inbound adapters, tests |
 //! | [`memory`] | in-memory store, blob store and lease, driven adapters, and `Queryable`, the criteria evaluator | tests, composition root, other stores |
 //! | [`testing`] | test doubles for the shipped ports | tests |
