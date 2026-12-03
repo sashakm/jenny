@@ -222,7 +222,8 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    `resource`, `scopes`, `occurred_at`, and the payload as `google.protobuf.Value`,
    since event payloads stay JSON, ADR-021), or a `reset`.
 10. **Runtime.** Streams end when the listeners close after `shutdown_delay`, and the
-    drain does not wait for them. SSE ends the response, WebSocket closes with 1001, and
+    drain does not wait for them. SSE ends the response, WebSocket closes with 1001 (and
+    with 1011, internal error, if its feed ends while the server runs), and
     gRPC ends with `UNAVAILABLE` (already built, ADR-021). Heartbeats are SSE comment
     lines and WebSocket pings; gRPC streams get none in this series. A `server.streams`
     section sets the heartbeat interval, the open-stream limits per instance and per

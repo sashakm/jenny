@@ -805,8 +805,8 @@ when none is; a handshake naming only others gets 400). Events are text frames `
 `{ "event": "reset" }` first, and a failed message is answered `{ "error": <problem> }`
 on a connection that stays open. The server pings every heartbeat and drops a client
 that answers nothing for two; it closes with 1001 at shutdown, 1008 at the credential's
-expiry, 1013 when the stream falls behind or the scopes go stale, and 1003 on a binary
-frame.
+expiry, 1013 when the stream falls behind or the scopes go stale, 1011 if its feed
+ends while the server runs, and 1003 on a binary frame.
 
 ## Authentication
 

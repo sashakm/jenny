@@ -19,7 +19,7 @@ use jenny_core::domain::{
 };
 use jenny_core::memory::MemoryFeed;
 use jenny_core::port::outbound::{Authenticator, Authorizer, EventEnvelope, Resource};
-use jenny_core::port::{Context, EventFeed, ScopeTree, ScopesStale};
+use jenny_core::port::{Context, EventFeed, Feed, FeedRequest, ScopeTree, ScopesStale};
 use jenny_core::streams::{
     EventStream, StreamLimits, StreamRuntime, subscribe_schema_fragment_for,
 };
@@ -591,6 +591,47 @@ async fn a_socket_closes_with_1013_when_the_scopes_go_stale() {
         .feed
         .publish(&event("note.updated", "n-1", &["acme"]));
     assert_eq!(closed(&mut ws).await, 1013);
+}
+
+/// A feed whose subscriptions end at once, as a broken hub's would.
+struct Ending;
+
+#[async_trait]
+impl EventFeed for Ending {
+    async fn subscribe(&self, _: FeedRequest, _: &Context) -> DomainResult<Feed> {
+        Ok(Feed::new(futures::stream::empty()))
+    }
+}
+
+#[tokio::test]
+async fn a_socket_closes_with_1011_when_its_feed_ends_while_the_server_runs() {
+    let router = RestAdapter::new("my-notes")
+        .unwrap()
+        .mount(
+            Routes::new("broken").socket(
+                "/broken/{id}/socket",
+                Socket::new().events(
+                    EventStream::of(KINDS)
+                        .for_resource("id", load)
+                        .feed(Arc::new(Ending)),
+                ),
+            ),
+        )
+        .unwrap()
+        .layer(Authorization::new(authorizer()))
+        .layer(Authentication::required(Arc::new(ByName)))
+        .into_router()
+        .layer(Extension(quiet()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, router.clone()).into_future());
+    let server = Server {
+        addr,
+        feed: MemoryFeed::new(),
+        router,
+    };
+    let mut ws = connect(&server, "ada", "/broken/n-1/socket").await;
+    assert_eq!(closed(&mut ws).await, 1011);
 }
 
 /// An SSE stream through the same router, in process: its response body is the stream.

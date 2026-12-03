@@ -84,6 +84,8 @@
 //! - 1001 (going away) when the listeners close at shutdown, after
 //!   `server.shutdown_delay_seconds`: the drain does not wait for it;
 //! - 1008 (policy violation) at the credential's expiry ([`until_expiry`]);
+//! - 1011 (internal error) when the feed ends while the server is not stopping, which a
+//!   working feed never does;
 //! - 1013 (try again later) when the feed falls behind ([`FeedItem::Lagged`]) or the
 //!   scope ancestry goes stale ([`FeedItem::ScopesStale`]);
 //! - 1003 (unsupported data) on a binary frame.
@@ -92,7 +94,7 @@
 //! that has sent nothing, not even a pong, for two intervals while it was being read.
 //!
 //! The limits, the heartbeat and the stop signal come from the
-//! [`StreamRuntime`](jenny_core::streams::StreamRuntime) `jenny-server` puts into every
+//! [`StreamRuntime`] `jenny-server` puts into every
 //! request's extensions, as for SSE.
 
 use std::future::Future;
@@ -116,7 +118,8 @@ use tracing::Instrument;
 use jenny_core::domain::{DomainError, DomainResult};
 use jenny_core::port::{Context, Feed, FeedItem};
 use jenny_core::streams::{
-    Dropped, EventStream, OpenStream, StreamMetrics, StreamSlot, StreamTarget, until_expiry,
+    Dropped, EventStream, OpenStream, StreamMetrics, StreamRuntime, StreamSlot, StreamTarget,
+    until_expiry,
 };
 
 use crate::events::{admit, context, query, route, runtime};
@@ -439,6 +442,7 @@ pub(crate) async fn serve(served: Arc<Served>, request: Request) -> Response {
     let connection = Connection {
         expiry: Box::pin(until_expiry(&cx)),
         stopped: Box::pin(runtime.stopped()),
+        runtime: runtime.clone(),
         heartbeat: runtime.heartbeat(),
         handler: served.socket.handler.clone(),
         cx: Arc::new(cx),
@@ -489,6 +493,8 @@ struct Connection {
     heartbeat: Duration,
     expiry: Pending,
     stopped: Pending,
+    /// Whether the server is stopping, when the feed ends.
+    runtime: StreamRuntime,
     metrics: StreamMetrics,
     _open: OpenStream,
     _slot: StreamSlot,
@@ -647,8 +653,14 @@ impl Connection {
 
     fn feed_item(&self, item: Option<FeedItem>) -> Step {
         let Some(item) = item else {
-            // The feed itself went away: the server is going.
-            return Step::Close(close_code::AWAY, "the event feed ended");
+            // The feed ends at shutdown, once the listeners have closed: going away.
+            // Ending while the server runs is a failure of its own (the hub or its
+            // source gone), as RFC 6455 has 1011 for.
+            return if self.runtime.is_stopped() {
+                Step::Close(close_code::AWAY, "the server is shutting down")
+            } else {
+                Step::Close(close_code::ERROR, "the event feed ended unexpectedly")
+            };
         };
         if let Some(reason) = Dropped::of(&item) {
             self.metrics.dropped(reason);
