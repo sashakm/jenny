@@ -4096,6 +4096,36 @@ mod tests {
         .await
     }
 
+    #[tokio::test]
+    async fn a_certificate_and_a_user_of_the_same_id_share_no_membership() {
+        let scopes = stored_scopes().await;
+        let mut membership = Membership::new(Member::certificate("ops"));
+        membership.join(sid("partners"));
+        Store::<Membership>::insert(scopes.as_ref(), membership)
+            .await
+            .unwrap();
+        let authorizer = scoped_authorizer(SCOPE_POLICIES, scopes).await;
+
+        // The user u-emea's memberships never reach a certificate named u-emea.
+        assert!(reads(&authorizer, &principal("u-emea", &[]), "acme").await);
+        assert!(!reads(&authorizer, &certificate("u-emea", &[]), "acme").await);
+        assert!(!reads(&authorizer, &certificate("u-emea", &[]), "emea").await);
+        // The certificate ops's memberships reach it, and never the user ops.
+        assert!(reads(&authorizer, &certificate("ops", &[]), "partners").await);
+        assert!(!reads(&authorizer, &principal("ops", &[]), "partners").await);
+        for kind in [
+            CredentialKind::JsonWebToken,
+            CredentialKind::ApiKey,
+            CredentialKind::SignedKey,
+            CredentialKind::OpaqueToken,
+        ] {
+            assert!(
+                !reads(&authorizer, &with_credential("ops", kind), "partners").await,
+                "{kind}"
+            );
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn in_follows_stored_scopes_across_levels_and_parents_for_resources_and_principals() {
         let (_log, _guard) = Captured::install();

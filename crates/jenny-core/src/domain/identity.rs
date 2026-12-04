@@ -638,6 +638,21 @@ impl Principal {
         self.kind == PrincipalKind::System
     }
 
+    /// `true` for a user that authenticated with a client certificate: its
+    /// [credential](Self::credential) is a [`Certificate`](CredentialKind::Certificate).
+    ///
+    /// Such a caller shares nothing with the user of the same id (ADR-023): it is
+    /// `Certificate` in Cedar, a [`MemberKind::Certificate`](super::scope::MemberKind)
+    /// member of scopes, has no stored profile, and its [`subject`](Self::subject) is
+    /// `Certificate[<id>]`.
+    pub fn is_certificate(&self) -> bool {
+        self.kind == PrincipalKind::User
+            && self
+                .credential
+                .as_ref()
+                .is_some_and(|credential| credential.kind == CredentialKind::Certificate)
+    }
+
     /// How the principal is named as the caller of something, such as in an event's
     /// `caller-subject` header: the [`id`](Self::id) of a user, `System[<id>]` for the
     /// service itself.

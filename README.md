@@ -1114,7 +1114,9 @@ serves them under `<framework_path>/scopes` (`POST /scopes`, `GET`/`DELETE
 and `POST /scopes/{id}/merge`, below). Each asks Cedar about an action on
 `Scope::"<id>"` (`create-scope`, `read-scope`, `update-scope`, `delete-scope`,
 `add-member`, `remove-member`, `merge-scope`), refuses a cycle, and raises its event with
-the write. With a schema, `Scope` must be `entity Scope in [Scope];`, as the reference
+the write. `{principal}` is a user's id; `?kind=system` names a system principal
+(`<service>%2F<component>`) and `?kind=certificate` a client certificate's caller,
+which is never the user of the same id. With a schema, `Scope` must be `entity Scope in [Scope];`, as the reference
 schema declares it (once), and the principals `in [Role, Scope]`. `POST /scopes` takes `"open_grants": true` for a scope
 whose delegates may grant to anyone, not only its members.
 
@@ -1161,6 +1163,7 @@ Links are `PolicyLink` aggregates behind the `PolicyLinks` port, kept beside the
 (`security.scopes.store`, or `JennyServer::with_policy_links`), and applied as fresh as
 the scopes are: at once in the replica that wrote them, on `refresh_interval` elsewhere.
 A link's `?resource` is the delegate's scope or one nested in it, and its `?principal`
+(`{"kind": "user" | "system" | "certificate" | "scope", "id": …}`)
 a member of that scope or a scope nested in it, unless the scope has `open_grants`; a
 scope holds at most `security.scopes.max_links_per_scope` (100) links. A link whose
 principal leaves the scope, or whose template stops being delegable, is no longer

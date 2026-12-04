@@ -1229,6 +1229,32 @@ mod tests {
         );
         assert_eq!(f.events.names(), ["scope.member_removed"]);
 
+        // A certificate with a user's id is a member of its own, added and removed
+        // without touching the user's membership (ADR-023).
+        f.events.take();
+        f.admin
+            .add_member(&id("sales"), Member::certificate("u-1"), &f.cx)
+            .await
+            .unwrap();
+        let view = f.admin.read(&id("sales"), &f.cx).await.unwrap();
+        assert_eq!(
+            view.members,
+            [Member::certificate("u-1"), Member::user("u-1")]
+        );
+        let removed = f
+            .admin
+            .remove_member(&id("sales"), &Member::certificate("u-1"), &f.cx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(removed.scopes().is_empty());
+        let view = f.admin.read(&id("sales"), &f.cx).await.unwrap();
+        assert_eq!(view.members, [Member::user("u-1")]);
+        assert_eq!(
+            f.events.names(),
+            ["scope.member_added", "scope.member_removed"]
+        );
+
         // A scope that does not exist has no members to add.
         let missing = f
             .admin
@@ -1246,6 +1272,10 @@ mod tests {
                 "remove-member acme",
                 "remove-member acme",
                 "remove-member acme",
+                "add-member sales",
+                "read-scope sales",
+                "remove-member sales",
+                "read-scope sales",
                 "add-member nowhere"
             ]
         );

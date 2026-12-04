@@ -280,8 +280,9 @@ impl Aggregate for Scope {
     }
 }
 
-/// Whether a member is a user or the service itself. The kind is part of a membership's
-/// key, so no user id can claim a system principal's memberships (ADR-033).
+/// Whether a member is a user, the service itself or a client certificate. The kind is
+/// part of a membership's key, so no user id can claim a system principal's memberships
+/// (ADR-033), and no certificate a user's of the same id (ADR-023).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MemberKind {
@@ -289,6 +290,9 @@ pub enum MemberKind {
     User,
     /// A `System` principal: the service itself, `<service>/<component>`.
     System,
+    /// A caller that authenticated with a client certificate: `Certificate` in Cedar
+    /// (ADR-023), keyed `certificate.<id>`.
+    Certificate,
 }
 
 impl MemberKind {
@@ -296,16 +300,17 @@ impl MemberKind {
         match self {
             Self::User => "user",
             Self::System => "system",
+            Self::Certificate => "certificate",
         }
     }
 }
 
 /// A principal that can be a member of scopes: its [kind](MemberKind) and id.
 ///
-/// Its `Display` form is the key its [`Membership`] is stored under: `user.<id>` or
-/// `system.<id>` when the id is only ASCII letters, digits, `-` and `_`, and
-/// `user=<hex>` or `system=<hex>` (its UTF-8 bytes) otherwise, so any principal id is a
-/// key every store accepts.
+/// Its `Display` form is the key its [`Membership`] is stored under: `user.<id>`,
+/// `system.<id>` or `certificate.<id>` when the id is only ASCII letters, digits, `-` and
+/// `_`, and `user=<hex>`, `system=<hex>` or `certificate=<hex>` (its UTF-8 bytes)
+/// otherwise, so any principal id is a key every store accepts.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "RawMember")]
 pub struct Member {
@@ -351,12 +356,23 @@ impl Member {
         }
     }
 
-    /// The member `principal` is.
+    /// The client certificate `id`: a caller whose credential is a
+    /// [`Certificate`](super::CredentialKind::Certificate), never the user `id`.
+    pub fn certificate(id: impl Into<String>) -> Self {
+        Self {
+            kind: MemberKind::Certificate,
+            id: id.into(),
+        }
+    }
+
+    /// The member `principal` is: by its kind, and for a user by the kind of credential
+    /// it authenticated with, so a certificate never gets the same-id user's memberships.
     pub fn of(principal: &Principal) -> Self {
         Self {
             kind: match principal.kind() {
-                PrincipalKind::User => MemberKind::User,
                 PrincipalKind::System => MemberKind::System,
+                PrincipalKind::User if principal.is_certificate() => MemberKind::Certificate,
+                PrincipalKind::User => MemberKind::User,
             },
             id: principal.id().to_string(),
         }
@@ -635,6 +651,39 @@ mod tests {
             Member::user("u-1")
         );
         assert!(serde_json::from_value::<Member>(json!({ "kind": "user", "id": "" })).is_err());
+    }
+
+    #[test]
+    fn a_certificate_member_is_never_the_user_of_its_id() {
+        use crate::domain::{CredentialDescriptor, CredentialKind};
+
+        assert_eq!(
+            Member::certificate("admin").to_string(),
+            "certificate.admin"
+        );
+        assert_eq!(Member::certificate("a.b").to_string(), "certificate=612e62");
+        assert_ne!(Member::certificate("admin"), Member::user("admin"));
+        assert_ne!(
+            Member::certificate("admin").to_string(),
+            Member::user("admin").to_string()
+        );
+
+        let certificate = Principal::builder("admin")
+            .build()
+            .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        assert_eq!(Member::of(&certificate), Member::certificate("admin"));
+        assert_eq!(Member::of(&certificate).kind(), MemberKind::Certificate);
+        let token = Principal::builder("admin")
+            .build()
+            .with_credential(CredentialDescriptor::new(CredentialKind::JsonWebToken));
+        assert_eq!(Member::of(&token), Member::user("admin"));
+
+        let json = serde_json::to_value(Member::certificate("admin")).unwrap();
+        assert_eq!(json, json!({ "kind": "certificate", "id": "admin" }));
+        assert_eq!(
+            serde_json::from_value::<Member>(json).unwrap(),
+            Member::certificate("admin")
+        );
     }
 
     #[test]
