@@ -22,6 +22,9 @@ futures = { workspace = true }
 jenny-core = { workspace = true }
 # Signing the server's nonce with the seed of a `.creds` file, read again at each connect.
 nkeys = { workspace = true }
+# The same rustls as async-nats's, with the aws-lc-rs provider installed when the
+# application installed none (async-nats enables only ring's, now deprecated).
+rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # `OnceCell`, for a NATS connection that is made on first use; `fs` and `time` (in the

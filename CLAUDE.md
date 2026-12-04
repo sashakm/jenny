@@ -196,7 +196,7 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   rustls config sits in an `ArcSwap` that a file watcher replaces; a change that does
   not load keeps the old one; reloads apply to new connections only. At most 1024
   connections are in a handshake at once. rustls is built without default features: the
-  provider is the process default, else ring (already there with `messaging`). `TlsConfig` denies unknown keys. The
+  provider is the process default, else aws-lc-rs (post-quantum key exchange preferred). `TlsConfig` denies unknown keys. The
   tests (`jenny-server/tests/tls.rs`) make CAs, certificates and CRLs with `rcgen`.
 - **A forwarded client-certificate header is refused unless a trusted proxy sent it.**
   `jenny_core::credentials::lift` (behind REST's `credentials_from_request`) checks it before the `Authorization` header, against the

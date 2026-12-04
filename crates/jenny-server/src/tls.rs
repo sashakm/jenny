@@ -14,8 +14,7 @@
 //! ```
 //!
 //! TLS is rustls, with the process's default crypto provider if one is installed and
-//! ring otherwise, the one async-nats builds rustls with. So with `messaging` no
-//! provider is added; without it, ring is, beside any aws-lc-rs reqwest brings.
+//! aws-lc-rs otherwise, which prefers the post-quantum X25519MLKEM768 key exchange.
 //! TLS 1.2 is the minimum, and ALPN offers `h2` and `http/1.1`.
 //!
 //! - `none`: no client certificate is asked for.
@@ -232,12 +231,12 @@ impl TlsConfig {
 /// What the files looked like: modification time and length, per file.
 type Fingerprint = Vec<Option<(SystemTime, u64)>>;
 
-/// The provider to build with: the process default, else ring. Resolved once per
+/// The provider to build with: the process default, else aws-lc-rs. Resolved once per
 /// listener, so a provider installed later does not change it at a reload.
 fn provider() -> Arc<CryptoProvider> {
     CryptoProvider::get_default()
         .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()))
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
 }
 
 async fn read(path: &Path) -> Result<Vec<u8>, String> {
