@@ -23,7 +23,7 @@ use tracing::{Instrument as _, Span};
 use uuid::Uuid;
 
 use crate::adapter::GrpcAdapter;
-use crate::routes::{Call, Contexts, GrpcRequest, GrpcResponse, Method};
+use crate::routes::{Call, GrpcRequest, GrpcResponse, Method};
 use crate::security::{Authentication, Authorization, Peer, access_request};
 use crate::status::authentication_status;
 
@@ -289,6 +289,7 @@ impl Inner {
             None => Status::unimplemented(format!("no service answers `{path}`")).into_http(),
             Some(Target::Framework { methods, .. }) => match methods.get(method) {
                 Some(handler) => {
+                    let seed = context.seed();
                     handler
                         .call(
                             (),
@@ -300,7 +301,7 @@ impl Inner {
                                 limits: None,
                                 resource: None,
                                 path: path.to_string(),
-                                contexts: Contexts::default(),
+                                seed,
                             },
                         )
                         .await
@@ -331,14 +332,7 @@ impl Inner {
                     Err(status) => return status.into_http(),
                 };
                 let request = GrpcRequest::from_parts(parts, body);
-                let contexts = Contexts::new(
-                    request_id,
-                    context.principal().cloned(),
-                    authorization
-                        .as_ref()
-                        .filter(|_| context.authorizer().is_some())
-                        .map(|authorization| authorization.authorizer.clone()),
-                );
+                let seed = context.seed();
                 let Some(handler) = handler else {
                     return Status::unimplemented(format!("no method answers `{path}`"))
                         .into_http();
@@ -354,7 +348,7 @@ impl Inner {
                             limits: stream_limits.clone(),
                             resource: Some(resource.clone()),
                             path: path.to_string(),
-                            contexts,
+                            seed,
                         },
                     )
                     .await

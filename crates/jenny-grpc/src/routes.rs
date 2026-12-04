@@ -8,7 +8,7 @@ use std::task::{Context as TaskContext, Poll};
 use futures::future::BoxFuture;
 use futures::{Stream, StreamExt as _};
 use jenny_core::domain::{Urn, Validate};
-use jenny_core::port::Context;
+use jenny_core::port::{Context, ContextSeed};
 use jenny_core::proto::{MethodDescriptor, ProtoMessage, ServiceDescriptor};
 use jenny_core::streams::{
     Dropped, OpenStream, Refusal, StreamLimits, StreamMetrics, StreamSlot, until_expiry,
@@ -50,46 +50,10 @@ pub(crate) struct Call {
     pub(crate) resource: Option<Urn>,
     /// `/<service>/<method>`, a declared method's: the metrics' route.
     pub(crate) path: String,
-    /// Another context like `context`, for a read that takes one by value.
+    /// What makes another context like `context`, for a read that takes one by value:
+    /// its request id, principal, authorizer and labels ([`Context::seed`]).
     #[cfg_attr(not(feature = "streams"), allow(dead_code))]
-    pub(crate) contexts: Contexts,
-}
-
-/// Makes contexts like the one the gate built for a call: its request id, principal
-/// (with the credential's expiry) and authorizer. `Context` is not `Clone`; a stream's
-/// read takes one by value and is authorized again with it, as REST's does with a
-/// context of the same request.
-#[derive(Clone, Default)]
-pub(crate) struct Contexts {
-    request_id: uuid::Uuid,
-    principal: Option<jenny_core::domain::Principal>,
-    authorizer: Option<Arc<dyn jenny_core::port::outbound::Authorizer>>,
-}
-
-impl Contexts {
-    pub(crate) fn new(
-        request_id: uuid::Uuid,
-        principal: Option<jenny_core::domain::Principal>,
-        authorizer: Option<Arc<dyn jenny_core::port::outbound::Authorizer>>,
-    ) -> Self {
-        Self {
-            request_id,
-            principal,
-            authorizer,
-        }
-    }
-
-    #[cfg_attr(not(feature = "streams"), allow(dead_code))]
-    pub(crate) fn context(&self) -> Context {
-        let mut cx = Context::new().with_request_id(self.request_id);
-        if let Some(principal) = &self.principal {
-            cx = cx.with_principal(principal.clone());
-        }
-        if let Some(authorizer) = &self.authorizer {
-            cx = cx.with_authorizer(authorizer.clone());
-        }
-        cx
-    }
+    pub(crate) seed: ContextSeed,
 }
 
 /// `jenny.stream.protocol`'s value for gRPC streams.
@@ -112,7 +76,7 @@ pub(crate) trait Method<S>: Send + Sync {
 ///
 /// ```
 /// use jenny_core::domain::{DomainError, Validate, ValidationErrors};
-/// use jenny_core::port::Context;
+/// use jenny_core::port::{Context, ContextSeed};
 /// use jenny_grpc::{GrpcResult, GrpcRoutes, State};
 /// # use jenny_core::proto::{MessageDescriptor, ProtoMessage};
 /// # #[derive(Clone, PartialEq, prost::Message)] struct NoteId { #[prost(string, tag = "1")] id: String }

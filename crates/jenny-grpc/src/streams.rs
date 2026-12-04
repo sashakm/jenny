@@ -99,7 +99,7 @@ use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use jenny_core::domain::{Aggregate, DomainError, ScopeId, Urn, Validate, ValidationErrors};
 use jenny_core::port::outbound::Resource;
-use jenny_core::port::{Context, Feed, FeedFilter, FeedItem, Version};
+use jenny_core::port::{Context, ContextSeed, Feed, FeedFilter, FeedItem, Version};
 use jenny_core::proto::{
     FieldDescriptor, FieldType, Label, MessageDescriptor, ProtoContract, ProtoMessage, Scalar,
     WellKnown,
@@ -111,8 +111,7 @@ use jenny_core::streams::{
 use tonic::Status;
 
 use crate::routes::{
-    BoxStream, Call, Contexts, GrpcResponse, Guards, Method, Once, PROTOCOL, UntilStopped, codec,
-    limited,
+    BoxStream, Call, GrpcResponse, Guards, Method, Once, PROTOCOL, UntilStopped, codec, limited,
 };
 use crate::status::domain_status;
 
@@ -661,7 +660,7 @@ impl<S: Send + 'static> Method<S> for Events {
                 limits,
                 resource,
                 path,
-                contexts,
+                seed,
             } = call;
             let once = Once::new(context);
             let service = tower::service_fn(move |request: tonic::Request<Subscribe>| {
@@ -670,13 +669,13 @@ impl<S: Send + 'static> Method<S> for Events {
                 let stopping = stopping.clone();
                 let limits = limits.clone();
                 let resource = resource.clone();
-                let contexts = contexts.clone();
+                let seed = seed.clone();
                 let metrics = StreamMetrics::new(PROTOCOL, path.clone());
                 async move {
                     let cx = taken?;
                     let subscribe = request.into_inner();
                     let (target, filter) =
-                        events_target(&stream, &subscribe, &contexts, resource.as_ref()).await?;
+                        events_target(&stream, &subscribe, &seed, resource.as_ref()).await?;
                     let slot = hold(target, &cx, limits.as_ref(), &metrics).await?;
                     let feed = stream.subscribe(filter, &cx).await.map_err(domain_status)?;
                     let first = (!subscribe.last_event_id.is_empty()).then(|| StreamEvent {
@@ -701,7 +700,7 @@ impl<S: Send + 'static> Method<S> for Events {
 async fn events_target(
     stream: &EventStream,
     subscribe: &Subscribe,
-    contexts: &Contexts,
+    seed: &ContextSeed,
     mounted: Option<&Urn>,
 ) -> Result<(SubscriptionTarget, FeedFilter), Status> {
     match stream.target() {
@@ -712,7 +711,7 @@ async fn events_target(
                     "`resource` names the resource to stream",
                 ));
             }
-            let resource: Resource = loader(id.to_string(), contexts.context())
+            let resource: Resource = loader(id.to_string(), seed.context())
                 .await
                 .map_err(domain_status)?;
             let filter = FeedFilter::Resource(resource.id().to_string());
@@ -759,13 +758,13 @@ impl<S: Send + 'static, A: Aggregate + 'static> Method<S> for Live<A> {
                 stopping,
                 limits,
                 path,
-                contexts,
+                seed,
                 ..
             } = call;
             let once = Once::new(context);
             let service = tower::service_fn(move |request: tonic::Request<WatchRequest>| {
                 let taken = once.take();
-                let contexts = contexts.clone();
+                let seed = seed.clone();
                 let live = live.clone();
                 let stopping = stopping.clone();
                 let limits = limits.clone();
@@ -779,7 +778,7 @@ impl<S: Send + 'static, A: Aggregate + 'static> Method<S> for Live<A> {
                     }
                     let client = (since > 0).then(|| Version::new(since));
                     let (_, resource) = live
-                        .read(&id, contexts.context())
+                        .read(&id, seed.context())
                         .await
                         .map_err(domain_status)?;
                     let slot = hold(
@@ -796,7 +795,7 @@ impl<S: Send + 'static, A: Aggregate + 'static> Method<S> for Live<A> {
                     // Subscribed: whatever changes from here on is in the feed, at or
                     // above this version.
                     let (current, _) = live
-                        .read(&id, contexts.context())
+                        .read(&id, seed.context())
                         .await
                         .map_err(domain_status)?;
                     let (mut versions, first) = LiveVersions::start(client, current);
