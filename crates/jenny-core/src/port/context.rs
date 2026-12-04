@@ -178,6 +178,84 @@ impl Context {
         self.extensions.insert(value);
         self
     }
+
+    /// What this context hands to another context for the same call: its request id,
+    /// principal (and so the credential's expiry), authorizer and labels. Extensions are
+    /// not carried, as they cannot be copied. See [`ContextSeed`].
+    pub fn seed(&self) -> ContextSeed {
+        // Destructured so that a field added to `Context` has to be decided on here.
+        let Context {
+            request_id,
+            principal,
+            authorizer,
+            labels,
+            extensions: _,
+        } = self;
+        ContextSeed {
+            request_id: *request_id,
+            principal: principal.clone(),
+            authorizer: authorizer.clone(),
+            labels: labels.clone(),
+        }
+    }
+
+    /// Another context for the same call: [`seed`](Self::seed)'s, without the
+    /// extensions.
+    pub fn derive(&self) -> Context {
+        self.seed().context()
+    }
+}
+
+/// The part of a [`Context`] that can be copied: what a long-lived response, such as a
+/// stream, keeps to make a context for each read it does later. `Context` itself is not
+/// `Clone`, because its [`Extensions`] hold values of any type.
+///
+/// ```
+/// use jenny_core::domain::{Label, Principal};
+/// use jenny_core::port::Context;
+///
+/// let cx = Context::new()
+///     .with_principal(Principal::builder("u-1").build())
+///     .with_labels([Label::new("tier", "gold")]);
+/// let seed = cx.seed();
+/// let again = seed.context();
+/// assert_eq!(again.request_id(), cx.request_id());
+/// assert_eq!(again.principal(), cx.principal());
+/// assert_eq!(again.labels(), cx.labels());
+/// ```
+#[derive(Clone)]
+pub struct ContextSeed {
+    request_id: Uuid,
+    principal: Option<Principal>,
+    authorizer: Option<Arc<dyn Authorizer>>,
+    labels: Vec<Label>,
+}
+
+impl ContextSeed {
+    /// A fresh context with the seed's request id, principal, authorizer and labels.
+    pub fn context(&self) -> Context {
+        let mut cx = Context::new()
+            .with_request_id(self.request_id)
+            .with_labels(self.labels.iter().cloned());
+        if let Some(principal) = &self.principal {
+            cx = cx.with_principal(principal.clone());
+        }
+        if let Some(authorizer) = &self.authorizer {
+            cx = cx.with_authorizer(authorizer.clone());
+        }
+        cx
+    }
+}
+
+impl fmt::Debug for ContextSeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContextSeed")
+            .field("request_id", &self.request_id)
+            .field("principal", &self.principal)
+            .field("authorizer", &self.authorizer.is_some())
+            .field("labels", &self.labels)
+            .finish()
+    }
 }
 
 /// When the credential a [`Context`]'s principal authenticated with expires: a JWT's,
@@ -368,6 +446,41 @@ mod tests {
             "archive",
             crate::port::outbound::Resource::new("Note", 1).with_attribute("owner", owner),
         )
+    }
+
+    #[tokio::test]
+    async fn a_derived_context_carries_everything_but_the_extensions() {
+        use crate::domain::{CredentialDescriptor, CredentialKind};
+        let principal = Principal::builder("u-1").build().with_credential(
+            CredentialDescriptor::new(CredentialKind::JsonWebToken)
+                .with_expires_at_unix(1_900_000_000),
+        );
+        let cx = Context::new()
+            .with_principal(principal.clone())
+            .with_authorizer(Arc::new(OwnerOnly))
+            .with_labels([Label::new("tier", "gold")])
+            .with(A(1));
+
+        let id = cx.request_id();
+        let seed = cx.seed();
+        drop(cx);
+        for derived in [seed.context(), seed.clone().context().derive()] {
+            assert_eq!(derived.request_id(), id);
+            assert_eq!(derived.principal(), Some(&principal));
+            assert_eq!(
+                derived.credential_expiry().map(|at| at.timestamp()),
+                Some(1_900_000_000)
+            );
+            assert_eq!(derived.labels(), [Label::new("tier", "gold")]);
+            assert!(derived.authorize(&archive_note_of("u-1")).await.is_ok());
+            assert!(derived.authorize(&archive_note_of("u-2")).await.is_err());
+            assert_eq!(derived.get::<A>(), None);
+        }
+
+        let derived = Context::new().with(B("only here")).derive();
+        assert_eq!(derived.principal(), None);
+        assert!(derived.authorizer().is_none());
+        assert!(derived.extensions().is_empty());
     }
 
     #[tokio::test]
