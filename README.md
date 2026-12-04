@@ -1237,8 +1237,8 @@ let auth = server.identity_authenticator(Arc::new(auth));
 ```
 
 Users read and set their own `user_editable` attributes at `GET`/`PATCH
-<framework_path>/me/profile` (with `ETag`/`If-Match`; refused for system principals and
-signed keys), gated by Cedar's `"read-own-profile"`/`"write-own-profile"` on
+<framework_path>/me/profile` (with `ETag`/`If-Match`; refused for system principals,
+signed keys and client certificates), gated by Cedar's `"read-own-profile"`/`"write-own-profile"` on
 `Profile::"<id>"`; admins write either map through `server.user_profiles()` from routes
 of their own, gated by `"write-profile"`.
 

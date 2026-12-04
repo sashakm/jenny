@@ -25,9 +25,9 @@
 //!
 //! A name that is not `user_editable`, or a value of the wrong type, is answered `422`,
 //! with each name at fault in `errors`. A request without credentials is `401`; the
-//! service's own system principals and callers authenticated by a signed API key are
-//! `403`, before Cedar is asked; then Cedar must permit `"read-own-profile"` or
-//! `"write-own-profile"` on `Profile::"<caller id>"` (see
+//! service's own system principals and callers authenticated by a signed API key or a
+//! client certificate are `403`, before Cedar is asked; then Cedar must permit
+//! `"read-own-profile"` or `"write-own-profile"` on `Profile::"<caller id>"` (see
 //! [`jenny_security::profiles`]):
 //!
 //! ```cedar
