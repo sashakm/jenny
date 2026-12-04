@@ -403,6 +403,9 @@ The questions this ADR left open, as answered on acceptance:
      principal that gets what is granted to `Certificate::"admin"` and the
      `certificate.admin` memberships. Only an identity provider or an operator issuing
      such ids can cause it.
+   - **Stream limits** (ADR-022): `max_per_principal` counts a principal's open
+     streams under its member key, so a certificate's streams never use up the same-id
+     user's slots, nor the other way round.
    - Revoking a key as its owner by presenting it in full (`DELETE …/keys` with the
      key in the body) is unchanged: whoever holds the full key can already use it, so
      revoking it gives them nothing more.
