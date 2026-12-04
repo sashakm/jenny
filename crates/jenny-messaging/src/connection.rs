@@ -304,15 +304,15 @@ impl NatsConnectionConfig {
 /// TLS configuration with `ClientConfig::builder()`.
 ///
 /// rustls only picks one by itself when exactly one of its `ring` and `aws-lc-rs`
-/// features is on. A service whose other dependencies enable `aws-lc-rs` next to the
-/// `ring` that async-nats asks for has both, and the first TLS handshake would panic.
-/// A provider the application installed itself is kept; otherwise ring, the one
-/// async-nats is built with, becomes the default.
+/// features is on. async-nats asks for `ring` and jenny-messaging for `aws-lc-rs`, so
+/// both always are, and without a default the first TLS handshake would panic. A
+/// provider the application installed itself is kept; otherwise aws-lc-rs, with its
+/// post-quantum key exchange, becomes the default.
 fn ensure_crypto_provider() {
-    use async_nats::rustls::crypto::{CryptoProvider, ring};
+    use rustls::crypto::{CryptoProvider, aws_lc_rs};
     if CryptoProvider::get_default().is_none() {
         // Losing a race to another installer is fine: either provider works.
-        let _ = ring::default_provider().install_default();
+        let _ = aws_lc_rs::default_provider().install_default();
     }
 }
 

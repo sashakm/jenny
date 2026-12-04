@@ -226,8 +226,10 @@ As built (`jenny_server::tls`, `jenny_security::authentication::certificate`):
 `client_ca`) and `refresh_interval` (seconds, default 10). Unknown keys are refused, so a
 typo cannot leave client authentication off. Without the block a listener is plain HTTP,
 as before. TLS is rustls with the process's default crypto provider if one is installed,
-else ring, the one async-nats already builds rustls with: with `messaging` no provider
-is added, without it ring is, beside any aws-lc-rs reqwest brings. TLS 1.2 is the minimum, and ALPN offers `h2` and `http/1.1` (axum's `http2`
+else aws-lc-rs, preferring the post-quantum X25519MLKEM768 key exchange (reqwest with
+`security` and object_store with `objects` bring it anyway; without them it is a new C
+build, aws-lc-sys) (until #119 the fallback was ring, whose provider rustls
+0.23.48 deprecated for lacking one). TLS 1.2 is the minimum, and ALPN offers `h2` and `http/1.1` (axum's `http2`
 feature is on, so h2c works on a plain listener too).
 
 The listener is axum's `serve` over a `Listener` of jenny's own: a task accepts TCP
