@@ -307,7 +307,10 @@ pub enum CredentialKind {
     /// A signed API key the service minted itself (ADR-023): verified against a public
     /// key in memory, and possibly restricted to scopes and actions.
     SignedKey,
-    /// A client certificate the TLS handshake verified (ADR-023).
+    /// A client certificate the TLS handshake verified, or a trusted proxy forwarded
+    /// (ADR-023). `CedarAuthorizer` makes its principal an entity of its own type,
+    /// `Certificate`, rather than a `User`, so no policy for a user of the same id
+    /// matches it, and it cannot mint signed keys.
     Certificate,
     /// An opaque bearer token the identity provider vouched for through token
     /// introspection (RFC 7662, ADR-024).
@@ -340,6 +343,10 @@ impl Display for CredentialKind {
 /// `CedarAuthorizer` refuses every request outside a credential's
 /// [`scopes`](Self::scopes) or [`actions`](Self::actions), whatever the service's
 /// policies permit. `None` for either means unrestricted; an empty list allows nothing.
+/// It also picks the principal's entity type from the [`kind`](Self::kind): a
+/// [`Certificate`](CredentialKind::Certificate) is `Certificate::"<id>"`, every other
+/// kind a `User`. Since it is never serialised, a principal restored from an event or a
+/// record has none, and is a `User`.
 ///
 /// It holds no secret: never the key or token itself.
 ///
@@ -465,6 +472,8 @@ impl CredentialDescriptor {
 /// The kind is not part of the id, because an id is a string any credential can carry:
 /// a JWT whose `sub` is `System[my-notes/tasks]` is still a user. Policy engines see the
 /// kind as a separate entity type (`User`, `System` in Cedar), which no token can forge.
+/// A `User` that authenticated with a client certificate is `Certificate` in Cedar; see
+/// [`CredentialDescriptor`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PrincipalKind {
     /// Someone or something that authenticated: a token's subject, an API key's owner,

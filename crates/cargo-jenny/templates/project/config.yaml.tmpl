@@ -68,6 +68,7 @@ server:
   # optional (anonymous connections are served too) | required (refused without one).
   # A verified certificate authenticates a request that sends no Authorization header
   # (AuthenticationConfig::with_certificates_enabled, with the security feature).
+  # Cedar sees that caller as Certificate::"<id>", never as a User.
   # tls:
   #   cert: /etc/tls/tls.crt
   #   key: /etc/tls/tls.key
@@ -276,8 +277,8 @@ persistence:
 # (JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET) or a mounted file.
 # Principals are resolved through `server.identity_authenticator(…)`; give
 # `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
-# `with_schema` (`security.policies` below does this for you), and Cedar's `User` type
-# is generated from it (so your schema must not declare `User`).
+# `with_schema` (`security.policies` below does this for you), and Cedar's `User` and
+# `Certificate` types are generated from it (so your schema must declare neither).
 # security:
 #   identity:
 #     attributes:

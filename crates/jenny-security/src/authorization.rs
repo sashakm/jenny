@@ -6,7 +6,7 @@
 //!
 //! | Cedar | Built from |
 //! |---|---|
-//! | `principal` | `User::"<Principal::id>"`, or `System::"<service>/<component>"` for a [system principal](Principal::system), a member of `Role::"<name>"` for each of [`Principal::roles`], and of its [stored scopes](self#scopes). Its attributes are the principal's claims plus `id`, and its [claimed values](Principal::claimed) as the record `claimed`; with an [identity schema](self#identity-attributes), only the declared ones. |
+//! | `principal` | `User::"<Principal::id>"`, or `System::"<service>/<component>"` for a [system principal](Principal::system), or `Certificate::"<Principal::id>"` for a caller that authenticated with a [client certificate](self#client-certificates-certificate), a member of `Role::"<name>"` for each of [`Principal::roles`], and of its [stored scopes](self#scopes). Its attributes are the principal's claims plus `id`, and its [claimed values](Principal::claimed) as the record `claimed`; with an [identity schema](self#identity-attributes), only the declared ones. |
 //! | `action` | `Action::"<AccessRequest::action>"`: the HTTP method for the REST gate, a verb such as `"archive"` for a use case |
 //! | `resource` | `<Resource::kind>::"<Resource::id>"`, a member of each of its parents, with its attributes; a `Scope` among them completed with its [stored ancestors](self#scopes) |
 //! | `context` | [`AccessRequest::context`] |
@@ -43,13 +43,44 @@
 //! `system.roles`, like a user of the roles its token carries. With a schema, `System`
 //! has to be declared for a system principal to be authorized at all.
 //!
+//! ### Client certificates: `Certificate`
+//!
+//! A caller that authenticated with a [client certificate](crate::authentication::certificate)
+//! (its [credential](Principal::credential)'s kind is
+//! [`Certificate`](CredentialKind::Certificate)) is the entity `Certificate::"<id>"`,
+//! whatever field of the certificate named it. A certificate whose common name is
+//! `admin` is `Certificate::"admin"`, and a token whose `sub` is `admin` is
+//! `User::"admin"`: no policy that names a principal or its type matches the other, so
+//! a CA that signs a certificate for `admin` cannot borrow what such policies grant the
+//! user, nor a token issuer what they grant the certificate. A prefix in the id (`cert:admin`) would not do that: a token's `sub`
+//! can carry the prefix too.
+//!
+//! ```cedar
+//! permit (principal == Certificate::"spiffe://cluster.local/ns/shop/sa/orders", action, resource);
+//! permit (principal is Certificate, action == Action::"GET", resource is Route)
+//! when { principal has subject && principal.subject like "*,O=Shop" };
+//! ```
+//!
+//! Like a user, it is a member of `Role::"<name>"` for each of its roles, and its
+//! attributes are its own plus `id`. With a schema, `Certificate` has to be declared for
+//! a certificate caller to be authorized at all, and only the attributes declared for it
+//! are kept. With an [identity schema](self#identity-attributes), it shows Cedar what a
+//! user would (filled from the schema's `certificate` sources) except `claimed`, and the
+//! `Certificate` type is generated beside `User`. The credential is never serialised, so
+//! a principal restored from an event or a stored record is a `User` again, as it is
+//! never a `System` (ADR-033). Stored scope memberships are still keyed by the id alone,
+//! so a certificate principal is a member of the scopes the user with the same id is a
+//! member of, and an identity schema's `profile` sources read that user's stored
+//! profile: roles or attributes taken from there are shared by id too.
+//!
 //! ### With a schema
 //!
 //! [`with_schema`](CedarAuthorizer::with_schema) validates every policy against a Cedar
 //! schema when the service starts, so a typo in an entity type or attribute name fails
 //! the deployment instead of quietly never matching. From then on every request is
 //! checked against the schema too, and the principal only carries the claims the schema
-//! declares for `User`. Undeclared claims are dropped rather than failing every request.
+//! declares for its type (`User`, `System` or `Certificate`). Undeclared claims are
+//! dropped rather than failing every request.
 //! `docs/data/cedar/` in the jenny repository has a schema for the HTTP gate to start from.
 //!
 //! ### Identity attributes
@@ -60,7 +91,8 @@
 //! Cedar may see (`cedar: true`, the default) as `principal.<name>`, and each
 //! `user_editable` one only as `principal.claimed.<name>`. An `{ entity: Team }`
 //! attribute is a reference to `Team::"<id>"`. Every other attribute and claimed value
-//! stays out of policies. A system principal is not affected.
+//! stays out of policies. A [certificate principal](self#client-certificates-certificate)
+//! is shown the same way, without `claimed`. A system principal is not affected.
 //!
 //! ```cedar
 //! permit (principal, action == Action::"GET", resource)
@@ -69,10 +101,11 @@
 //!   when { principal has claimed && principal.claimed has display_name };
 //! ```
 //!
-//! With [`with_schema`](CedarAuthorizer::with_schema) after it, the `User` entity type is
-//! generated from the identity schema ([`IdentitySchema::cedar_schema`]) and merged into
-//! the service's, which declares everything else (`Role`, the entity types attributes
-//! refer to) and must not declare `User` itself. So a policy that reads
+//! With [`with_schema`](CedarAuthorizer::with_schema) after it, the `User` and
+//! `Certificate` entity types are generated from the identity schema
+//! ([`IdentitySchema::cedar_schema`]) and merged into the service's, which declares
+//! everything else (`Role`, the entity types attributes refer to) and must declare
+//! neither itself. So a policy that reads
 //! `principal.display_name` of a `user_editable` attribute fails validation at startup.
 //!
 //! ### Static entities
@@ -133,8 +166,8 @@
 //! - each `Scope` among the resource's ancestors, whether the request or a
 //!   [static entity](CedarAuthorizer::with_entities) put it there, with its stored
 //!   parents as well as the request's, and every scope above those;
-//! - the principal (`User`, and `System` too) as a member of the scopes it is a direct
-//!   member of, and every scope above those.
+//! - the principal (`User`, `System` and `Certificate`) as a member of the scopes it is
+//!   a direct member of, and every scope above those.
 //!
 //! So `resource in Scope::"acme"` and `principal in Scope::"acme"` hold for everything
 //! nested under `acme`, though the request named only the nearest scope of the resource,
@@ -153,14 +186,15 @@
 //! Scope ids are qualified by [`in_namespace`](CedarAuthorizer::in_namespace) like every
 //! other type, and a static entity still wins over a stored scope with the same uid. A
 //! schema has to declare `Scope` once scopes are attached, nested in itself, and the
-//! principals as its members; the `User` type generated from an identity schema is
-//! already:
+//! principals as its members; the `User` and `Certificate` types generated from an
+//! identity schema are already:
 //!
 //! ```cedarschema
 //! entity Role;
 //! entity Scope in [Scope];
 //! entity User in [Role, Scope];
 //! entity System in [Role, Scope];
+//! entity Certificate in [Role, Scope];
 //! ```
 //!
 //! #### Freshness
@@ -299,7 +333,7 @@ use thiserror::Error;
 use tracing::{debug, error, info, warn};
 
 use jenny_core::domain::scope::Member;
-use jenny_core::domain::{AuthorizationError, Principal, PrincipalKind};
+use jenny_core::domain::{AuthorizationError, CredentialKind, Principal, PrincipalKind};
 use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
 use jenny_core::port::{PolicyLinks, ScopeListener, Scopes};
 
@@ -321,6 +355,11 @@ pub const PRINCIPAL_TYPE: &str = "User";
 /// The entity type of the calling [`Principal`] when it is the service itself
 /// ([`PrincipalKind::System`]).
 pub const SYSTEM_TYPE: &str = "System";
+/// The entity type of the calling [`Principal`] when it authenticated with a client
+/// certificate (its [credential](Principal::credential)'s kind is
+/// [`Certificate`](CredentialKind::Certificate)). See
+/// [Client certificates](self#client-certificates-certificate).
+pub const CERTIFICATE_TYPE: &str = "Certificate";
 /// The entity type of each of the principal's roles.
 pub const ROLE_TYPE: &str = "Role";
 /// The entity type of actions. Cedar requires actions to be of a type named `Action`.
@@ -479,7 +518,7 @@ struct Snapshot {
     /// source, before its first load.
     loaded: bool,
     /// Whether stored scopes are attached: `Scope` must then be declared by a schema, and
-    /// the generated `User` type is a member of it.
+    /// the generated `User` and `Certificate` types are members of it.
     scoped: bool,
     /// The stored scopes and memberships, once loaded.
     scopes: Option<Arc<ScopeIndex>>,
@@ -496,6 +535,26 @@ struct Schema {
     principal_attributes: HashSet<String>,
     /// The same, for `System`.
     system_attributes: HashSet<String>,
+    /// The same, for `Certificate`.
+    certificate_attributes: HashSet<String>,
+}
+
+/// Which entity type a principal is in Cedar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrincipalType {
+    User,
+    System,
+    Certificate,
+}
+
+impl PrincipalType {
+    fn name(self) -> &'static str {
+        match self {
+            Self::User => PRINCIPAL_TYPE,
+            Self::System => SYSTEM_TYPE,
+            Self::Certificate => CERTIFICATE_TYPE,
+        }
+    }
 }
 
 /// What a [`CedarAuthorizer::refresh`] did.
@@ -582,10 +641,11 @@ impl CedarAuthorizer {
     /// Show Cedar the user principal as `schema` declares it (ADR-024): `id`, each
     /// attribute Cedar may see as `principal.<name>`, and the `user_editable` ones only
     /// as `principal.claimed.<name>`. Nothing else of a user principal reaches a policy,
-    /// with or without a service schema. See [Identity attributes](self#identity-attributes).
+    /// with or without a service schema. A certificate principal is shown the same way,
+    /// without `claimed`. See [Identity attributes](self#identity-attributes).
     ///
-    /// Call it before [`with_schema`](Self::with_schema), which merges the `User` type
-    /// the schema generates ([`IdentitySchema::cedar_schema`]) into the service's, or, for
+    /// Call it before [`with_schema`](Self::with_schema), which merges the `User` and
+    /// `Certificate` types the schema generates ([`IdentitySchema::cedar_schema`]) into the service's, or, for
     /// an authorizer [built from a source](Self::from_source), before its first refresh.
     ///
     /// The authorizer reads a declared attribute by its name and checks its type, but
@@ -599,7 +659,7 @@ impl CedarAuthorizer {
             if snapshot.schema.is_some() {
                 return Err(PolicyError::Schema(
                     "with_identity_schema must be called before with_schema, which merges the \
-                     `User` type it generates, and before an authorizer built from a source \
+                     `User` and `Certificate` types it generates, and before an authorizer built from a source \
                      first loads"
                         .to_string(),
                 ));
@@ -612,7 +672,7 @@ impl CedarAuthorizer {
     /// Merge `declarations`, in Cedar's schema syntax, into the service's schema whenever
     /// one loads: what an adapter generates for its own requests, such as gRPC's
     /// `entity GrpcService in [Resource];` and one action per method (ADR-021), the way
-    /// the identity schema's `User` type is merged. They are put into the
+    /// the identity schema's `User` and `Certificate` types are merged. They are put into the
     /// [namespace](Self::in_namespace) when there is one. Without a schema they are not
     /// used.
     ///
@@ -644,7 +704,8 @@ impl CedarAuthorizer {
         Ok(())
     }
 
-    /// Put jenny's entity types (`User`, `Role`, `Action`, and resource kinds without a
+    /// Put jenny's entity types (`User`, `System`, `Certificate`, `Role`, `Action`,
+    /// `Scope`, and resource kinds without a
     /// `::`) into a Cedar namespace, so that `User` becomes `Shop::User`.
     ///
     /// Call it before [`with_schema`](Self::with_schema), which reads the principal's
@@ -662,8 +723,9 @@ impl CedarAuthorizer {
     /// Validate the policies against a schema, in Cedar's schema syntax or its JSON
     /// form, and check every request against it from now on.
     ///
-    /// After [`with_identity_schema`](Self::with_identity_schema), the `User` type it
-    /// generates is merged in, and a schema that declares `User` itself is refused. An
+    /// After [`with_identity_schema`](Self::with_identity_schema), the `User` and
+    /// `Certificate` types it generates are merged in, and a schema that declares either
+    /// itself is refused. An
     /// authorizer [built from a source](Self::from_source) takes its schema from the
     /// source and refuses this.
     pub fn with_schema(self, schema: &str) -> Result<Self, PolicyError> {
@@ -891,7 +953,8 @@ impl CedarAuthorizer {
     ///
     /// Call it before [`with_schema`](Self::with_schema), or, for an authorizer
     /// [built from a source](Self::from_source), before its first refresh: the schema
-    /// must then declare `Scope`, and a generated `User` type is a member of it. Until
+    /// must then declare `Scope`, and the generated `User` and `Certificate` types are
+    /// members of it. Until
     /// [`refresh_scopes`](Self::refresh_scopes) first succeeds, nothing is allowed: every
     /// request is [`Unavailable`](AuthorizationError::Unavailable), with the
     /// `refresh_interval` as its `retry_after`.
@@ -1258,21 +1321,23 @@ impl Snapshot {
         let namespace = self.namespace.as_deref().unwrap_or_default();
         let system_attributes = declared_attributes(&described, namespace, SYSTEM_TYPE);
         let mut fragments = vec![fragment];
-        let principal_attributes = match &self.identity {
-            None => declared_attributes(&described, namespace, PRINCIPAL_TYPE),
+        let (principal_attributes, certificate_attributes) = match &self.identity {
+            None => (
+                declared_attributes(&described, namespace, PRINCIPAL_TYPE),
+                declared_attributes(&described, namespace, CERTIFICATE_TYPE),
+            ),
             Some(identity) => {
-                if described[namespace]["entityTypes"]
-                    .get(PRINCIPAL_TYPE)
-                    .is_some()
-                {
-                    return Err(PolicyError::Schema(format!(
-                        "the service's schema declares `{}`, which jenny generates from the \
-                         identity attributes (`security.identity.attributes`); remove it from \
-                         the service's schema",
-                        self.type_name(PRINCIPAL_TYPE)
-                            .map(|name| name.to_string())
-                            .unwrap_or_else(|_| PRINCIPAL_TYPE.to_string())
-                    )));
+                for generated in [PRINCIPAL_TYPE, CERTIFICATE_TYPE] {
+                    if described[namespace]["entityTypes"].get(generated).is_some() {
+                        return Err(PolicyError::Schema(format!(
+                            "the service's schema declares `{}`, which jenny generates from \
+                             the identity attributes (`security.identity.attributes`); remove \
+                             it from the service's schema",
+                            self.type_name(generated)
+                                .map(|name| name.to_string())
+                                .unwrap_or_else(|_| generated.to_string())
+                        )));
+                    }
                 }
                 let generated = identity.cedar_schema_with_parents(
                     self.namespace.as_deref(),
@@ -1284,7 +1349,9 @@ impl Snapshot {
                 );
                 let (generated, _) = cedar::SchemaFragment::from_cedarschema_str(&generated)
                     .map_err(|e| {
-                        PolicyError::Schema(format!("the generated `User` type: {e}\n{generated}"))
+                        PolicyError::Schema(format!(
+                            "the generated `User` and `Certificate` types: {e}\n{generated}"
+                        ))
                     })?;
                 let described = generated
                     .to_json_string()
@@ -1292,7 +1359,10 @@ impl Snapshot {
                     .and_then(|json| serde_json::from_str::<Value>(&json).ok())
                     .unwrap_or_default();
                 fragments.push(generated);
-                declared_attributes(&described, namespace, PRINCIPAL_TYPE)
+                (
+                    declared_attributes(&described, namespace, PRINCIPAL_TYPE),
+                    declared_attributes(&described, namespace, CERTIFICATE_TYPE),
+                )
             }
         };
         if self.scoped {
@@ -1328,6 +1398,7 @@ impl Snapshot {
             schema,
             principal_attributes,
             system_attributes,
+            certificate_attributes,
         });
         self.rebuild_entities()
     }
@@ -1377,6 +1448,24 @@ impl Snapshot {
         ))
     }
 
+    /// `System` for the service itself, `Certificate` for a caller that authenticated
+    /// with a client certificate, `User` for every other caller. The credential is never
+    /// serialised, so a principal restored from an event or a record has none and is a
+    /// `User` (ADR-033).
+    fn principal_type(principal: &Principal) -> PrincipalType {
+        match principal.kind() {
+            PrincipalKind::System => PrincipalType::System,
+            PrincipalKind::User
+                if principal
+                    .credential()
+                    .is_some_and(|credential| credential.kind() == CredentialKind::Certificate) =>
+            {
+                PrincipalType::Certificate
+            }
+            PrincipalKind::User => PrincipalType::User,
+        }
+    }
+
     /// The Cedar request for `request`, and the entities it is evaluated against.
     fn query(
         &self,
@@ -1387,12 +1476,10 @@ impl Snapshot {
         debug_assert!(self.loaded, "queried before the policy source loaded");
         let schema = self.schema();
 
-        // The kind picks the entity type, so no id can pass a user off as the service.
-        let principal_type = match principal.kind() {
-            PrincipalKind::User => PRINCIPAL_TYPE,
-            PrincipalKind::System => SYSTEM_TYPE,
-        };
-        let principal_uid = self.uid(principal_type, principal.id())?;
+        // The kind, and for a user the kind of credential, picks the entity type, so no
+        // id can pass a user off as the service, nor a certificate's name off as a user.
+        let principal_type = Self::principal_type(principal);
+        let principal_uid = self.uid(principal_type.name(), principal.id())?;
         let roles = principal
             .roles()
             .iter()
@@ -1411,10 +1498,15 @@ impl Snapshot {
             principal_parents.push(self.uid(SCOPE_TYPE, scope)?);
         }
 
-        let principal_entity = match (&self.identity, principal.kind()) {
-            (Some(identity), PrincipalKind::User) => {
-                self.identified_entity(identity, &principal_uid, principal, &principal_parents)?
-            }
+        let principal_entity = match (&self.identity, principal_type) {
+            (Some(identity), PrincipalType::User | PrincipalType::Certificate) => self
+                .identified_entity(
+                    identity,
+                    &principal_uid,
+                    principal,
+                    &principal_parents,
+                    principal_type == PrincipalType::User,
+                )?,
             _ => {
                 let mut attributes: Map<String, Value> = principal
                     .attributes()
@@ -1427,9 +1519,10 @@ impl Snapshot {
                 }
                 attributes.insert("id".to_string(), Value::String(principal.id().to_string()));
                 if let Some(schema) = &self.schema {
-                    let declared = match principal.kind() {
-                        PrincipalKind::User => &schema.principal_attributes,
-                        PrincipalKind::System => &schema.system_attributes,
+                    let declared = match principal_type {
+                        PrincipalType::User => &schema.principal_attributes,
+                        PrincipalType::System => &schema.system_attributes,
+                        PrincipalType::Certificate => &schema.certificate_attributes,
                     };
                     attributes.retain(|key, _| declared.contains(key));
                 }
@@ -1610,15 +1703,21 @@ const CLAIMED: &str = "claimed";
 impl Snapshot {
     /// A user principal as the identity schema declares it: `id`, the attributes Cedar
     /// may see, and the claimed values of the `user_editable` ones in `claimed`, each
-    /// conformed to its type, so an entity attribute is a reference to an entity.
+    /// conformed to its type, so an entity attribute is a reference to an entity. A
+    /// certificate principal the same, without `claimed` (`with_claimed` false): its
+    /// generated type has none.
     fn identified_entity(
         &self,
         identity: &IdentitySchema,
         uid: &cedar::EntityUid,
         principal: &Principal,
         roles: &[cedar::EntityUid],
+        with_claimed: bool,
     ) -> Result<cedar::Entity, String> {
-        let (attributes, claimed) = identity.cedar_view(principal);
+        let (attributes, mut claimed) = identity.cedar_view(principal);
+        if !with_claimed {
+            claimed.clear();
+        }
         let id = Value::String(principal.id().to_string());
         if self.schema.is_some() {
             // Cedar's JSON entity format, parsed against the schema.
@@ -2035,9 +2134,14 @@ fn parse_policies(source: &str, origin: &str) -> Result<cedar::PolicySet, Policy
 }
 
 /// With stored scopes, a schema must declare `Scope` as a member of `Scope`, and the
-/// principals it declares (`User` unless jenny generates it, `System`) as members of
-/// `Scope`, or a request with a scope or a member would not conform and be denied.
-fn check_scope_types(schema: &Value, namespace: &str, check_user: bool) -> Result<(), PolicyError> {
+/// principals it declares (`User` and `Certificate` unless jenny generates them,
+/// `System`) as members of `Scope`, or a request with a scope or a member would not
+/// conform and be denied.
+fn check_scope_types(
+    schema: &Value,
+    namespace: &str,
+    check_users: bool,
+) -> Result<(), PolicyError> {
     let types = &schema[namespace]["entityTypes"];
     let in_scope = |kind: &str| {
         types[kind]["memberOfTypes"]
@@ -2060,8 +2164,8 @@ fn check_scope_types(schema: &Value, namespace: &str, check_user: bool) -> Resul
         )));
     }
     let mut kinds = vec![SCOPE_TYPE, SYSTEM_TYPE];
-    if check_user {
-        kinds.push(PRINCIPAL_TYPE);
+    if check_users {
+        kinds.extend([PRINCIPAL_TYPE, CERTIFICATE_TYPE]);
     }
     for kind in kinds {
         if types.get(kind).is_some() && !in_scope(kind) {
@@ -2116,6 +2220,7 @@ fn expression(value: &Value) -> Option<cedar::RestrictedExpression> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jenny_core::domain::CredentialDescriptor;
 
     fn principal(id: &str, roles: &[&str]) -> Principal {
         Principal::builder(id)
@@ -2286,6 +2391,165 @@ mod tests {
             Resource::new("Note", 1).with_attribute("owner", "u-1"),
         );
         assert!(!allows(&without, &Principal::system("my-notes", "tasks"), archive).await);
+    }
+
+    /// A principal as the certificate authenticator builds it.
+    fn certificate(id: &str, roles: &[&str]) -> Principal {
+        Principal::builder(id)
+            .with_attribute("roles", roles)
+            .with_attribute("subject", format!("CN={id},O=Shop"))
+            .with_attribute("serial", "01:A4")
+            .with_attribute("san_dns", Vec::<String>::new())
+            .with_attribute("not_after", 4_102_444_800_u64)
+            .build()
+            .with_credential(CredentialDescriptor::new(CredentialKind::Certificate))
+    }
+
+    fn with_credential(id: &str, kind: CredentialKind) -> Principal {
+        principal(id, &[]).with_credential(CredentialDescriptor::new(kind))
+    }
+
+    #[tokio::test]
+    async fn a_certificate_principal_is_a_certificate_entity_that_no_user_matches() {
+        let for_user = CedarAuthorizer::new(
+            r#"permit (principal == User::"admin", action == Action::"archive", resource);"#,
+        )
+        .unwrap();
+        let for_certificate = CedarAuthorizer::new(
+            r#"permit (principal == Certificate::"admin", action == Action::"archive", resource);"#,
+        )
+        .unwrap();
+        let archive = || AccessRequest::new("archive", Resource::new("Note", 7));
+
+        // Every credential but a certificate, and none at all, is a user.
+        let users = [
+            principal("admin", &[]),
+            with_credential("admin", CredentialKind::JsonWebToken),
+            with_credential("admin", CredentialKind::OpaqueToken),
+            with_credential("admin", CredentialKind::ApiKey),
+            with_credential("admin", CredentialKind::SignedKey),
+        ];
+        for user in &users {
+            assert!(allows(&for_user, user, archive()).await, "{user:?}");
+            assert!(!allows(&for_certificate, user, archive()).await, "{user:?}");
+        }
+        let admin = certificate("admin", &[]);
+        assert!(!allows(&for_user, &admin, archive()).await);
+        assert!(allows(&for_certificate, &admin, archive()).await);
+        // Another certificate's name is another entity.
+        assert!(!allows(&for_certificate, &certificate("ops", &[]), archive()).await);
+
+        // Serde never restores a credential, so a stored or forwarded caller is a user.
+        let restored: Principal =
+            serde_json::from_value(serde_json::to_value(&admin).unwrap()).unwrap();
+        assert!(restored.credential().is_none());
+        assert!(allows(&for_user, &restored, archive()).await);
+        assert!(!allows(&for_certificate, &restored, archive()).await);
+    }
+
+    #[tokio::test]
+    async fn a_certificate_principal_matches_is_certificate_and_holds_its_roles() {
+        let authorizer = CedarAuthorizer::new(
+            r#"permit (principal is Certificate, action == Action::"GET", resource is Route)
+                 when { principal.subject like "*,O=Shop" && principal.id == "orders" };
+               permit (principal in Role::"Maintenance", action == Action::"archive", resource);"#,
+        )
+        .unwrap();
+        let get = || AccessRequest::new("GET", route("/api/orders"));
+        let archive = || AccessRequest::new("archive", Resource::new("Note", 7));
+
+        assert!(allows(&authorizer, &certificate("orders", &[]), get()).await);
+        assert!(!allows(&authorizer, &certificate("orders", &[]), archive()).await);
+        // A user with the same id and attributes is not a certificate.
+        let user = Principal::builder("orders")
+            .with_attribute("subject", "CN=orders,O=Shop")
+            .build();
+        assert!(!allows(&authorizer, &user, get()).await);
+
+        let maintainer = certificate("orders", &["Maintenance"]);
+        assert!(allows(&authorizer, &maintainer, archive()).await);
+    }
+
+    #[tokio::test]
+    async fn with_a_schema_a_certificate_principal_needs_the_certificate_type() {
+        // `SCHEMA` declares no `Certificate`: the request does not validate, so denied.
+        let without =
+            CedarAuthorizer::new(r#"permit (principal, action == Action::"archive", resource);"#)
+                .unwrap()
+                .with_schema(SCHEMA)
+                .unwrap();
+        let archive = || {
+            AccessRequest::new(
+                "archive",
+                Resource::new("Note", 1).with_attribute("owner", "u-1"),
+            )
+        };
+        assert!(allows(&without, &principal("admin", &[]), archive()).await);
+        assert!(!allows(&without, &certificate("admin", &[]), archive()).await);
+
+        // Declared: only its declared attributes are kept, so an undeclared one (`serial`,
+        // `san_dns`, …) does not fail the request, and a declared one reaches the policy.
+        let with_certificate = format!(
+            "{SCHEMA}\nentity Certificate in [Role] {{ id: String, subject: String, not_after: Long }};\n\
+             action rotate appliesTo {{ principal: [Certificate], resource: [Note] }};"
+        );
+        let with = CedarAuthorizer::new(
+            r#"permit (principal is Certificate, action == Action::"rotate", resource)
+                 when { principal.subject == "CN=admin,O=Shop" && principal.not_after > 0 };"#,
+        )
+        .unwrap()
+        .with_schema(&with_certificate)
+        .unwrap();
+        let rotate = || {
+            AccessRequest::new(
+                "rotate",
+                Resource::new("Note", 1).with_attribute("owner", "u-1"),
+            )
+        };
+        assert!(allows(&with, &certificate("admin", &[]), rotate()).await);
+        assert!(!allows(&with, &certificate("ops", &[]), rotate()).await);
+        // `rotate` applies to certificates only.
+        assert!(!allows(&with, &principal("admin", &[]), rotate()).await);
+
+        // A policy reading an undeclared attribute fails validation at startup.
+        let error = CedarAuthorizer::new(
+            r#"permit (principal is Certificate, action == Action::"rotate", resource)
+                 when { principal.serial == "01:A4" };"#,
+        )
+        .unwrap()
+        .with_schema(&with_certificate)
+        .unwrap_err();
+        assert!(matches!(error, PolicyError::Validation(_)), "{error}");
+    }
+
+    #[tokio::test]
+    async fn in_a_namespace_a_certificate_principal_is_namespaced() {
+        let authorizer = CedarAuthorizer::new(
+            r#"permit (principal == Shop::Certificate::"admin", action == Shop::Action::"archive", resource);"#,
+        )
+        .unwrap()
+        .in_namespace("Shop");
+        let archive = || AccessRequest::new("archive", Resource::new("Note", 7));
+        assert!(allows(&authorizer, &certificate("admin", &[]), archive()).await);
+        assert!(!allows(&authorizer, &principal("admin", &[]), archive()).await);
+
+        // With a schema, the declared attributes are read from the namespace too.
+        let schema = "namespace Shop {
+            entity Role;
+            entity Note;
+            entity Certificate in [Role] { id: String, subject: String };
+            action archive appliesTo { principal: [Certificate], resource: [Note] };
+        }";
+        let with = CedarAuthorizer::new(
+            r#"permit (principal is Shop::Certificate, action == Shop::Action::"archive", resource)
+                 when { principal.subject == "CN=admin,O=Shop" };"#,
+        )
+        .unwrap()
+        .in_namespace("Shop")
+        .with_schema(schema)
+        .unwrap();
+        assert!(allows(&with, &certificate("admin", &[]), archive()).await);
+        assert!(!allows(&with, &certificate("ops", &[]), archive()).await);
     }
 
     #[tokio::test]
@@ -2757,6 +3021,21 @@ mod tests {
         action archive appliesTo { principal: [User], resource: [Note] };
     "#;
 
+    /// The same, with the actions open to certificate principals too.
+    const SCHEMA_WITHOUT_USER_FOR_CERTIFICATES: &str = r#"
+        entity Role in [Role];
+        entity Team;
+        entity Adapter;
+        entity Resource in [Adapter];
+        entity Route in [Resource];
+        entity Note { owner: String };
+        type Http = { path: String };
+        action "GET", "DELETE" appliesTo {
+            principal: [User, Certificate], resource: [Route], context: Http
+        };
+        action archive appliesTo { principal: [User, Certificate], resource: [Note] };
+    "#;
+
     fn identity() -> IdentitySchema {
         serde_json::from_value(json!({
             "roles": { "type": { "set": "string" }, "from": [{ "claim": "roles" }] },
@@ -2943,6 +3222,72 @@ mod tests {
         assert!(matches!(error, PolicyError::Validation(_)), "{error}");
     }
 
+    #[tokio::test]
+    async fn identity_attributes_reach_cedar_for_a_certificate_principal_without_claimed() {
+        let without = CedarAuthorizer::new(IDENTITY_POLICIES)
+            .unwrap()
+            .with_identity_schema(&identity())
+            .unwrap();
+        let with = CedarAuthorizer::new(IDENTITY_POLICIES)
+            .unwrap()
+            .with_identity_schema(&identity())
+            .unwrap()
+            .with_schema(SCHEMA_WITHOUT_USER_FOR_CERTIFICATES)
+            .unwrap();
+        let alice =
+            identified().with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        for authorizer in [&without, &with] {
+            // Typed attributes as a user's, but no claimed values.
+            assert_eq!(
+                identity_decisions(authorizer, &alice).await,
+                [true, true, false]
+            );
+        }
+
+        // The generated types keep the two apart.
+        let only_users = CedarAuthorizer::new(
+            r#"permit (principal is User, action == Action::"GET", resource);"#,
+        )
+        .unwrap()
+        .with_identity_schema(&identity())
+        .unwrap()
+        .with_schema(SCHEMA_WITHOUT_USER_FOR_CERTIFICATES)
+        .unwrap();
+        let get = || {
+            AccessRequest::new("GET", route("/api/orders/{id}"))
+                .with_context("path", "/api/orders/1")
+        };
+        assert!(allows(&only_users, &identified(), get()).await);
+        assert!(!allows(&only_users, &alice, get()).await);
+
+        // A certificate's `claimed` is not declared, so a policy reading it fails validation.
+        let error = CedarAuthorizer::new(
+            r#"permit (principal is Certificate, action == Action::"GET", resource)
+                 when { principal.claimed has display_name };"#,
+        )
+        .unwrap()
+        .with_identity_schema(&identity())
+        .unwrap()
+        .with_schema(SCHEMA_WITHOUT_USER_FOR_CERTIFICATES)
+        .unwrap_err();
+        assert!(matches!(error, PolicyError::Validation(_)), "{error}");
+    }
+
+    #[test]
+    fn a_service_schema_that_declares_certificate_is_refused_with_an_identity_schema() {
+        let error = CedarAuthorizer::new("permit (principal, action, resource);")
+            .unwrap()
+            .with_identity_schema(&identity())
+            .unwrap()
+            .with_schema(&format!(
+                "{SCHEMA_WITHOUT_USER} entity Certificate in [Role];"
+            ))
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(matches!(error, PolicyError::Schema(_)), "{message}");
+        assert!(message.contains("declares `Certificate`"), "{message}");
+    }
+
     #[test]
     fn a_service_schema_that_declares_user_is_refused() {
         let error = CedarAuthorizer::new("permit (principal, action, resource);")
@@ -2984,16 +3329,25 @@ mod tests {
     }
 
     #[test]
-    fn the_generated_user_type_validates_the_example_policies() {
+    fn the_generated_types_validate_the_example_policies() {
         let schema = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../docs/data/cedar/http.cedarschema"
         ))
         .unwrap();
-        // The schema the docs ship, with its hand-written `User` taken out.
-        let start = schema.find("entity User in [Role] {").unwrap();
-        let end = start + schema[start..].find("};").unwrap() + 2;
-        let without_user = format!("{}{}", &schema[..start], &schema[end..]);
+        // The schema the docs ship, with its hand-written `User` and `Certificate` taken
+        // out.
+        let cut = |schema: &str, declaration: &str| {
+            let start = schema.find(declaration).unwrap();
+            let end = start + schema[start..].find("};").unwrap() + 2;
+            (
+                format!("{}{}", &schema[..start], &schema[end..]),
+                start,
+                end,
+            )
+        };
+        let (without_user, start, end) = cut(&schema, "entity User in [Role] {");
+        let (without_user, _, _) = cut(&without_user, "entity Certificate in [Role] {");
         let identity: IdentitySchema = serde_json::from_value(json!({
             "roles": { "type": { "set": "string" }, "from": [{ "claim": "roles" }] },
             "email": { "type": "string", "from": [{ "claim": "email", "if": "email_verified" }] },
@@ -3830,6 +4184,11 @@ mod tests {
             (
                 "entity Role; entity Scope in [Scope]; entity User in [Role];",
                 "`User` must be declared a member of `Scope`",
+            ),
+            (
+                "entity Role; entity Scope in [Scope]; entity User in [Role, Scope];
+                 entity Certificate in [Role];",
+                "`Certificate` must be declared a member of `Scope`",
             ),
         ] {
             let error = CedarAuthorizer::new("permit (principal, action, resource);")

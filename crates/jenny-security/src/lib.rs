@@ -12,7 +12,7 @@
 //! An [identity attribute schema](identity) (ADR-024, opt-in) says which attributes a
 //! principal carries and where each comes from: [`IdentityAuthenticator`] wraps any
 //! authenticator with one, and [`CedarAuthorizer::with_identity_schema`] generates Cedar's
-//! `User` type from it. Attributes a credential does not carry come from a principal's
+//! `User` and `Certificate` types from it. Attributes a credential does not carry come from a principal's
 //! stored [profile](profiles), cached per principal, which users and admins write
 //! through the [`UserProfiles`] use cases, and from the identity provider's
 //! [`userinfo`] endpoint. A client certificate's fields are sources too, and

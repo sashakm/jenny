@@ -59,7 +59,10 @@
 //!
 //! The service's own system principals have no profile of their own, and a caller
 //! authenticated by a signed API key is a snapshot of its owner, so both are refused
-//! `read_own` and `update_own` before Cedar is asked. Every write is versioned: it
+//! `read_own` and `update_own` before Cedar is asked. A caller authenticated by a client
+//! certificate is not refused here: its profile is the one of its id, as a user's of
+//! the same id is, so grant `read-own-profile`/`write-own-profile` to `User` only (the
+//! schema above does; ADR-023, *Not built yet*). Every write is versioned: it
 //! names the version it read (an `If-Match`), or is checked against the version loaded
 //! just before, and a lost race is [`Stale`](DomainError::Stale).
 

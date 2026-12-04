@@ -47,8 +47,9 @@
 //!
 //! Without a schema, nothing needs declaring. With one, [`subscribe_schema_fragment`] is
 //! what `jenny-server` merges into it when the service streams events: action
-//! `subscribe` for `User` and `System` on `Scope` and `Adapter`, so the service's schema
-//! must declare `Scope` and `System`, as the reference `docs/data/cedar/http.cedarschema`
+//! `subscribe` for `User`, `System` and `Certificate` on `Scope` and `Adapter`, so the
+//! service's schema must declare `Scope`, `System` and `Certificate`, as the reference
+//! `docs/data/cedar/http.cedarschema`
 //! does (`entity Scope in [Scope];`), and only once: Cedar refuses a second
 //! declaration. Cedar declares an action's `appliesTo` once, so a service whose
 //! resource streams name kinds of its own (a loader's `Resource::new("Note", …)`) lists
@@ -125,14 +126,15 @@ pub async fn authorize_subscription(cx: &Context, target: SubscriptionTarget) ->
     Ok(authorizer.authorize(principal, &request).await?)
 }
 
-/// The Cedar declaration of action [`SUBSCRIBE`], for `User` and `System` on `Scope` and
-/// `Adapter`: what `jenny-server` merges into the service's schema when it streams events
-/// (see the [module documentation](self)).
+/// The Cedar declaration of action [`SUBSCRIBE`], for `User`, `System` and `Certificate`
+/// (a caller that authenticated with a client certificate) on `Scope` and `Adapter`:
+/// what `jenny-server` merges into the service's schema when it streams events (see the
+/// [module documentation](self)). The service's schema declares the three.
 ///
 /// ```
 /// assert_eq!(
 ///     jenny_core::streams::subscribe_schema_fragment(),
-///     "action \"subscribe\"\n  appliesTo { principal: [User, System], resource: [Scope, Adapter] };\n",
+///     "action \"subscribe\"\n  appliesTo { principal: [User, System, Certificate], resource: [Scope, Adapter] };\n",
 /// );
 /// ```
 pub fn subscribe_schema_fragment() -> String {
@@ -146,7 +148,7 @@ pub fn subscribe_schema_fragment() -> String {
 /// ```
 /// assert_eq!(
 ///     jenny_core::streams::subscribe_schema_fragment_for(["Note", "Scope"]),
-///     "action \"subscribe\"\n  appliesTo { principal: [User, System], resource: [Scope, Adapter, Note] };\n",
+///     "action \"subscribe\"\n  appliesTo { principal: [User, System, Certificate], resource: [Scope, Adapter, Note] };\n",
 /// );
 /// ```
 pub fn subscribe_schema_fragment_for(kinds: impl IntoIterator<Item = impl AsRef<str>>) -> String {
@@ -158,7 +160,7 @@ pub fn subscribe_schema_fragment_for(kinds: impl IntoIterator<Item = impl AsRef<
         }
     }
     format!(
-        "action \"{SUBSCRIBE}\"\n  appliesTo {{ principal: [User, System], resource: [{}] }};\n",
+        "action \"{SUBSCRIBE}\"\n  appliesTo {{ principal: [User, System, Certificate], resource: [{}] }};\n",
         resources.join(", ")
     )
 }
@@ -940,7 +942,7 @@ mod tests {
     fn the_schema_fragment_lists_each_kind_once() {
         assert_eq!(
             subscribe_schema_fragment_for(["Note", "Adapter", " ", "Note"]),
-            "action \"subscribe\"\n  appliesTo { principal: [User, System], resource: \
+            "action \"subscribe\"\n  appliesTo { principal: [User, System, Certificate], resource: \
              [Scope, Adapter, Note] };\n"
         );
     }

@@ -202,7 +202,8 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    A route grant does not cover `subscribe`, so a policy must grant it, in the scopes'
    terms (`resource in Scope::"acme"`). `jenny-server` merges the action into the
    service's Cedar schema, as it merges gRPC's methods (`add_schema_fragment`), once the
-   service uses the feed: for `User` and `System` on `Scope`, `Adapter` and the kinds
+   service uses the feed: for `User`, `System` and `Certificate` (since #69, ADR-023
+   Decisions 4) on `Scope`, `Adapter` and the kinds
    its loaders build. Cedar declares an action's `appliesTo` once, so a service lists
    those kinds (`JennyServer::stream_resource_kinds`) rather than declaring `subscribe`
    itself, and its schema declares `Scope` once, as the reference `http.cedarschema` does. A

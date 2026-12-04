@@ -162,6 +162,7 @@ use tracing::warn;
 use jenny_core::domain::{AuthenticationError, CredentialKind, Credentials, Principal, Profile};
 use jenny_core::port::outbound::Authenticator;
 
+use crate::authorization::{CERTIFICATE_TYPE, PRINCIPAL_TYPE as USER_TYPE};
 use crate::profiles::CachedProfiles;
 use crate::userinfo::Userinfo;
 
@@ -710,8 +711,8 @@ impl IdentitySchema {
         }
     }
 
-    /// Cedar's `User` entity type for this schema, in Cedar's schema syntax, inside
-    /// `namespace { … }` when there is one:
+    /// Cedar's `User` and `Certificate` entity types for this schema, in Cedar's schema
+    /// syntax, inside `namespace { … }` when there is one:
     ///
     /// ```cedar
     /// entity User in [Role] {
@@ -719,11 +720,19 @@ impl IdentitySchema {
     ///   "email"?: String,
     ///   claimed?: { "display_name"?: String },
     /// };
+    /// entity Certificate in [Role] {
+    ///   id: String,
+    ///   "email"?: String,
+    /// };
     /// ```
     ///
-    /// Each attribute Cedar sees is optional, `user_editable` ones in `claimed`. Entity
-    /// types and `Role` resolve in the namespace, so the service's own schema declares
-    /// them; [`CedarAuthorizer::with_identity_schema`](crate::CedarAuthorizer::with_identity_schema)
+    /// Each attribute Cedar sees is optional, `user_editable` ones in `claimed`. A
+    /// principal that authenticated with a client certificate is a `Certificate`
+    /// (see [`CedarAuthorizer`](crate::CedarAuthorizer#client-certificates-certificate)):
+    /// it has the same attributes, filled from its `certificate` sources, but no
+    /// `claimed`, which a user sets in a stored profile. Entity types and `Role` resolve
+    /// in the namespace, so the service's own schema declares them;
+    /// [`CedarAuthorizer::with_identity_schema`](crate::CedarAuthorizer::with_identity_schema)
     /// merges the two.
     ///
     /// ```
@@ -735,13 +744,14 @@ impl IdentitySchema {
     /// let text = schema.cedar_schema(Some("Shop"));
     /// assert!(text.starts_with("namespace Shop {"));
     /// assert!(text.contains(r#""roles"?: Set<String>,"#));
+    /// assert!(text.contains("entity Certificate in [Role] {"));
     /// ```
     pub fn cedar_schema(&self, namespace: Option<&str>) -> String {
         self.cedar_schema_with_parents(namespace, &["Role"])
     }
 
-    /// [`cedar_schema`](Self::cedar_schema), with `User` a member of `parents`: `Role`,
-    /// and `Scope` too when stored scopes are configured.
+    /// [`cedar_schema`](Self::cedar_schema), with `User` and `Certificate` members of
+    /// `parents`: `Role`, and `Scope` too when stored scopes are configured.
     pub(crate) fn cedar_schema_with_parents(
         &self,
         namespace: Option<&str>,
@@ -752,22 +762,30 @@ impl IdentitySchema {
         if let Some(namespace) = namespace {
             let _ = writeln!(out, "namespace {namespace} {{");
         }
-        let _ = writeln!(out, "{indent}entity User in [{}] {{", parents.join(", "));
-        let _ = writeln!(out, "{indent}  id: String,");
-        let mut claimed = BTreeMap::new();
-        for (name, attribute) in self.attributes.iter().filter(|(_, a)| a.cedar) {
-            if attribute.user_editable {
-                claimed.insert(name.clone(), attribute.kind.clone());
-                continue;
+        for (entity, with_claimed) in [(USER_TYPE, true), (CERTIFICATE_TYPE, false)] {
+            let _ = writeln!(
+                out,
+                "{indent}entity {entity} in [{}] {{",
+                parents.join(", ")
+            );
+            let _ = writeln!(out, "{indent}  id: String,");
+            let mut claimed = BTreeMap::new();
+            for (name, attribute) in self.attributes.iter().filter(|(_, a)| a.cedar) {
+                if attribute.user_editable {
+                    claimed.insert(name.clone(), attribute.kind.clone());
+                    continue;
+                }
+                let _ = write!(out, "{indent}  \"{name}\"?: ");
+                attribute.kind.render(&mut out);
+                out.push_str(",\n");
             }
-            let _ = write!(out, "{indent}  \"{name}\"?: ");
-            attribute.kind.render(&mut out);
-            out.push_str(",\n");
+            if with_claimed {
+                let _ = write!(out, "{indent}  claimed?: ");
+                AttributeType::Record(claimed).render(&mut out);
+                out.push_str(",\n");
+            }
+            let _ = writeln!(out, "{indent}}};");
         }
-        let _ = write!(out, "{indent}  claimed?: ");
-        AttributeType::Record(claimed).render(&mut out);
-        out.push_str(",\n");
-        let _ = writeln!(out, "{indent}}};");
         if namespace.is_some() {
             out.push_str("}\n");
         }
@@ -1564,7 +1582,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cedar_schema_declares_user() {
+    fn the_cedar_schema_declares_user_and_certificate() {
         let schema = schema(json!({
             "roles": { "type": { "set": "string" }, "from": [{ "claim": "roles" }] },
             "email": { "type": "string", "from": [{ "claim": "email" }] },
@@ -1585,6 +1603,14 @@ mod tests {
              \x20 \"roles\"?: Set<String>,\n\
              \x20 \"team\"?: Team,\n\
              \x20 claimed?: { \"display_name\"?: String },\n\
+             };\n\
+             entity Certificate in [Role] {\n\
+             \x20 id: String,\n\
+             \x20 \"address\"?: { \"country\"?: String },\n\
+             \x20 \"email\"?: String,\n\
+             \x20 \"level\"?: Long,\n\
+             \x20 \"roles\"?: Set<String>,\n\
+             \x20 \"team\"?: Team,\n\
              };\n"
         );
         let namespaced = schema.cedar_schema(Some("Shop"));

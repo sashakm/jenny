@@ -106,17 +106,18 @@ pub fn access_request(resource: &Urn, service: &str, path: &str) -> AccessReques
 /// The Cedar schema declarations the gate's requests need, for a service whose
 /// policies have a schema: the [`GRPC_SERVICE_KIND`] entity type, in the `Resource` a
 /// REST schema declares already, and one action per method of `services`, which
-/// applies to `User` principals on a `GrpcService` with the context `{ path: String }`.
+/// applies to `User` and `Certificate` principals (a caller that authenticated with a
+/// client certificate) on a `GrpcService` with the context `{ path: String }`.
 ///
 /// ```text
 /// entity GrpcService in [Resource];
 /// action "/notes.v1.Notes/Get", "/notes.v1.Notes/Update"
-///   appliesTo { principal: [User], resource: [GrpcService], context: { path: String } };
+///   appliesTo { principal: [User, Certificate], resource: [GrpcService], context: { path: String } };
 /// ```
 ///
 /// `jenny-server` merges it into the schema of `security.policies`
 /// (`CedarAuthorizer::add_schema_fragment`), as the identity schema's `User` type is
-/// merged; the service's own schema declares `User`, `Resource` and `Adapter` (see
+/// merged; the service's own schema declares `User`, `Certificate`, `Resource` and `Adapter` (see
 /// `docs/data/cedar/http.cedarschema`), and must not declare these itself. `None` when
 /// there are no methods.
 pub fn cedar_schema<'a>(
@@ -137,7 +138,7 @@ pub fn cedar_schema<'a>(
     actions.sort();
     Some(format!(
         "entity {GRPC_SERVICE_KIND} in [{RESOURCE_KIND}];\naction {}\n  appliesTo {{ \
-         principal: [User], resource: [{GRPC_SERVICE_KIND}], context: {{ path: String }} }};\n",
+         principal: [User, Certificate], resource: [{GRPC_SERVICE_KIND}], context: {{ path: String }} }};\n",
         actions.join(", ")
     ))
 }
@@ -169,7 +170,7 @@ mod tests {
         assert_eq!(
             cedar_schema([&service]).unwrap(),
             "entity GrpcService in [Resource];\naction \"/notes.v1.Notes/Get\", \
-             \"/notes.v1.Notes/Update\"\n  appliesTo { principal: [User], resource: \
+             \"/notes.v1.Notes/Update\"\n  appliesTo { principal: [User, Certificate], resource: \
              [GrpcService], context: { path: String } };\n"
         );
         assert!(cedar_schema([&ServiceDescriptor::new("a.B")]).is_none());
