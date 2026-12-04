@@ -137,7 +137,7 @@ authorizer's namespace when it has one (`in_namespace`, so `Shop::User`):
 `User in [Role]`, with `id: String`, an optional attribute for each one Cedar sees, and
 an optional `claimed` record of the `user_editable` ones Cedar sees. A service schema
 that also declares `User` in that namespace is refused at startup, so the two cannot
-disagree. ADR-011's
+disagree (since #69 `Certificate` too, see *As built for certificates and API keys*). ADR-011's
 rule still holds: with a schema, the principal carries only what `User` declares. System
 principals (ADR-033) are not resolved through the attribute schema; the service's own
 schema declares `System`, as today. Neither are principals restored from event headers
@@ -191,7 +191,8 @@ The questions this ADR left open, as answered on acceptance:
    value into a trusted one.
 10. **Cedar schema.** The attribute schema generates the `User` entity type (`in
     [Role]`, `id: String`, an optional attribute for each one Cedar can see, an optional
-    `claimed` record). A service schema that also declares `User` is refused.
+    `claimed` record). A service schema that also declares `User` is refused. (Since
+    #69 it generates `Certificate` too; see *As built for certificates and API keys*.)
 
 These keep ADR-023's signed-key snapshot (its `attrs`: the caller's `Principal` when
 minted over HTTP, the operator's `--attr` values from `keys mint`) and its certificate
@@ -296,6 +297,12 @@ attributes as sources, and leave delegation to ADR-025.
   `certificate`, so a token's claim of the same name is never read as one. A list field
   fills a `set` attribute whole, and any other type with its first entry; an empty list
   is absent.
+- Since #69 a certificate's principal is `Certificate::"<id>"` in Cedar, never a `User`
+  (ADR-023, Decisions 4). `IdentitySchema::cedar_schema` generates `Certificate` beside
+  `User`, with the same attributes but no `claimed` (a user sets claimed values in a
+  stored profile, which a certificate's id does not own), and `CedarAuthorizer` shows a
+  certificate principal through the schema as it shows a user, without claimed values.
+  A service schema that declares `Certificate` is refused, as one declaring `User` is.
 - `on_api_key: snapshot | reread` (default `snapshot`) applies to principals whose
   credential's kind is `api_key` or `signed_key` (#26's descriptor's kind, plus the
   `resolved` flag below; nothing marks where a single attribute came from):

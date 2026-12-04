@@ -884,6 +884,82 @@ mod authentication {
         assert_eq!(anonymous.body, "anonymous");
     }
 
+    /// `/api/whoami` behind certificate authentication and Cedar `policies`, with the
+    /// HTTP schema the docs ship when `schema` is set.
+    fn authorized_whoami(policies: &str, schema: bool) -> Routes {
+        use jenny_rest::security::Authorization;
+        use jenny_security::CedarAuthorizer;
+
+        let mut authorizer = CedarAuthorizer::new(policies).unwrap();
+        if schema {
+            let http = std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../docs/data/cedar/http.cedarschema"
+            ))
+            .unwrap();
+            authorizer = authorizer.with_schema(&http).unwrap();
+        }
+        Routes::new("whoami")
+            .get("/whoami", |cx: Ctx| async move {
+                cx.principal().unwrap().id().to_string()
+            })
+            .layer(Authorization::new(Arc::new(authorizer)))
+            .layer(Authentication::required(Arc::new(
+                AuthenticationConfig::default()
+                    .with_certificates_enabled(CertificateAuthConfig::default()),
+            )))
+    }
+
+    #[tokio::test]
+    async fn a_certificate_named_admin_is_not_the_user_admin() {
+        let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+        let files = Files::new(&server_ca, Some(&client_ca));
+        let admin = client_ca.client("admin", None, 0x41);
+        let tls = files.yaml(&format!("{}\nclient_auth: required", files.client_ca()));
+
+        for (policy, schema, expected) in [
+            (
+                r#"permit (principal == User::"admin", action, resource);"#,
+                false,
+                403,
+            ),
+            (
+                r#"permit (principal == Certificate::"admin", action, resource);"#,
+                false,
+                200,
+            ),
+            (
+                r#"permit (principal is Certificate, action, resource);"#,
+                false,
+                200,
+            ),
+            // With the schema the docs ship, which declares `Certificate`.
+            (
+                r#"permit (principal == User::"admin", action, resource);"#,
+                true,
+                403,
+            ),
+            (
+                r#"permit (principal == Certificate::"admin", action == Action::"GET", resource)
+                   when { principal.subject == "CN=admin" && principal.serial == "41" };"#,
+                true,
+                200,
+            ),
+        ] {
+            let parts = bind(&tls, authorized_whoami(policy, schema)).await;
+            let addr = parts.local_addr().unwrap();
+            let handle = parts.handle();
+            let serving = tokio::spawn(parts.serve());
+            let answer = get_with(addr, &server_ca, &admin, &[]).await;
+            assert_eq!(answer.status, expected, "{policy}: {}", answer.body);
+            if expected == 200 {
+                assert_eq!(answer.body, "admin");
+            }
+            handle.shutdown();
+            serving.await.unwrap().unwrap();
+        }
+    }
+
     /// `GET path` over TLS like [`get`], with `headers`.
     async fn get_with(
         addr: SocketAddr,

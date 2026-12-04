@@ -1191,7 +1191,8 @@ impl JennyServer {
     /// The identity attribute schema from `security.identity.attributes` (ADR-024), or
     /// `None` without one. Give it to
     /// [`CedarAuthorizer::with_identity_schema`](jenny_security::CedarAuthorizer::with_identity_schema)
-    /// before `with_schema`, so that Cedar's `User` type is generated from it.
+    /// before `with_schema`, so that Cedar's `User` and `Certificate` types are generated
+    /// from it.
     #[cfg(feature = "security")]
     pub fn identity_schema(&self) -> Option<&Arc<jenny_security::IdentitySchema>> {
         self.identity_schema.as_ref()
@@ -1488,8 +1489,9 @@ impl JennyServer {
     /// Once [`feed`](Self::feed) is used, or this is called, and the policies have a
     /// schema, `bind` merges the declaration of `subscribe` into it, as it merges gRPC's
     /// methods. A service whose streams follow an `EventFeed` of its own calls this (with
-    /// no kinds, if its streams are scope or unscoped streams only) to get it. For `User`
-    /// and `System` on `Scope`, `Adapter` and these kinds
+    /// no kinds, if its streams are scope or unscoped streams only) to get it. For `User`,
+    /// `System` and `Certificate` (which the schema declares) on `Scope`, `Adapter` and
+    /// these kinds
     /// ([`subscribe_schema_fragment_for`](jenny_core::streams::subscribe_schema_fragment_for)).
     /// Cedar declares an action once, so a service lists its kinds here rather than
     /// declaring `subscribe` itself; its schema declares the types, and `Scope`.
@@ -1876,7 +1878,8 @@ impl JennyServer {
     /// With `security.policies` and a Cedar schema, the `GrpcService` entity type and an
     /// action per method are merged into the schema when it loads
     /// ([`GrpcAdapter::cedar_schema`](jenny_grpc::GrpcAdapter::cedar_schema)); the
-    /// service's schema declares `User`, `Resource` and `Adapter`, as for REST.
+    /// service's schema declares `User`, `Certificate`, `Resource` and `Adapter`, as for
+    /// REST.
     ///
     /// With `streams`, the adapter's server-streaming methods count against
     /// `server.streams`' limits, the same count as the REST event streams, unless it was

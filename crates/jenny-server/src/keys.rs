@@ -42,7 +42,8 @@
 //! `scopes` and `actions` are optional; `expires_in` takes `30d`, `12h`, `90m` or
 //! seconds, at most `security.signed_keys.max_ttl`. The caller must authenticate with
 //! the authenticator given to [`with_authenticator`](crate::JennyServer::with_authenticator),
-//! with something other than a signed key, and Cedar must permit the action
+//! with something other than a signed key or a client certificate, and Cedar must
+//! permit the action
 //! `"mint-key"` on `Service::"<service_name>"`:
 //!
 //! ```cedar
@@ -119,7 +120,8 @@
 //!
 //! With the key, its `exp` and owner come from the key, which must have been signed by
 //! this service, must not have expired, and must carry the `jti` of the path. Its owner
-//! may always revoke it. Anyone else, and any request with `expires_at` only, needs
+//! may always revoke it; a client certificate of the owner's id counts as the owner here
+//! (ADR-023, *Not built yet*), which grants nothing the key in hand does not. Anyone else, and any request with `expires_at` only, needs
 //! Cedar to permit `Action::"revoke-key"` on `Service::"<service_name>"`, and a
 //! credential other than a signed key (or another restricted one):
 //!
@@ -300,12 +302,16 @@ async fn mint(
         Ok(duration) => duration,
         Err(e) => return Problem::invalid(format!("`expires_in`: {e}")).into_response(),
     };
-    // Before policies are asked: no policy can let a signed key mint (ADR-023).
-    if caller
-        .credential()
-        .is_some_and(|credential| credential.kind() == CredentialKind::SignedKey)
-    {
-        return Problem::forbidden(MintError::SignedKeyCaller.to_string()).into_response();
+    // Before policies are asked: no policy can let a signed key or a client
+    // certificate mint (ADR-023).
+    match caller.credential().map(|credential| credential.kind()) {
+        Some(CredentialKind::SignedKey) => {
+            return Problem::forbidden(MintError::SignedKeyCaller.to_string()).into_response();
+        }
+        Some(CredentialKind::Certificate) => {
+            return Problem::forbidden(MintError::CertificateCaller.to_string()).into_response();
+        }
+        _ => {}
     }
     let request = AccessRequest::new(
         MINT_ACTION,
@@ -332,9 +338,11 @@ async fn mint(
             )
                 .into_response()
         }
-        Err(e @ (MintError::SignedKeyCaller | MintError::SystemCaller)) => {
-            Problem::forbidden(e.to_string()).into_response()
-        }
+        Err(
+            e @ (MintError::SignedKeyCaller
+            | MintError::SystemCaller
+            | MintError::CertificateCaller),
+        ) => Problem::forbidden(e.to_string()).into_response(),
         Err(e) if e.is_refusal() => Problem::unprocessable(e.to_string()).into_response(),
         Err(e) => {
             warn!("could not mint a signed key: {e}");

@@ -480,12 +480,13 @@ features (its `server`, `codec` and `client` modules need none), `tonic-prost` a
   backends. A method no service declares is `UNIMPLEMENTED` without an authorizer,
   `PERMISSION_DENIED` with one, as REST answers 404 or 403.
 - **Cedar** (Decisions, 9): `security::cedar_schema` renders `entity GrpcService in
-  [Resource];` and one action per method, applying to `User` on `GrpcService` with
-  `{ path: String }`. `CedarAuthorizer::add_schema_fragment` merges such declarations
+  [Resource];` and one action per method, applying to `User` and `Certificate` (since
+  #69, ADR-023 Decisions 4) on `GrpcService` with `{ path: String }`. `CedarAuthorizer::add_schema_fragment` merges such declarations
   into the service's schema whenever one loads, inside the namespace when there is one,
   as the identity schema's `User` is merged; `jenny-server` adds the fragment of every
   adapter that authorizes before `security.policies` first loads. A service schema then
-  declares `User`, `Resource` and `Adapter` (as `docs/data/cedar/http.cedarschema` does)
+  declares `User`, `Certificate`, `Resource` and `Adapter` (as
+  `docs/data/cedar/http.cedarschema` does)
   and must not declare `GrpcService` or the methods itself. A signed key's `actions`
   name methods by their path (`keys mint --action /notes.v1.Notes/Get`).
 

@@ -63,6 +63,7 @@ fn keys_yaml(extra: &str) -> String {
 }
 
 /// `ApiKey admin` is an administrator, authenticated otherwise than with a signed key;
+/// `ApiKey certificate` the same administrator as a client certificate would name it;
 /// every other credential goes to the signed keys.
 struct Admins(AuthenticationConfig);
 
@@ -79,6 +80,11 @@ impl Authenticator for Admins {
                 .build()
                 .with_credential(CredentialDescriptor::new(CredentialKind::ApiKey))),
             Credentials::ApiKey(key) if key == "nobody" => Ok(Principal::builder("nobody").build()),
+            // As the certificate authenticator would make it, with a role that may mint.
+            Credentials::ApiKey(key) if key == "certificate" => Ok(Principal::builder("admin-1")
+                .with_attribute("roles", ["Admin"])
+                .build()
+                .with_credential(CredentialDescriptor::new(CredentialKind::Certificate))),
             other => self.0.authenticate(other).await,
         }
     }
@@ -163,7 +169,7 @@ async fn the_jwks_is_public_and_holds_no_private_material() {
 }
 
 #[tokio::test]
-async fn the_endpoint_mints_for_the_caller_and_refuses_signed_keys() {
+async fn the_endpoint_mints_for_the_caller_and_refuses_signed_keys_and_certificates() {
     let file = config_file(&keys_yaml(""));
     let server = wired(&file);
     let keys = server.signed_keys().unwrap();
@@ -215,6 +221,18 @@ async fn the_endpoint_mints_for_the_caller_and_refuses_signed_keys() {
     assert_eq!(status, 403, "{problem}");
     assert!(
         problem["detail"].as_str().unwrap().contains("signed key"),
+        "{problem}"
+    );
+
+    // Nor can a client certificate, though its roles would let it: a key would turn
+    // `Certificate::"admin-1"` into `User::"admin-1"`.
+    let (status, problem) = mint(Some("ApiKey certificate"), json!({ "expires_in": 60 })).await;
+    assert_eq!(status, 403, "{problem}");
+    assert!(
+        problem["detail"]
+            .as_str()
+            .unwrap()
+            .contains("client certificate"),
         "{problem}"
     );
 

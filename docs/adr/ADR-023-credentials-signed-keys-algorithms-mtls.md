@@ -149,8 +149,8 @@ API listener even with a management one. Minting needs `with_authenticator` and
 `with_authorizer`; without them the `keys` group is not served, with a warning. It
 mints for the caller as owner with the caller's attributes, after Cedar permits
 `Action::"mint-key"` on `Service::"<service_name>"`, refuses callers with a signed key
-(or any other restricted credential) before asking, and the service's own system
-principals, and logs only the `jti`. The subcommand `keys mint --owner --scope --action
+(or any other restricted credential) or a client certificate before asking, and the
+service's own system principals, and logs only the `jti`. The subcommand `keys mint --owner --scope --action
 --expires --attr` runs in `from_parsed_args` before telemetry and every backend, reads
 only `service_name` and `security.signed_keys`, prints the key and exits 0.
 
@@ -274,11 +274,9 @@ bytes joined by colons) and `not_before`, `not_after` (Unix seconds), whose name
 may refine; and a `CredentialDescriptor` of kind `certificate` with id `<issuer>/<serial>`.
 The leaf is read with `x509-cert`, on the `der` 0.8 jsonwebtoken's keys already bring;
 its signature is not checked again, but its validity period is, on every request, so a
-connection that outlives its leaf's `notAfter` is refused (`expired`). The id shares
-its namespace with other credentials' (`CN=admin` is the principal `admin`, as a JWT
-`sub` of `admin` is), and Cedar policies do not see the credential's kind: the
-`client_ca` should name principals the service trusts, and code tells the two apart by
-`Principal::credential`. An
+connection that outlives its leaf's `notAfter` is refused (`expired`). In Cedar the
+principal is an entity of its own type, `Certificate::"<id>"`, never `User::"<id>"`
+(Decisions, 4, #69). An
 authenticator without certificates enabled refuses one like any unknown credential:
 behind `Authentication::optional` too, a connection presenting a certificate and no
 header gets 401.
@@ -338,6 +336,37 @@ The questions this ADR left open, as answered on acceptance:
 3. **A scoped key may not mint keys.** Minting needs a credential other than a signed
    key, so a leaked key cannot multiply itself. Narrowing a key offline stays with
    Biscuit, and open.
+4. **A certificate's principal is a Cedar entity of its own type** (#69, amending the
+   certificate section as first built). The principal's id comes from a field of the
+   certificate, so `CN=admin` was the principal `admin`, the same `User::"admin"` a JWT
+   whose `sub` is `admin` became, and Cedar could not tell them apart: every
+   `principal == User::"…"` policy could be satisfied by any CA in `client_ca`, and
+   every certificate grant by any token issuer. `CedarAuthorizer` now picks the entity
+   type from the credential's kind: `Certificate::"<id>"` for a
+   `CredentialKind::Certificate`, `System` for a system principal, `User` for every
+   other caller. This is ADR-033's answer for system principals, for the same reason:
+   no token can forge a type. `PrincipalKind` stays `User | System` (an outside caller
+   or the service); how the caller authenticated is the descriptor's, which is never
+   serialised, so a principal restored from an event or a record is a `User`.
+   - Like a user, it is a member of `Role::"<name>"` for each of its roles; its
+     attributes are its own plus `id`. With a schema, `Certificate` must be declared
+     (`docs/data/cedar/http.cedarschema` does, with the certificate's fields, and lists
+     it in the HTTP actions' `principal`), only its declared attributes are kept, and
+     without the declaration a certificate caller is denied. The actions jenny
+     generates (gRPC methods, ADR-021; `subscribe`, ADR-022) list `Certificate` too,
+     so a schema used with them declares it. With identity attributes (ADR-024),
+     `Certificate` is generated beside `User` with the same attributes but no
+     `claimed`, and a certificate principal is shown to Cedar through the identity
+     schema like a user, without claimed values.
+   - **Minting refuses a certificate caller** (`MintError::CertificateCaller`, 403,
+     before Cedar is asked): the key would be owned by the same id and authenticate
+     as `User::"<id>"`, which is the forgery this closes.
+   - Rejected: a prefix in the id (`cert:admin`): a token whose `sub` is `cert:admin`
+     collides again, unless no issuer can produce one. Exposing only the credential's
+     kind as an attribute: the two would still share a namespace, and every
+     `principal == User::"…"` policy would need a guard its author could forget.
+     Exposing the kind to Cedar for the other credentials (JWT, API key) is a separate,
+     additive change.
 
 A key's scopes are `Scope::"…"` entity references, enforced by the `forbid` above. Without
 a store of scopes, a resource is in a scope only as the request or a static entity says;
@@ -358,6 +387,18 @@ their stored ancestors, so a key's scope also covers resources in scopes nested 
 
 ## Not built yet
 
+- Telling certificate callers apart outside Cedar: an event's `caller-subject` header
+  carries the bare id, so downstream services see `admin` for both a token's and a
+  certificate's; a stored scope membership (`Member`, keyed `user.<id>`), a stored
+  profile and ADR-024's `profile` sources are those of the id, so `Certificate::"admin"`
+  is a member of the scopes `User::"admin"` is a member of, holds roles a `profile`
+  source reads from `admin`'s profile, may read and write that profile where a policy
+  grants `read-own-profile`/`write-own-profile` to it, is recorded as the user `admin`
+  when it creates a policy link, and revokes `admin`'s keys as their owner when it
+  presents one in full.
+- Letting a certificate caller mint keys that keep the `Certificate` type. Delegated
+  policy links (ADR-025) fill `?principal` with a `User`, a `System` or a `Scope`, never
+  a `Certificate`.
 - Push-based invalidation of the revocation list (`LISTEN/NOTIFY`, a KV watch): every
   replica polls.
 - Re-verifying a forwarded certificate's chain against a `client_ca` of the

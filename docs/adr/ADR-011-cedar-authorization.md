@@ -100,7 +100,7 @@ Its entity type and actions are merged into a service's schema by `jenny-server`
 
 | Cedar | Built from |
 |---|---|
-| `principal` | `User::"<id>"`, or `System::"<service>/<component>"` for the service itself (a system principal, ADR-033), member of `Role::"<r>"` for each of `Principal::roles()`, and with stored scopes of its scopes and every scope above them; attributes are the claims plus `id` |
+| `principal` | `User::"<id>"`, or `System::"<service>/<component>"` for the service itself (a system principal, ADR-033), or `Certificate::"<id>"` for a caller that authenticated with a client certificate (ADR-023, Decisions 4), member of `Role::"<r>"` for each of `Principal::roles()`, and with stored scopes of its scopes and every scope above them; attributes are the claims plus `id` |
 | `action` | `Action::"<action>"` |
 | `resource` | `<kind>::"<id>"`, member of its parents, with its attributes; with stored scopes, its `Scope` parents completed with their stored ancestors |
 | `context` | the request's context |
@@ -117,7 +117,7 @@ holds it.
 `with_schema` validates every policy in strict mode at startup, and on every reload, so a misspelled entity
 type or attribute fails the deployment instead of silently never matching. From then on
 requests, contexts and entities are checked against it, and the principal carries only
-the claims the schema declares for `User`. Copying every claim would make each request
+the claims the schema declares for its type (`User`, `System` or `Certificate`). Copying every claim would make each request
 fail schema conformance on the first undeclared one. A schema is not required, because
 a service starting with five policies should not need to write one first.
 `docs/data/cedar/http.cedarschema` describes what the HTTP gate sends.

@@ -6,11 +6,11 @@
 // declared here.
 //
 // With gRPC (ADR-021), `jenny-server` merges `entity GrpcService in [Resource];` and one
-// action per method (`"/notes.v1.Notes/Get"`) into this schema when it loads: do not
-// declare them here.
+// action per method (`"/notes.v1.Notes/Get"`, for `User` and `Certificate`) into this
+// schema when it loads: do not declare them here.
 //
 // With event streams (ADR-022, the `streams` feature), it merges action `subscribe`
-// once the service uses `JennyServer::feed`: for `User` and `System` on `Scope`,
+// once the service uses `JennyServer::feed`: for `User`, `System` and `Certificate` on `Scope`,
 // `Adapter` and the kinds `JennyServer::stream_resource_kinds` lists (the resources
 // stream loaders build, such as `Note`). Do not declare `subscribe` here; declare
 // those kinds (`Scope` is below). No route grant covers it:
@@ -22,8 +22,9 @@
 entity Role in [Role];
 
 // The caller. `id` is the principal's id; the rest are its claims. With identity
-// attributes (`security.identity.attributes`, ADR-024), jenny generates this type from
-// them instead (`IdentitySchema::cedar_schema`): remove it here, or the schema is refused.
+// attributes (`security.identity.attributes`, ADR-024), jenny generates this type and
+// `Certificate` from them instead (`IdentitySchema::cedar_schema`): remove both here, or
+// the schema is refused.
 entity User in [Role] {
   id: String,
   email?: String,
@@ -34,6 +35,26 @@ entity User in [Role] {
 // request a system principal makes is denied. They hold the roles in `system.roles`.
 entity System in [Role] {
   id: String,
+};
+
+// A caller that authenticated with a client certificate (ADR-023): `Certificate::"<id>"`,
+// the id taken from the field `CertificateAuthConfig::principal_id` names
+// (the first URI SAN, else the common name, by default). It is never a `User`, so
+// `principal == User::"admin"` does not match a certificate whose name is `admin`; grant
+// it `Certificate::"admin"`. Without this declaration, every request a certificate
+// caller makes is denied. Its attributes are the certificate's fields; `forwarded_by`
+// is set only on one a trusted proxy forwarded (its IP address).
+entity Certificate in [Role] {
+  id: String,
+  subject: String,
+  issuer: String,
+  serial: String,
+  san_dns: Set<String>,
+  san_email: Set<String>,
+  san_uri: Set<String>,
+  not_before: Long,
+  not_after: Long,
+  forwarded_by?: String,
 };
 
 // `RestAdapter::new("shop")` is `Adapter::"urn:shop"`, `Routes::new("orders")` mounted
@@ -53,10 +74,12 @@ entity Scope in [Scope];
 type HttpContext = { path: String };
 
 action read, write;
+// Certificate callers are listed apart from users: a policy names `Certificate` to
+// grant them anything.
 action "GET", "HEAD", "OPTIONS" in [read]
-  appliesTo { principal: [User], resource: [Route], context: HttpContext };
+  appliesTo { principal: [User, Certificate], resource: [Route], context: HttpContext };
 action "POST", "PUT", "PATCH", "DELETE" in [write]
-  appliesTo { principal: [User], resource: [Route], context: HttpContext };
+  appliesTo { principal: [User, Certificate], resource: [Route], context: HttpContext };
 
 // With signed API keys (ADR-023): a key's scopes are `Scope` entities a resource is in,
 // `POST /j/keys` asks about `mint-key` and `DELETE /j/keys/{jti}` about `revoke-key` on
@@ -76,9 +99,10 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 
 // With stored scopes (ADR-025, `security.scopes` or `JennyServer::with_scopes`), a schema
 // must declare `Scope`, nested in itself (as above), and the principals as members of
-// it, or the policies do not load. Then declare `User in [Role, Scope]` and
-// `System in [Role, Scope]` above (a `User` generated from identity attributes is
-// already). A resource names its
+// it, or the policies do not load. Then declare `User in [Role, Scope]`,
+// `System in [Role, Scope]` and `Certificate in [Role, Scope]` above (the types generated
+// from identity attributes are already). A certificate caller is a member of the scopes
+// the user with the same id is a member of. A resource names its
 // scope as a parent, `Resource::within(Resource::new("Scope", id))`, so its type is
 // `in [Scope]`; jenny adds the scope's stored ancestors, and the principal's
 // memberships, to every request. The `scopes` endpoint group and `ScopeAdmin` ask about

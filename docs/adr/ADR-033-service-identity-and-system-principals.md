@@ -74,7 +74,9 @@ forgeable; a convention would be one more string a token could carry.
 ### Cedar: the entity type `System`
 
 `CedarAuthorizer` maps a system principal to `System::"<service>/<component>"`
-(`SYSTEM_TYPE`) and a user to `User::"<id>"` as before. Roles are `Role` parents for both.
+(`SYSTEM_TYPE`) and a user to `User::"<id>"` as before. On the same principle, ADR-023
+(Decisions 4, #69) maps a user that authenticated with a client certificate to
+`Certificate::"<id>"`. Roles are `Role` parents for both.
 With a schema, `System` keeps the attributes the schema declares for it, and has to be
 declared for a system principal to be authorized at all; anything else cannot be
 evaluated and denies (ADR-011). A test shows that users with the ids `my-notes/tasks` and

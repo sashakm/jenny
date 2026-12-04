@@ -34,10 +34,27 @@
 //! [`Certificate`](CredentialKind::Certificate) one whose id is the issuer and the
 //! serial (`<issuer>/<serial>`), which together name one certificate.
 //!
-//! The id shares its namespace with every other credential's: a certificate with
-//! `CN=admin` is the principal `admin`, as a JWT whose `sub` is `admin` is, and a Cedar
-//! policy does not see the credential's kind. Trust only CAs whose names you control for
-//! `client_ca`, or tell the two apart in code by `principal.credential()`'s kind.
+//! Cedar tells a certificate's principal apart from a token's by its entity type, not
+//! its id: [`CedarAuthorizer`](crate::CedarAuthorizer) makes it
+//! `Certificate::"<id>"`, never `User::"<id>"` (see
+//! [Client certificates](crate::authorization#client-certificates-certificate)). So a
+//! certificate with `CN=admin` matches no policy written for the user `admin`, whose
+//! token says `sub: admin`, and the other way round:
+//!
+//! ```cedar
+//! permit (principal == User::"admin", action, resource);           // a token's `admin` only
+//! permit (principal == Certificate::"admin", action, resource);    // a certificate's only
+//! permit (principal is Certificate, action == Action::"GET", resource)
+//! when { principal.san_uri.contains("spiffe://cluster.local/ns/shop/sa/orders") };
+//! ```
+//!
+//! With a Cedar schema, declare `Certificate` (`docs/data/cedar/http.cedarschema` does),
+//! or every request a certificate makes is denied. A certificate caller cannot
+//! [mint](crate::authentication::signed_key::SignedKeys::mint_for) a signed key, which
+//! would be a `User` of the same id. Outside Cedar the id is still only an id: the
+//! `caller-subject` header of the events it raises, its stored profile and its scope
+//! memberships are those of `admin` either way. Tell the two
+//! apart in code by `principal.credential()`'s kind.
 //!
 //! ```
 //! use jenny_security::authentication::certificate::{CertificateAuthConfig, PrincipalIdField};
