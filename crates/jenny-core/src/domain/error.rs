@@ -73,7 +73,8 @@ pub enum DomainError {
 
     /// Something the answer depends on is not available right now, and asking again
     /// after `retry_after` may succeed: an authorizer that cannot decide because its
-    /// stored scopes are stale ([`AuthorizationError::Unavailable`]). Unlike
+    /// stored scopes are stale ([`AuthorizationError::Unavailable`]), or an identity
+    /// source that is down ([`AuthenticationError::Unavailable`]). Unlike
     /// [`Internal`](Self::Internal) it is expected and recoverable, and unlike
     /// [`Forbidden`](Self::Forbidden) it is not final. The detail is for the logs, as an
     /// internal failure's is.
@@ -191,13 +192,18 @@ pub type DomainResult<T> = Result<T, DomainError>;
 impl From<AuthenticationError> for DomainError {
     /// [`Unauthenticated`](AuthenticationError::Unauthenticated) stays unauthenticated.
     /// [`Unavailable`](AuthenticationError::Unavailable) says nothing about the caller,
-    /// so it is an internal failure rather than a 401; an inbound adapter that can say
-    /// "try again later" (`jenny-rest`'s authentication layer answers 503) handles the
-    /// `AuthenticationError` itself.
+    /// only that something it depends on is down for now, so it stays unavailable, with
+    /// its `retry_after`: a use case's own authentication call is answered as its
+    /// protocol's "try again later" (503 with `Retry-After`, `UNAVAILABLE` with
+    /// `grpc-retry-pushback-ms`, a delayed redelivery), exactly like an unavailable
+    /// authorization, rather than as a 401 or a 500.
     fn from(error: AuthenticationError) -> Self {
         match error {
             AuthenticationError::Unauthenticated(reason) => Self::unauthenticated(reason),
-            unavailable => Self::internal_from(unavailable),
+            AuthenticationError::Unavailable {
+                reason,
+                retry_after,
+            } => Self::unavailable(reason, retry_after),
         }
     }
 }
@@ -252,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn authentication_failure_maps_to_unauthenticated() {
+    fn authentication_failure_maps_to_unauthenticated_or_unavailable() {
         let err: DomainError = AuthenticationError::unauthenticated("bad token").into();
         assert!(matches!(err, DomainError::Unauthenticated { .. }));
         let err: DomainError = AuthenticationError::unavailable(
@@ -260,8 +266,13 @@ mod tests {
             std::time::Duration::from_secs(5),
         )
         .into();
-        assert!(matches!(err, DomainError::Internal { .. }));
-        assert!(err.report().contains("introspection timed out"));
+        assert!(
+            matches!(&err, DomainError::Unavailable { detail, retry_after }
+                if detail == "introspection timed out"
+                    && *retry_after == std::time::Duration::from_secs(5)),
+            "{err:?}"
+        );
+        assert_eq!(err.retry_after(), Some(std::time::Duration::from_secs(5)));
     }
 
     #[test]

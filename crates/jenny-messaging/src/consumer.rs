@@ -13,7 +13,7 @@
 //! | succeeded | ack |
 //! | the payload did not decode; `Invalid`, `NotFound`, `Forbidden`, `Unauthenticated` | term, with a warning |
 //! | `Internal`, `Stale`, `Conflict` | nak, redelivered after `backoff`, until `max_deliver`; then term |
-//! | `Unavailable` (an authorizer that cannot decide now, its stored scopes stale) | nak, redelivered after the error's `retry_after` (at least 1 s), however often: never termed nor dead-lettered for it |
+//! | `Unavailable` (an authorizer that cannot decide now, its stored scopes stale; an identity source that is down) | nak, redelivered after the error's `retry_after` (at least 1 s), however often: never termed nor dead-lettered for it |
 //!
 //! An `Unavailable` failure says nothing about the message, only that something it
 //! depends on is down for now, so it neither counts towards `max_deliver` nor ends in the

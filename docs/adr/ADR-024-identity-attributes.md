@@ -278,8 +278,10 @@ attributes as sources, and leave delegation to ADR-025.
   sent) and `Retry-After` in whole seconds; both are counted in `jenny.auth.failures` as
   `unavailable`. `AuthenticationError`
   became an enum for this (`Unauthenticated`, `Unavailable`; breaking).
-  `From<AuthenticationError> for DomainError` makes an unavailable one `Internal`, since
-  it says nothing about the caller.
+  `From<AuthenticationError> for DomainError` made an unavailable one `Internal`, since
+  it says nothing about the caller. *Since #122* it makes it `DomainError::Unavailable`
+  with the same `retry_after` instead (ADR-003): a use case's own authentication call is
+  then a 503 with `Retry-After`, not a 500.
 - Each call is recorded as `jenny.identity.source.duration` (ADR-026), labelled
   `jenny.source` (`introspection`, `userinfo`) and `outcome` (`ok`, `timeout`, `error`).
 - The scaffold's commented configuration shows both sections, and with `--idp` its

@@ -191,6 +191,24 @@ mod tests {
         assert!(!format!("{status:?}").contains("db-7"));
     }
 
+    /// A use case that authenticates on its own and finds its identity source down
+    /// returns the `AuthenticationError` through `?`: `UNAVAILABLE` with the pushback, as
+    /// for an unavailable authorization, not `INTERNAL`.
+    #[test]
+    fn a_use_case_whose_authentication_is_unavailable_is_unavailable() {
+        fn use_case() -> Result<(), DomainError> {
+            Err(AuthenticationError::unavailable(
+                "introspection timed out at idp-3",
+                Duration::from_millis(2_500),
+            ))?
+        }
+        let status = domain_status(use_case().unwrap_err());
+        assert_eq!(status.code(), Code::Unavailable);
+        assert_eq!(status.message(), "unavailable; retry after 3s");
+        assert_eq!(status.metadata().get(RETRY_PUSHBACK).unwrap(), "2500");
+        assert!(!format!("{status:?}").contains("idp-3"));
+    }
+
     #[test]
     fn an_internal_detail_is_never_sent() {
         let status = domain_status(DomainError::internal("password=hunter2 at db-7"));
