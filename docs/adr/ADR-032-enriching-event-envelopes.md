@@ -105,9 +105,12 @@ one on whose behalf a call is made. The **actor** (the `act` claim) is the party
 making it, when that is someone else: a backend for frontend, or a service calling
 another with a token exchanged for the user's. The built-in `Caller` enricher writes both:
 
-- `caller-subject`: `Principal::subject`. For a user that is its id: a token's `sub`, an
-  API key's owner, or the id a client certificate maps to. For the service itself, a
-  system principal (ADR-033), it is `System[<service>/<component>]`.
+- `caller-subject`: `Principal::subject`. For a user that is its id: a token's `sub` or
+  an API key's owner. For the service itself, a system principal (ADR-033), it is
+  `System[<service>/<component>]`, and for a caller that authenticated with a client
+  certificate `Certificate[<id>]`, the id its certificate maps to, so a consumer never
+  takes it for the user of that id (ADR-023 Decisions 5, #125). The format is a
+  contract with downstream consumers.
 - `caller-actor`: `act.sub` from the principal's `act` attribute, only when `act` is an
   object with a string `sub`. Without `act` the subject acted itself, and RFC 8693 reads
   an absent `act` the same way.
@@ -198,7 +201,10 @@ restricts who may publish there.
   role-based policies deny it, and a `RestoredCaller` marker in the context stands in for
   ADR-024's provenance until that exists. It falls back to the system principal when
   there is no `caller-subject`, or when the subject has the system form `System[…]`: the
-  service itself is never restored from a header. `envelope` on a JetStream subscription
+  service itself is never restored from a header. A `Certificate[<id>]` subject is
+  restored as the certificate `<id>` (`EventCaller::certificate`): a principal whose
+  credential is a `Certificate`, so it is `Certificate::"<id>"` in Cedar and a
+  certificate member of scopes, never the user `<id>` (#125). `envelope` on a JetStream subscription
   over an anonymous connection is a startup error naming the subscription.
 
 A restored principal is a thin user plus a marker rather than a third `PrincipalKind`,

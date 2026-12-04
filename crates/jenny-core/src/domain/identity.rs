@@ -346,7 +346,8 @@ impl Display for CredentialKind {
 /// It also picks the principal's entity type from the [`kind`](Self::kind): a
 /// [`Certificate`](CredentialKind::Certificate) is `Certificate::"<id>"`, every other
 /// kind a `User`. Since it is never serialised, a principal restored from an event or a
-/// record has none, and is a `User`.
+/// record has none, and is a `User`, except an event's `Certificate[<id>]` subject,
+/// which inbound `envelope` restores with a `Certificate` descriptor (ADR-023 Decisions 5).
 ///
 /// It holds no secret: never the key or token itself.
 ///
@@ -497,7 +498,8 @@ pub enum PrincipalKind {
 /// API-key record or a JWT always yields a user.
 ///
 /// The [`credential`](Self::credential) it authenticated with is not serialised either:
-/// an authenticator sets it, and a principal restored from anywhere else has none.
+/// an authenticator sets it, and a principal restored from anywhere else has none,
+/// except an event's `Certificate[<id>]` subject (see [`CredentialDescriptor`]).
 ///
 /// ### Attributes and claimed values
 ///
@@ -655,11 +657,14 @@ impl Principal {
 
     /// How the principal is named as the caller of something, such as in an event's
     /// `caller-subject` header: the [`id`](Self::id) of a user, `System[<id>]` for the
-    /// service itself.
+    /// service itself, and `Certificate[<id>]` for a caller that authenticated with a
+    /// client certificate ([`is_certificate`](Self::is_certificate)), so it is never
+    /// named as the user of its id.
     pub fn subject(&self) -> String {
         match self.kind {
-            PrincipalKind::User => self.id.clone(),
             PrincipalKind::System => format!("System[{}]", self.id),
+            PrincipalKind::User if self.is_certificate() => format!("Certificate[{}]", self.id),
+            PrincipalKind::User => self.id.clone(),
         }
     }
 
@@ -861,6 +866,31 @@ mod tests {
         assert_eq!(forged.kind(), PrincipalKind::User);
         assert_ne!(forged, Principal::system("my-notes", "tasks"));
         assert_eq!(forged.subject(), "my-notes/tasks");
+    }
+
+    #[test]
+    fn a_certificate_caller_has_a_subject_of_its_own() {
+        let certificate = Principal::builder("admin")
+            .build()
+            .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        assert!(certificate.is_certificate());
+        assert_eq!(certificate.kind(), PrincipalKind::User);
+        assert_eq!(certificate.subject(), "Certificate[admin]");
+
+        for kind in [
+            CredentialKind::JsonWebToken,
+            CredentialKind::ApiKey,
+            CredentialKind::SignedKey,
+            CredentialKind::OpaqueToken,
+        ] {
+            let user = Principal::builder("admin")
+                .build()
+                .with_credential(CredentialDescriptor::new(kind));
+            assert!(!user.is_certificate(), "{kind}");
+            assert_eq!(user.subject(), "admin", "{kind}");
+        }
+        assert!(!Principal::builder("admin").build().is_certificate());
+        assert!(!Principal::system("my-notes", "tasks").is_certificate());
     }
 
     #[test]

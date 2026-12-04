@@ -67,11 +67,11 @@
 //! are kept. With an [identity schema](self#identity-attributes), it shows Cedar what a
 //! user would (filled from the schema's `certificate` sources) except `claimed`, and the
 //! `Certificate` type is generated beside `User`. The credential is never serialised, so
-//! a principal restored from an event or a stored record is a `User` again, as it is
-//! never a `System` (ADR-033). Stored scope memberships are still keyed by the id alone,
-//! so a certificate principal is a member of the scopes the user with the same id is a
-//! member of, and an identity schema's `profile` sources read that user's stored
-//! profile: roles or attributes taken from there are shared by id too.
+//! a principal restored from a stored record is a `User` again, as it is never a
+//! `System` (ADR-033); only an event's `Certificate[<id>]` subject is restored as a
+//! certificate, by inbound `envelope`. Outside Cedar too, a certificate principal shares
+//! nothing with the user of its id (ADR-023 Decisions 5): it is the scope member
+//! `certificate.<id>`, and an identity schema's `profile` sources do not apply to it.
 //!
 //! ### With a schema
 //!
@@ -278,8 +278,9 @@
 //! ```
 //!
 //! A link (a [`PolicyLink`](jenny_core::domain::PolicyLink)) fills `?resource` with
-//! `Scope::"<id>"` and `?principal` with `User::"<id>"`, `System::"<id>"` or
-//! `Scope::"<id>"` (every member of it), so `principal in ?principal` suits all three.
+//! `Scope::"<id>"` and `?principal` with `User::"<id>"`, `System::"<id>"`,
+//! `Certificate::"<id>"` or `Scope::"<id>"` (every member of it), so
+//! `principal in ?principal` suits all four.
 //! Only `permit`s are delegable, so a link never takes access away, and an admin's
 //! `forbid` always wins over it.
 //!
@@ -1450,8 +1451,9 @@ impl Snapshot {
 
     /// `System` for the service itself, `Certificate` for a caller that authenticated
     /// with a client certificate, `User` for every other caller. The credential is never
-    /// serialised, so a principal restored from an event or a record has none and is a
-    /// `User` (ADR-033).
+    /// serialised, so a principal restored from a record has none and is a `User`
+    /// (ADR-033); inbound `envelope` gives one only to an event's `Certificate[<id>]`
+    /// subject (ADR-023 Decisions 5).
     fn principal_type(principal: &Principal) -> PrincipalType {
         match principal.kind() {
             PrincipalKind::System => PrincipalType::System,

@@ -121,7 +121,8 @@
 //! With the key, its `exp` and owner come from the key, which must have been signed by
 //! this service, must not have expired, and must carry the `jti` of the path. Its owner
 //! may always revoke it; a client certificate of the owner's id counts as the owner here
-//! (ADR-023, *Not built yet*), which grants nothing the key in hand does not. Anyone else, and any request with `expires_at` only, needs
+//! (ADR-023 Decisions 5), which grants nothing the key in hand does not. Anyone else,
+//! and any request with `expires_at` only, needs
 //! Cedar to permit `Action::"revoke-key"` on `Service::"<service_name>"`, and a
 //! credential other than a signed key (or another restricted one):
 //!

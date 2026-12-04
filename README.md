@@ -717,8 +717,9 @@ headers, and the NATS forwarder passes them on, the id as `Nats-Msg-Id` so JetSt
 drops a replayed duplicate.
 
 Who raised an event goes with it when configured: `messaging.events.headers.caller`
-writes `caller-subject` (and `caller-actor` when someone acted on the subject's behalf,
-RFC 8693), `source` writes `source-service` and `source-version`, and `trace`, on unless
+writes `caller-subject` (a user's id, `System[<service>/<component>]` for the service,
+`Certificate[<id>]` for a client certificate's caller; and `caller-actor` when someone
+acted on the subject's behalf, RFC 8693), `source` writes `source-service` and `source-version`, and `trace`, on unless
 turned off, writes `traceparent` and `tracestate` (see Observability). `main` adds headers of
 its own with `server.events()?.enriched_with(|cx: &Context, headers: &mut Headers| …)`.
 They are written before the outbox stores the event, so a replay carries them too
@@ -997,7 +998,11 @@ certificate and no header is answered 401, not served anonymously.
 
 In Cedar the caller is `Certificate::"<id>"`, never a `User` (ADR-023, Decisions 4): a
 certificate named `admin` matches no `principal == User::"admin"` policy, and can mint no
-signed key. Grant it by its own type, and with a schema declare `Certificate`, or every
+signed key. Nor is it the user `admin` anywhere else (Decisions 5): it is a scope member
+of its own (`?kind=certificate`, keyed `certificate.<id>`), has no stored profile (`/me/profile`
+answers 403, and `profile` sources do not apply to it), and the events it raises carry
+`caller-subject: Certificate[<id>]`, which an `envelope` handler restores as the
+certificate. Grant it by its own type, and with a schema declare `Certificate`, or every
 request it makes is denied (`docs/data/cedar/http.cedarschema` does):
 
 ```cedar

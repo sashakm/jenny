@@ -69,7 +69,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use jenny_core::domain::{DomainError, Principal};
+use jenny_core::domain::{CredentialDescriptor, CredentialKind, DomainError, Principal};
 use jenny_core::port::outbound::Authorizer;
 use jenny_core::port::{
     CALLER_ACTOR, CALLER_SUBJECT, Context, EventCaller, InboundEvent, RestoredCaller,
@@ -97,7 +97,9 @@ pub enum PrincipalPolicy {
     System,
     /// The event's caller, restored as a user with the id in `caller-subject` (and
     /// `act: { sub: caller-actor }`), marked [`RestoredCaller`], so the service's policies
-    /// apply to whoever the event was raised for. It carries no roles or claims.
+    /// apply to whoever the event was raised for. It carries no roles or claims. A
+    /// `Certificate[<id>]` subject is restored as the client certificate `<id>`
+    /// ([`EventCaller::certificate`]), never as the user `<id>`.
     ///
     /// Falls back to the system principal when there is no `caller-subject`, or when it
     /// names a system principal (`System[…]`): the service itself is never restored from
@@ -668,21 +670,29 @@ impl topmesys::EventConsumer for BusHandler {
     }
 }
 
-/// A thin user with the subject's id, and `act` when someone acted for them.
+/// A thin user with the subject's id, and `act` when someone acted for them; for a
+/// `Certificate[<id>]` subject, the certificate `<id>`, never the user `<id>` (ADR-023).
 fn restore(caller: &EventCaller) -> Principal {
-    let builder = Principal::builder(&caller.subject);
-    match &caller.actor {
+    let certificate = caller.certificate();
+    let builder = Principal::builder(certificate.unwrap_or(&caller.subject));
+    let principal = match &caller.actor {
         Some(actor) => builder.with_attribute("act", serde_json::json!({ "sub": actor })),
         None => builder,
     }
-    .build()
+    .build();
+    match certificate {
+        Some(_) => {
+            principal.with_credential(CredentialDescriptor::new(CredentialKind::Certificate))
+        }
+        None => principal,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use jenny_core::domain::PrincipalKind;
-    use jenny_core::port::{Caller, Events};
+    use jenny_core::port::{Caller, Enrich, Events};
     use jenny_core::testing::RecordedEvents;
     use std::sync::Mutex;
 
@@ -792,6 +802,61 @@ mod tests {
 
         let without_actor = dispatcher.context(&received(&[(CALLER_SUBJECT, "u-7")]));
         assert!(without_actor.principal().unwrap().attributes().is_empty());
+    }
+
+    #[test]
+    fn envelope_restores_a_certificate_caller_as_a_certificate_not_the_user_of_its_id() {
+        let dispatcher = Dispatcher::new(system(), true)
+            .with_policy(PrincipalPolicy::Envelope)
+            .unwrap();
+        // What a certificate caller's event carries, written by `Caller`.
+        let raised = Context::new().with_principal(
+            Principal::builder("admin")
+                .build()
+                .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
+        );
+        let mut written = jenny_core::port::Headers::new();
+        Caller.enrich(&raised, &mut written);
+        let subject = written.get(CALLER_SUBJECT).unwrap().to_string();
+        assert_eq!(subject, "Certificate[admin]");
+
+        let cx = dispatcher.context(&received(&[
+            (CALLER_SUBJECT, &subject),
+            (CALLER_ACTOR, "bff"),
+        ]));
+        let principal = cx.principal().unwrap();
+        assert_eq!(principal.id(), "admin");
+        assert!(principal.is_certificate());
+        assert_eq!(principal.kind(), PrincipalKind::User);
+        assert_eq!(principal.subject(), "Certificate[admin]");
+        assert_eq!(
+            principal.raw_attribute("act"),
+            Some(&serde_json::json!({ "sub": "bff" }))
+        );
+        assert!(principal.roles().is_empty());
+        assert!(cx.get::<RestoredCaller>().is_some());
+        assert_eq!(
+            cx.get::<EventCaller>().unwrap().certificate(),
+            Some("admin")
+        );
+
+        // The user admin is restored as a user, and the two never meet.
+        let user = dispatcher.context(&received(&[(CALLER_SUBJECT, "admin")]));
+        let user = user.principal().unwrap();
+        assert!(!user.is_certificate());
+        assert_eq!(user.subject(), "admin");
+        assert_eq!(
+            jenny_core::domain::scope::Member::of(user),
+            jenny_core::domain::scope::Member::user("admin")
+        );
+        assert_eq!(
+            jenny_core::domain::scope::Member::of(principal),
+            jenny_core::domain::scope::Member::certificate("admin")
+        );
+
+        // Without an id it names no certificate: a user of that literal id.
+        let empty = dispatcher.context(&received(&[(CALLER_SUBJECT, "Certificate[]")]));
+        assert!(!empty.principal().unwrap().is_certificate());
     }
 
     #[test]

@@ -347,7 +347,8 @@ The questions this ADR left open, as answered on acceptance:
    other caller. This is ADR-033's answer for system principals, for the same reason:
    no token can forge a type. `PrincipalKind` stays `User | System` (an outside caller
    or the service); how the caller authenticated is the descriptor's, which is never
-   serialised, so a principal restored from an event or a record is a `User`.
+   serialised, so a principal restored from an event or a record is a `User` (except
+   an event's `Certificate[<id>]` subject, since Decisions 5).
    - Like a user, it is a member of `Role::"<name>"` for each of its roles; its
      attributes are its own plus `id`. With a schema, `Certificate` must be declared
      (`docs/data/cedar/http.cedarschema` does, with the certificate's fields, and lists
@@ -367,6 +368,46 @@ The questions this ADR left open, as answered on acceptance:
      `principal == User::"…"` policy would need a guard its author could forget.
      Exposing the kind to Cedar for the other credentials (JWT, API key) is a separate,
      additive change.
+5. **A certificate caller shares nothing with the user of its id outside Cedar
+   either** (#125, completing 4). Decision 4 separated them in policies only: a
+   certificate `CN=admin` was still the user `admin` wherever jenny keyed state or
+   identity on the bare id. Every place now keys on the credential's kind, as Cedar
+   does (`Principal::is_certificate`: a `User` whose descriptor is a
+   `CredentialKind::Certificate`), and `Principal` gets no new kind:
+   - **Scope memberships** (ADR-025): `MemberKind::Certificate`, keyed
+     `certificate.<id>` (or `certificate=<hex>`), beside `user.` and `system.`.
+     `Member::of` picks it from the credential, so `Certificate::"admin"` is in the
+     scopes `Member::certificate("admin")` is in, never those of `Member::user("admin")`.
+     The scopes endpoint takes `?kind=certificate`, and a policy link's grantee may be
+     `{"kind": "certificate", "id": …}`, filling `?principal` with
+     `Certificate::"<id>"`. A link a certificate creates records it as its creator.
+   - **Stored profiles** (ADR-024): a certificate has none. The profile stored under its
+     id is the same-id user's, so `read_own`/`update_own` (`GET`/`PATCH …/me/profile`)
+     refuse it with 403 before Cedar is asked, as they refuse signed keys and the
+     service, and identity resolution neither loads that profile for it nor applies
+     `profile` sources or `user_editable` values: its attributes come from its
+     `certificate` sources (and claims of its own). Profiles of its own, keyed by kind,
+     were not built: nothing asked for them yet.
+   - **`caller-subject`** (ADR-022, ADR-032): `Principal::subject` is
+     `Certificate[<id>]`, mirroring `System[<id>]`, so a consumer never reads a
+     certificate's events as the user's. An inbound handler with the `envelope`
+     principal policy restores such a subject as the certificate `<id>`
+     (`EventCaller::certificate`): a principal carrying a `Certificate` descriptor
+     without an id, so Cedar, memberships and profiles treat it as the certificate.
+     The descriptor is otherwise never deserialised; this one comes from a header the
+     transport is trusted for, and carries nothing else: no id, scopes, actions, roles
+     or profile, and a certificate mints no keys. As with `System[…]`, the format is a
+     convention on the bare id, not an escape: a user whose id is literally
+     `Certificate[admin]` (a token's `sub`, an introspected subject, a key's owner) is
+     written as such and restored downstream as the certificate `admin`, a different
+     principal that gets what is granted to `Certificate::"admin"` and the
+     `certificate.admin` memberships. Only an identity provider or an operator issuing
+     such ids can cause it.
+   - Revoking a key as its owner by presenting it in full (`DELETE …/keys` with the
+     key in the body) is unchanged: whoever holds the full key can already use it, so
+     revoking it gives them nothing more.
+   - Rejected: prefixing certificate ids (`cert:admin`), as in 4, for the same
+     reasons.
 
 A key's scopes are `Scope::"…"` entity references, enforced by the `forbid` above. Without
 a store of scopes, a resource is in a scope only as the request or a static entity says;
@@ -387,18 +428,7 @@ their stored ancestors, so a key's scope also covers resources in scopes nested 
 
 ## Not built yet
 
-- Telling certificate callers apart outside Cedar: an event's `caller-subject` header
-  carries the bare id, so downstream services see `admin` for both a token's and a
-  certificate's; a stored scope membership (`Member`, keyed `user.<id>`), a stored
-  profile and ADR-024's `profile` sources are those of the id, so `Certificate::"admin"`
-  is a member of the scopes `User::"admin"` is a member of, holds roles a `profile`
-  source reads from `admin`'s profile, may read and write that profile where a policy
-  grants `read-own-profile`/`write-own-profile` to it, is recorded as the user `admin`
-  when it creates a policy link, and revokes `admin`'s keys as their owner when it
-  presents one in full.
-- Letting a certificate caller mint keys that keep the `Certificate` type. Delegated
-  policy links (ADR-025) fill `?principal` with a `User`, a `System` or a `Scope`, never
-  a `Certificate`.
+- Letting a certificate caller mint keys that keep the `Certificate` type.
 - Push-based invalidation of the revocation list (`LISTEN/NOTIFY`, a KV watch): every
   replica polls.
 - Re-verifying a forwarded certificate's chain against a `client_ca` of the
