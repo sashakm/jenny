@@ -149,8 +149,8 @@ API listener even with a management one. Minting needs `with_authenticator` and
 `with_authorizer`; without them the `keys` group is not served, with a warning. It
 mints for the caller as owner with the caller's attributes, after Cedar permits
 `Action::"mint-key"` on `Service::"<service_name>"`, refuses callers with a signed key
-(or any other restricted credential) before asking, and the service's own system
-principals, and logs only the `jti`. The subcommand `keys mint --owner --scope --action
+(or any other restricted credential) or a client certificate before asking, and the
+service's own system principals, and logs only the `jti`. The subcommand `keys mint --owner --scope --action
 --expires --attr` runs in `from_parsed_args` before telemetry and every backend, reads
 only `service_name` and `security.signed_keys`, prints the key and exits 0.
 

@@ -391,9 +391,10 @@ impl SignedKeys {
     ///
     /// Refused for a caller that authenticated with a signed key, so a leaked key cannot
     /// multiply itself (ADR-023, Decisions 3), for any caller whose credential is
-    /// restricted to scopes or actions, which a new key could escape, and for the
+    /// restricted to scopes or actions, which a new key could escape, for the
     /// service's own system principals, which a key would turn into a user of the same
-    /// id.
+    /// id, and for the same reason for a caller that authenticated with a client
+    /// certificate, which Cedar sees as a `Certificate`, never a `User`.
     pub fn mint_for(
         &self,
         caller: &Principal,
@@ -408,6 +409,12 @@ impl SignedKeys {
             credential.kind() == CredentialKind::SignedKey || credential.is_restricted()
         }) {
             return Err(MintError::SignedKeyCaller);
+        }
+        if caller
+            .credential()
+            .is_some_and(|credential| credential.kind() == CredentialKind::Certificate)
+        {
+            return Err(MintError::CertificateCaller);
         }
         let mut attributes: Map<String, Value> = caller
             .attributes()
@@ -857,6 +864,10 @@ pub enum MintError {
     SystemCaller,
     #[error("could not sign the key: {0}")]
     Sign(jsonwebtoken::errors::Error),
+    /// The caller authenticated with a client certificate: a key would make it a `User`
+    /// of the same id, which its own entity type `Certificate` keeps it apart from.
+    #[error("a client certificate cannot mint keys: authenticate otherwise")]
+    CertificateCaller,
 }
 
 impl MintError {
@@ -1438,6 +1449,34 @@ mod tests {
             keys.mint_for(&restricted, None, None, hour()),
             Err(MintError::SignedKeyCaller)
         ));
+    }
+
+    #[test]
+    fn mint_for_refuses_a_certificate_caller() {
+        let keys = keys();
+        // A certificate whose name is `admin` is `Certificate::"admin"`; a key it minted
+        // would authenticate as `User::"admin"`.
+        let certificate = Principal::builder("admin")
+            .with_attribute("roles", ["Admin"])
+            .with_attribute("subject", "CN=admin")
+            .build()
+            .with_credential(
+                CredentialDescriptor::new(CredentialKind::Certificate).with_id("CN=ca/01"),
+            );
+        let refused = keys.mint_for(&certificate, None, None, hour());
+        assert!(
+            matches!(refused, Err(MintError::CertificateCaller)),
+            "{refused:?}"
+        );
+        let error = refused.unwrap_err();
+        assert!(error.is_refusal());
+        assert!(error.to_string().contains("client certificate"), "{error}");
+
+        // The same caller with a token mints.
+        let token = Principal::builder("admin")
+            .build()
+            .with_credential(CredentialDescriptor::new(CredentialKind::JsonWebToken));
+        assert!(keys.mint_for(&token, None, None, hour()).is_ok());
     }
 
     #[test]

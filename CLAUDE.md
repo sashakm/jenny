@@ -126,7 +126,8 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   evaluated without the service's schema over the request's entities; a resource is in
   a scope only through its parents, so a static entity that adds `Scope` must repeat
   the parents the request would have given it (it replaces that entity). Minting
-  refuses signed-key callers before Cedar is asked. `keys mint` runs in
+  refuses signed-key and client-certificate callers before Cedar is asked
+  (a certificate's key would be a `User` of its id, ADR-023 Decisions 4). `keys mint` runs in
   `from_parsed_args` and exits: keep it before telemetry and every backend. `keys
   revoke` runs there too, on a thread and current-thread runtime of its own (`main` is
   already inside one), and connects to the revocation store only. Revoking a key
