@@ -136,7 +136,7 @@ keeps macros from doing. The builder registers each method's descriptor, so the 
 | request id | `x-request-id` metadata, minted when absent |
 | authentication | `authorization` metadata, or a client certificate, lifted by the same protocol-neutral code as REST's (Decisions, 8), through the same `Authenticator` port |
 | authorization | the Cedar gate asks about action `Action::"/notes.v1.Notes/Get"` (the full method path) on resource `GrpcService::"notes.v1.Notes"` in `Resource::"urn:shop:notes"` in `Adapter::"urn:shop"`, as ADR-011 does for routes (Decisions, 9) |
-| failures | `DomainError` → `tonic::Status`, decided once as `Problem` is for HTTP, by the table in `jenny_core::domain::error`: `NotFound` → `NOT_FOUND`, `Invalid` → `INVALID_ARGUMENT`, `Unauthenticated` → `UNAUTHENTICATED`, `Forbidden` → `PERMISSION_DENIED`, `Conflict` → `ABORTED`, `Stale` → `FAILED_PRECONDITION`, `Internal` → `INTERNAL` with the detail logged, never sent; `AuthenticationError::Unavailable` → `UNAVAILABLE` |
+| failures | `DomainError` → `tonic::Status`, decided once as `Problem` is for HTTP, by the table in `jenny_core::domain::error`: `NotFound` → `NOT_FOUND`, `Invalid` → `INVALID_ARGUMENT`, `Unauthenticated` → `UNAUTHENTICATED`, `Forbidden` → `PERMISSION_DENIED`, `Conflict` → `ABORTED`, `Stale` → `FAILED_PRECONDITION`, `Internal` → `INTERNAL` with the detail logged, never sent; `Unavailable` (#99) → `UNAVAILABLE` with `grpc-retry-pushback-ms`, the detail logged, never sent; `AuthenticationError::Unavailable` → `UNAVAILABLE` |
 | health | `grpc.health.v1` answered from the same `HealthCheck`s, the `grpc_health` endpoint group of ADR-020 |
 | reflection | from the registered descriptors, the `grpc_reflection` endpoint group of ADR-020, off by default |
 | observability | ADR-026's rows: a call duration histogram, the authentication refusal counters, trace context from `traceparent`/`tracestate` metadata (Decisions, 12) |
@@ -217,7 +217,8 @@ acceptance:
 10. **Failures.** `DomainError` → `tonic::Status` follows the table in
     `jenny_core::domain::error` (`Conflict` → `ABORTED`, `Unauthenticated` →
     `UNAUTHENTICATED`, `Forbidden` → `PERMISSION_DENIED`).
-    `AuthenticationError::Unavailable` (ADR-024) → `UNAVAILABLE`.
+    `AuthenticationError::Unavailable` (ADR-024) → `UNAVAILABLE`, and since #99
+    `DomainError::Unavailable` (an `AuthorizationError::Unavailable`) too.
 11. **Endpoint groups.** `grpc_health` (`grpc.health.v1`) and `grpc_reflection` are
     ADR-020 groups that choose a listener but not a path: gRPC fixes a method's path.
     Reflection is off by default, since it hands out the whole contract.
@@ -443,8 +444,9 @@ features (its `server`, `codec` and `client` modules need none), `tonic-prost` a
 - **Authorization** asks about `/<service>/<method>` on `GrpcService::"<service>"` in
   `Resource::"urn:<adapter>:<resource>"` in `Adapter::"urn:<adapter>"`, context `path`.
   Without a principal it is `UNAUTHENTICATED`; an undeclared method, a denial or a
-  failed evaluation `PERMISSION_DENIED`. On success the authorizer goes into the
-  `Context`.
+  failed evaluation `PERMISSION_DENIED`; an authorizer that cannot decide now (stored
+  scopes stale, #99) `UNAVAILABLE` with the pushback. On success the authorizer goes
+  into the `Context`.
 - **Failures**: `GrpcError` (with `GrpcResult`) converts from `DomainError`,
   `ValidationErrors`, `AuthenticationError` and `Status`. `Invalid` lists its issues in
   the message and as `google.rpc.BadRequest` field violations (`tonic-types`).

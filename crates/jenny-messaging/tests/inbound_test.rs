@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use async_nats::jetstream;
 use futures::StreamExt;
-use jenny_core::domain::{DomainError, Principal};
+use jenny_core::domain::{AuthorizationError, DomainError, Principal};
+use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
 use jenny_core::port::{Context, EventCaller, InboundEvent};
 use jenny_messaging::NatsConnectionConfig;
 use jenny_messaging::connection::NatsTlsConfig;
@@ -101,13 +102,22 @@ impl Fixture {
         adapter: &MessagingAdapter,
         config: &InboundConfig,
     ) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+        self.consume_authorized(adapter, config, None).await
+    }
+
+    async fn consume_authorized(
+        &self,
+        adapter: &MessagingAdapter,
+        config: &InboundConfig,
+        authorizer: Option<Arc<dyn Authorizer>>,
+    ) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
         let consumer = JetStreamConsumer::bind(
             &self.nats,
             &format!("svc{}", &self.prefix[2..]),
             adapter,
             config,
             Principal::system("svc", "events"),
-            None,
+            authorizer,
         )
         .await
         .unwrap()
@@ -263,6 +273,106 @@ async fn a_transient_failure_is_redelivered_until_it_succeeds() {
         "redelivered after the nak"
     );
     eventually(async || db.pending().await == (0, 0)).await;
+
+    stop.send(true).unwrap();
+    running.await.unwrap();
+    db.delete().await;
+}
+
+/// Cannot decide the first `outage` questions, as an authorizer whose stored scopes are
+/// stale, then allows everything.
+struct Recovering {
+    outage: u32,
+    asked: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait::async_trait]
+impl Authorizer for Recovering {
+    async fn authorize(&self, _: &Principal, _: &AccessRequest) -> Result<(), AuthorizationError> {
+        let asked = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if asked < self.outage {
+            Err(AuthorizationError::unavailable(
+                "the scopes have not loaded yet",
+                Duration::from_secs(1),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn unavailable_authorization_is_redelivered_after_its_retry_after_and_never_dead_lettered() {
+    let Some(db) = Fixture::new().await else {
+        return;
+    };
+    let dead = db.subject("dead");
+    let client = db.nats.client().await.unwrap();
+    let mut dead_letters = client.subscribe(dead.clone()).await.unwrap();
+
+    let (tx, mut seen) = mpsc::unbounded_channel();
+    let handler = move |order: Order, cx: Context| {
+        let tx = tx.clone();
+        async move {
+            let attempt = cx.get::<InboundEvent>().unwrap().attempt;
+            let _ = tx.send((attempt, tokio::time::Instant::now()));
+            let resource = Resource::new("Order", order.id);
+            cx.authorize(&AccessRequest::new("fulfil", resource)).await
+        }
+    };
+    let adapter = db
+        .adapter()
+        .on(SubjectBinding::new("orders.created"), handler);
+    // `max_deliver` 2 with a dead letter, and a backoff far longer than the authorizer's
+    // hint: an unavailable answer goes past the first and waits as the hint says.
+    let config: InboundConfig = serde_json::from_value(serde_json::json!({
+        "subscriptions": [{
+            "subject": db.subject("orders.created"),
+            "max_deliver": 2,
+            "backoff": [30],
+            "dead_letter": dead,
+        }]
+    }))
+    .unwrap();
+    let authorizer = Arc::new(Recovering {
+        outage: 3,
+        asked: Default::default(),
+    });
+    let (stop, running) = db
+        .consume_authorized(&adapter, &config, Some(authorizer.clone()))
+        .await;
+
+    db.publish("orders.created", serde_json::json!({ "id": 9 }), &[])
+        .await;
+    let mut deliveries = Vec::new();
+    for _ in 0..4 {
+        let delivery = tokio::time::timeout(Duration::from_secs(15), seen.recv())
+            .await
+            .expect("a delivery in time")
+            .unwrap();
+        deliveries.push(delivery);
+    }
+    let attempts: Vec<u64> = deliveries.iter().map(|(attempt, _)| *attempt).collect();
+    assert_eq!(attempts, [1, 2, 3, 4], "past max_deliver, never termed");
+    for pair in deliveries.windows(2) {
+        let waited = pair[1].1 - pair[0].1;
+        assert!(
+            waited >= Duration::from_millis(900) && waited < Duration::from_secs(10),
+            "redelivered after the authorizer's retry_after, not the backoff: {waited:?}"
+        );
+    }
+    // The fourth was authorized and acked.
+    eventually(async || db.pending().await == (0, 0)).await;
+    assert_eq!(
+        authorizer.asked.load(std::sync::atomic::Ordering::SeqCst),
+        4
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), dead_letters.next())
+            .await
+            .is_err(),
+        "nothing dead-lettered"
+    );
 
     stop.send(true).unwrap();
     running.await.unwrap();

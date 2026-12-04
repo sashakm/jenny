@@ -824,7 +824,8 @@ impl JennyServer {
     /// `bind` loads them, and they are re-read every `security.scopes.refresh_interval`
     /// (10 s) until shutdown, and right after each write through
     /// [`scope_admin`](Self::scope_admin) or the `scopes` endpoint group. If none has
-    /// loaded for `security.scopes.max_staleness` (5 min), every request is denied and
+    /// loaded for `security.scopes.max_staleness` (5 min), no request is allowed: each is
+    /// answered as unavailable (503 with `Retry-After` the refresh interval), and
     /// readiness reports the `scopes` check failing, until one does.
     ///
     /// `security.scopes.store` configures the stores instead (`memory`, the tables
@@ -2429,8 +2430,8 @@ impl JennyServer {
             }
             checks.push(Arc::new(list.clone()));
         }
-        // The same for stored scopes: a replica that cannot read them denies every
-        // request, and is not ready, until it can.
+        // The same for stored scopes: a replica that cannot read them refuses every
+        // request as unavailable (503), and is not ready, until it can.
         #[cfg(feature = "security")]
         if let Some(scoped) = scoped.as_ref() {
             // A failure is logged inside, and the refresh task tries again.

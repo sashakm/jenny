@@ -36,7 +36,8 @@
 //!    (its `NotFound` is `404`), `?scope=<id>` for
 //!    [`within_scope`](EventStream::within_scope) (missing or invalid is `400`), or the
 //!    adapter for [`unscoped`](EventStream::unscoped);
-//! 2. [`authorize_subscription`] on it, `403` problem JSON when refused;
+//! 2. [`authorize_subscription`] on it, `403` problem JSON when refused (`503` with
+//!    `Retry-After` when the authorizer cannot decide now);
 //! 3. the [`StreamLimits`](jenny_core::streams::StreamLimits), `429` problem JSON past
 //!    either;
 //! 4. [`EventFeed::subscribe`](jenny_core::port::EventFeed::subscribe) for the kinds the
@@ -174,7 +175,8 @@ pub(crate) fn runtime(parts: &http::request::Parts) -> StreamRuntime {
 
 /// What opening any stream goes through after the gate, in order, each step refusing
 /// with problem JSON before the next: the target of `stream` (when there is one), the
-/// `subscribe` check on it (`403`), an authenticated principal (`401`), the limits
+/// `subscribe` check on it (`403`, or `503` while the authorizer cannot decide), an
+/// authenticated principal (`401`), the limits
 /// (`429`), then the feed for the declared kinds. A socket without an event stream gets
 /// only the principal and the limits, and no feed.
 // The refusal is the response itself, built once per handshake.
@@ -205,7 +207,8 @@ pub(crate) async fn admit(
 }
 
 /// The steps of opening a stream between its target and its feed: the `subscribe` check
-/// on `subscription` when there is one (`403`), an authenticated principal (`401`), then
+/// on `subscription` when there is one (`403`, or `503` while the authorizer cannot
+/// decide), an authenticated principal (`401`), then
 /// a slot within the limits (`429`).
 // The refusal is the response itself, built once per stream.
 #[allow(clippy::result_large_err)]

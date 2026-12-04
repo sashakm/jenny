@@ -52,7 +52,8 @@
 //!    handshake naming none gets `jenny.json` without an echo, and one naming only others
 //!    (the reserved `jenny.proto` included) is refused with `400`;
 //! 2. with an [`EventStream`], its target and the `subscribe` check, exactly as an
-//!    [events route](crate::events) has them (`404`, `400`, `403`);
+//!    [events route](crate::events) has them (`404`, `400`, `403`, or `503` with
+//!    `Retry-After` when the authorizer cannot decide now);
 //! 3. an authenticated principal (`401`), and the
 //!    [`StreamLimits`](jenny_core::streams::StreamLimits) (`429`), which count sockets
 //!    and SSE streams together;
@@ -70,7 +71,9 @@
 //!
 //! A handler failure is answered with a text frame `{ "error": <problem JSON> }` and the
 //! connection stays open; so is a message that does not decode (`invalid`), or one sent
-//! to a socket without a handler. A binary frame closes the connection with 1003.
+//! to a socket without a handler. A binary frame closes the connection with 1003. A frame
+//! has no headers, so a `503` problem (an authorizer that cannot decide now) carries no
+//! `Retry-After` there: the client picks its own delay before sending again.
 //!
 //! ### Events
 //!

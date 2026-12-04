@@ -1,5 +1,7 @@
 //! The domain failure vocabulary.
 
+use std::time::Duration;
+
 use thiserror::Error;
 
 use super::identity::{AuthenticationError, AuthorizationError};
@@ -23,6 +25,7 @@ pub type ErrorSource = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// | [`Conflict`](Self::Conflict) | 409 | `ABORTED` |
 /// | [`Stale`](Self::Stale) | 412 | `FAILED_PRECONDITION` |
 /// | [`Internal`](Self::Internal) | 500 | `INTERNAL` |
+/// | [`Unavailable`](Self::Unavailable) | 503, `Retry-After` | `UNAVAILABLE`, `grpc-retry-pushback-ms` |
 #[derive(Debug, Error)]
 pub enum DomainError {
     /// The addressed thing does not exist.
@@ -66,6 +69,18 @@ pub enum DomainError {
         detail: String,
         #[source]
         source: Option<ErrorSource>,
+    },
+
+    /// Something the answer depends on is not available right now, and asking again
+    /// after `retry_after` may succeed: an authorizer that cannot decide because its
+    /// stored scopes are stale ([`AuthorizationError::Unavailable`]). Unlike
+    /// [`Internal`](Self::Internal) it is expected and recoverable, and unlike
+    /// [`Forbidden`](Self::Forbidden) it is not final. The detail is for the logs, as an
+    /// internal failure's is.
+    #[error("unavailable: {detail}")]
+    Unavailable {
+        detail: String,
+        retry_after: Duration,
     },
 }
 
@@ -112,6 +127,22 @@ impl DomainError {
         }
     }
 
+    /// Not available right now; worth asking again after `retry_after`.
+    pub fn unavailable(detail: impl Into<String>, retry_after: Duration) -> Self {
+        Self::Unavailable {
+            detail: detail.into(),
+            retry_after,
+        }
+    }
+
+    /// How long to wait before asking again, when [`Unavailable`](Self::Unavailable).
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Unavailable { retry_after, .. } => Some(*retry_after),
+            _ => None,
+        }
+    }
+
     /// An internal failure caused by `source`, whose message becomes the detail.
     pub fn internal_from(source: impl Into<ErrorSource>) -> Self {
         let source = source.into();
@@ -132,6 +163,7 @@ impl DomainError {
             Self::Conflict { .. } => "conflict",
             Self::Stale { .. } => "stale",
             Self::Internal { .. } => "internal",
+            Self::Unavailable { .. } => "unavailable",
         }
     }
 
@@ -171,8 +203,18 @@ impl From<AuthenticationError> for DomainError {
 }
 
 impl From<AuthorizationError> for DomainError {
+    /// [`Denied`](AuthorizationError::Denied) is [`Forbidden`](Self::Forbidden);
+    /// [`Unavailable`](AuthorizationError::Unavailable) stays unavailable, with its
+    /// `retry_after`, so every adapter answers it as its protocol's "try again later"
+    /// rather than as a final refusal.
     fn from(error: AuthorizationError) -> Self {
-        Self::forbidden(error.to_string())
+        match error {
+            AuthorizationError::Unavailable {
+                reason,
+                retry_after,
+            } => Self::unavailable(reason, retry_after),
+            denied => Self::forbidden(denied.reason()),
+        }
     }
 }
 
@@ -223,9 +265,21 @@ mod tests {
     }
 
     #[test]
-    fn authorization_failure_maps_to_forbidden() {
-        let err: DomainError = AuthorizationError("nope".into()).into();
-        assert!(matches!(err, DomainError::Forbidden { .. }));
+    fn a_denial_maps_to_forbidden_and_an_unavailable_answer_to_unavailable() {
+        let err: DomainError = AuthorizationError::denied("nope").into();
+        assert!(matches!(&err, DomainError::Forbidden { detail } if detail == "nope"));
+        assert_eq!(err.retry_after(), None);
+
+        let err: DomainError =
+            AuthorizationError::unavailable("scopes stale", Duration::from_secs(10)).into();
+        assert!(
+            matches!(&err, DomainError::Unavailable { detail, retry_after }
+                if detail == "scopes stale" && *retry_after == Duration::from_secs(10)),
+            "{err:?}"
+        );
+        assert_eq!(err.kind(), "unavailable");
+        assert_eq!(err.retry_after(), Some(Duration::from_secs(10)));
+        assert_eq!(err.to_string(), "unavailable: scopes stale");
     }
 
     #[test]

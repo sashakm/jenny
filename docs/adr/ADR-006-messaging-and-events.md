@@ -116,10 +116,17 @@ contain dots), because the right answer depends on whether the effect is idempot
 | succeeded | ack |
 | undecodable payload, `Invalid`, `NotFound`, `Forbidden`, `Unauthenticated` | term, with a warning |
 | `Internal`, `Stale`, `Conflict` | nak, delayed by `backoff` (seconds, default `[1, 5, 30]`, the last repeating), until `max_deliver` (default 5); then term |
+| `Unavailable` (since #99) | nak, delayed by the error's `retry_after` (at least 1 s), however often: never termed nor dead-lettered for it |
 
-`DomainError` has no `Unavailable` variant, so "unavailable" failures arrive as
-`Internal`; a new variant has to be classified in `Outcome::is_retryable`, whose
-exhaustive match makes that a compile error rather than an oversight.
+A new `DomainError` variant has to be classified in `Outcome::is_retryable`, whose
+exhaustive match makes that a compile error rather than an oversight. *Note (#99):*
+`DomainError::Unavailable` is the one added since: an authorizer that cannot decide now
+(stored scopes stale, ADR-025) says nothing about the message, so it waits in JetStream
+rather than counting towards `max_deliver`. JetStream's own delivery count still grows
+meanwhile, so after an outage longer than `max_deliver` redeliveries a later
+`Conflict`, `Stale` or `Internal` is termed at once. The in-process bus never
+redelivers, so a bus handler loses an event whose authorization is unavailable, as it
+loses any failed one.
 
 Before any term, an optional `dead_letter` subject gets the payload and headers (minus
 the `Nats-*` ones, so the copy is not deduplicated against the original), plus

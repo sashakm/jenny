@@ -42,7 +42,7 @@
 //!    that is no version is `400`; a `Last-Event-ID` that is none counts as no version;
 //! 2. the read, for the resource (`404` problem JSON for a missing one);
 //! 3. [`authorize_subscription`](jenny_core::streams::authorize_subscription) on it
-//!    (`403`);
+//!    (`403`, or `503` with `Retry-After` while the authorizer cannot decide);
 //! 4. the [`StreamLimits`](jenny_core::streams::StreamLimits) (`429`);
 //! 5. the feed, for `<kind>.updated` about this resource only;
 //! 6. the read again, for the version the stream starts from. Subscribing first means

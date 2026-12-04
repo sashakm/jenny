@@ -6,7 +6,7 @@ use std::time::Duration;
 use jenny_core::domain::{AuthenticationError, DomainError, ValidationErrors, ValidationIssue};
 use tonic::{Code, Status};
 use tonic_types::{ErrorDetails, StatusExt as _};
-use tracing::error;
+use tracing::{error, warn};
 
 /// The metadata key that carries the retry hint of an `UNAVAILABLE` answer, in
 /// milliseconds, as gRPC's retry design (A6) names it.
@@ -27,8 +27,9 @@ pub const RETRY_PUSHBACK: &str = "grpc-retry-pushback-ms";
 /// | `Conflict` | `ABORTED` |
 /// | `Stale` | `FAILED_PRECONDITION` |
 /// | `Internal` | `INTERNAL`, with the detail and its causes logged and never sent |
+/// | `Unavailable` | `UNAVAILABLE`, the retry hint in the message and in [`RETRY_PUSHBACK`]; the detail logged at `warn`, never sent |
 ///
-/// [`AuthenticationError::Unavailable`] is `UNAVAILABLE`, with the retry hint in the
+/// [`AuthenticationError::Unavailable`] is `UNAVAILABLE` too, with the retry hint in the
 /// message and, in milliseconds, in the [`RETRY_PUSHBACK`] metadata.
 #[derive(Debug)]
 pub struct GrpcError(Status);
@@ -99,6 +100,15 @@ pub fn domain_status(error: DomainError) -> Status {
             error!(error = %internal.report(), "internal error answering a gRPC call");
             Status::internal("internal error")
         }
+        DomainError::Unavailable {
+            detail,
+            retry_after,
+        } => {
+            // Like an internal failure's, the detail is for operators; the caller gets
+            // the code and when to ask again.
+            warn!(error = %detail, "unavailable answering a gRPC call");
+            unavailable("unavailable", retry_after)
+        }
     }
 }
 
@@ -124,20 +134,20 @@ fn invalid(detail: String, issues: &[ValidationIssue]) -> Status {
 /// with the retry hint when a source it depends on is down.
 pub fn authentication_status(error: &AuthenticationError) -> Status {
     match error.retry_after() {
-        Some(retry_after) => {
-            let millis = retry_after.as_millis().max(1);
-            let mut status = Status::unavailable(format!(
-                "{}; retry after {}",
-                error.reason(),
-                seconds(retry_after)
-            ));
-            if let Ok(value) = millis.to_string().parse() {
-                status.metadata_mut().insert(RETRY_PUSHBACK, value);
-            }
-            status
-        }
+        Some(retry_after) => unavailable(error.reason(), retry_after),
         None => Status::unauthenticated(error.reason().to_string()),
     }
+}
+
+/// `UNAVAILABLE` saying `message` and when to retry, with `grpc-retry-pushback-ms`.
+fn unavailable(message: &str, retry_after: Duration) -> Status {
+    let millis = retry_after.as_millis().max(1);
+    let mut status =
+        Status::unavailable(format!("{message}; retry after {}", seconds(retry_after)));
+    if let Ok(value) = millis.to_string().parse() {
+        status.metadata_mut().insert(RETRY_PUSHBACK, value);
+    }
+    status
 }
 
 /// Whole seconds, at least one, as REST's `Retry-After` says it.
@@ -160,9 +170,25 @@ mod tests {
             (DomainError::conflict("x"), Code::Aborted),
             (DomainError::stale("x"), Code::FailedPrecondition),
             (DomainError::internal("x"), Code::Internal),
+            (
+                DomainError::unavailable("x", Duration::from_secs(1)),
+                Code::Unavailable,
+            ),
         ] {
             assert_eq!(GrpcError::from(error).status().code(), code);
         }
+    }
+
+    #[test]
+    fn unavailable_carries_the_pushback_and_withholds_its_detail() {
+        let status = domain_status(DomainError::unavailable(
+            "scopes stale at db-7",
+            Duration::from_millis(2_500),
+        ));
+        assert_eq!(status.code(), Code::Unavailable);
+        assert_eq!(status.message(), "unavailable; retry after 3s");
+        assert_eq!(status.metadata().get(RETRY_PUSHBACK).unwrap(), "2500");
+        assert!(!format!("{status:?}").contains("db-7"));
     }
 
     #[test]

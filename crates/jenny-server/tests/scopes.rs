@@ -412,6 +412,162 @@ async fn with_scopes_takes_the_services_stores_and_a_write_elsewhere_arrives_on_
         .unwrap();
 }
 
+/// Stored scopes whose store cannot be read while `down` holds.
+struct Outage {
+    inner: StoreScopes,
+    down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+macro_rules! outage_store {
+    ($aggregate:ty) => {
+        #[async_trait]
+        impl jenny_core::port::Store<$aggregate> for Outage {
+            async fn find(
+                &self,
+                id: &<$aggregate as jenny_core::domain::Aggregate>::Id,
+            ) -> jenny_core::domain::DomainResult<Option<jenny_core::port::Loaded<$aggregate>>>
+            {
+                jenny_core::port::Store::<$aggregate>::find(&self.inner, id).await
+            }
+            async fn insert(
+                &self,
+                aggregate: $aggregate,
+            ) -> jenny_core::domain::DomainResult<jenny_core::port::Loaded<$aggregate>> {
+                jenny_core::port::Store::<$aggregate>::insert(&self.inner, aggregate).await
+            }
+            async fn save(
+                &self,
+                aggregate: jenny_core::port::Loaded<$aggregate>,
+            ) -> jenny_core::domain::DomainResult<jenny_core::port::Loaded<$aggregate>> {
+                jenny_core::port::Store::<$aggregate>::save(&self.inner, aggregate).await
+            }
+            async fn remove(
+                &self,
+                id: &<$aggregate as jenny_core::domain::Aggregate>::Id,
+                expected: Option<jenny_core::port::Version>,
+            ) -> jenny_core::domain::DomainResult<$aggregate> {
+                jenny_core::port::Store::<$aggregate>::remove(&self.inner, id, expected).await
+            }
+            async fn list(
+                &self,
+                criteria: &jenny_core::domain::Criteria,
+            ) -> jenny_core::domain::DomainResult<Vec<$aggregate>> {
+                jenny_core::port::Store::<$aggregate>::list(&self.inner, criteria).await
+            }
+        }
+    };
+}
+outage_store!(Scope);
+outage_store!(Membership);
+
+#[async_trait]
+impl jenny_core::port::Scopes for Outage {
+    async fn all_scopes(&self) -> jenny_core::domain::DomainResult<Vec<Scope>> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(jenny_core::domain::DomainError::internal(
+                "the store is down",
+            ));
+        }
+        self.inner.all_scopes().await
+    }
+}
+
+/// The status and the `Retry-After` header of a `GET`, as `caller`.
+async fn retry_after(
+    addr: std::net::SocketAddr,
+    path: &str,
+    caller: &str,
+) -> (u16, Option<String>) {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head =
+        format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\nAuthorization: ApiKey {caller}\r\n\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    let status = response[9..12].parse().unwrap();
+    let retry_after = response.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("retry-after")
+            .then(|| value.trim().to_string())
+    });
+    (status, retry_after)
+}
+
+#[tokio::test]
+async fn while_the_scopes_are_stale_the_endpoints_answer_503_with_retry_after_then_recover() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = server(
+        dir.path(),
+        POLICIES,
+        "  scopes:\n    refresh_interval: 1\n    max_staleness: 2\n",
+    )
+    .unwrap();
+    server.with_authenticator(Arc::new(Keys));
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    server
+        .with_scopes(Outage {
+            inner: StoreScopes::new(Memory::<Scope>::new(), Memory::<Membership>::new()),
+            down: down.clone(),
+        })
+        .unwrap();
+    let parts = server.bind().await.unwrap();
+    let addr = parts.local_addr().unwrap();
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+
+    // The first load failed: Cedar cannot decide, so not even the admin gets a 403.
+    assert_eq!(
+        retry_after(addr, "/j/scopes/acme", "admin").await,
+        (503, Some("1".to_string()))
+    );
+    assert_eq!(
+        retry_after(addr, "/j/scopes/acme", "nobody").await,
+        (503, Some("1".to_string()))
+    );
+
+    // The store is back: the refresh task loads the scopes, and the answers are Cedar's.
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let (status, _) = retry_after(addr, "/j/scopes/acme", "admin").await;
+        if status != 503 {
+            assert_eq!(
+                status, 404,
+                "the admin may read a scope that does not exist"
+            );
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never recovered");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        retry_after(addr, "/j/scopes/acme", "nobody").await,
+        (403, None)
+    );
+
+    // Down again: the scopes in force serve until `max_staleness`, then 503 again.
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match retry_after(addr, "/j/scopes/acme", "admin").await {
+            (503, retry) => {
+                assert_eq!(retry.as_deref(), Some("1"));
+                break;
+            }
+            (status, _) => assert_eq!(status, 404, "served from the scopes in force"),
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never went stale");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    handle.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), serving)
+        .await
+        .expect("the server stops")
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn misconfigured_scopes_stop_the_service() {
     let dir = tempfile::tempdir().unwrap();

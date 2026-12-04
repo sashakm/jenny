@@ -11,7 +11,8 @@
 //!
 //! - [`AuthenticationError`] — "I could not work out who you are" (401), or "I cannot
 //!   find out right now" (503), when a source authentication depends on is down.
-//! - [`AuthorizationError`] — "I know who you are, and you may not do this" (403).
+//! - [`AuthorizationError`] — "I know who you are, and you may not do this" (403), or
+//!   "I cannot decide right now" (503), when what the decision depends on is missing.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -88,10 +89,78 @@ impl AuthenticationError {
     }
 }
 
-/// The caller is identified but not permitted.
-#[derive(Debug, Error)]
-#[error("{}", _0)]
-pub struct AuthorizationError(pub String);
+/// The caller is identified but not permitted, or whether they are could not be decided.
+///
+/// Two cases, like [`AuthenticationError`]'s: the policies deny the request
+/// ([`Denied`](Self::Denied), HTTP 403), or what the decision depends on, such as stored
+/// scopes that have not loaded or are past their `max_staleness`, is missing
+/// ([`Unavailable`](Self::Unavailable), HTTP 503 with `Retry-After`). Both refuse: an
+/// unavailable answer never allows anything, it only tells the caller that asking again
+/// later may succeed.
+///
+/// ```
+/// use std::time::Duration;
+/// use jenny_core::domain::AuthorizationError;
+///
+/// let denied = AuthorizationError::denied("u-1 may not archive Note::\"7\"");
+/// assert!(!denied.is_unavailable());
+/// assert_eq!(denied.retry_after(), None);
+/// assert_eq!(denied.to_string(), "u-1 may not archive Note::\"7\"");
+///
+/// let down = AuthorizationError::unavailable("the scopes have not loaded yet", Duration::from_secs(10));
+/// assert_eq!(down.retry_after(), Some(Duration::from_secs(10)));
+/// assert_eq!(down.reason(), "the scopes have not loaded yet");
+/// ```
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthorizationError {
+    /// The policies do not allow the request, or it could not be evaluated for a reason
+    /// that asking again will not fix (a request the schema rejects, a failing `forbid`).
+    #[error("{0}")]
+    Denied(String),
+    /// No decision could be made, because something it depends on is not available yet
+    /// or any more. Worth retrying after `retry_after`.
+    #[error("{reason}")]
+    Unavailable {
+        reason: String,
+        retry_after: Duration,
+    },
+}
+
+impl AuthorizationError {
+    /// The policies deny the request.
+    pub fn denied(reason: impl Into<String>) -> Self {
+        Self::Denied(reason.into())
+    }
+
+    /// No decision can be made now; ask again after `retry_after`.
+    pub fn unavailable(reason: impl Into<String>, retry_after: Duration) -> Self {
+        Self::Unavailable {
+            reason: reason.into(),
+            retry_after,
+        }
+    }
+
+    /// Why, for the logs, and for a 403's detail (a 503 logs it instead of sending it).
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Denied(reason) | Self::Unavailable { reason, .. } => reason,
+        }
+    }
+
+    /// Whether this is [`Unavailable`](Self::Unavailable).
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Unavailable { .. })
+    }
+
+    /// How long to wait before asking again, when [`Unavailable`](Self::Unavailable).
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Unavailable { retry_after, .. } => Some(*retry_after),
+            Self::Denied(_) => None,
+        }
+    }
+}
 
 /// Raw credentials lifted off an inbound request, before they mean anything.
 ///

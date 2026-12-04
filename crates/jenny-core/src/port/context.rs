@@ -103,9 +103,13 @@ impl Context {
     /// Ask the attached [`Authorizer`] whether the caller may do `request`.
     ///
     /// Fails with [`DomainError::Unauthenticated`] when nobody is calling,
-    /// [`DomainError::Forbidden`] when the policies deny it, and
+    /// [`DomainError::Forbidden`] when the policies deny it,
+    /// [`DomainError::Unavailable`] (with the authorizer's `retry_after`) when the
+    /// authorizer cannot decide now, such as while its stored scopes are stale, and
     /// [`DomainError::Internal`] when no authorizer was attached, because a use case that
     /// asks has to get an answer: silently allowing it would be the worst outcome.
+    /// Every adapter answers `Unavailable` as its protocol's "try again later": 503 with
+    /// `Retry-After`, `UNAVAILABLE`, a delayed redelivery.
     pub async fn authorize(&self, request: &AccessRequest) -> Result<(), DomainError> {
         let principal = self.require_principal()?;
         let authorizer = self
@@ -436,7 +440,7 @@ mod tests {
             {
                 Ok(())
             } else {
-                Err(crate::domain::AuthorizationError("not the owner".into()))
+                Err(crate::domain::AuthorizationError::denied("not the owner"))
             }
         }
     }
@@ -493,6 +497,38 @@ mod tests {
             cx.authorize(&archive_note_of("u-2")).await.unwrap_err(),
             DomainError::Forbidden { .. }
         ));
+    }
+
+    struct CannotDecide;
+
+    #[async_trait::async_trait]
+    impl Authorizer for CannotDecide {
+        async fn authorize(
+            &self,
+            _: &Principal,
+            _: &AccessRequest,
+        ) -> Result<(), crate::domain::AuthorizationError> {
+            Err(crate::domain::AuthorizationError::unavailable(
+                "the scopes have not loaded yet",
+                std::time::Duration::from_secs(10),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn an_authorizer_that_cannot_decide_is_unavailable_not_forbidden() {
+        let cx = Context::new()
+            .with_principal(Principal::builder("u-1").build())
+            .with_authorizer(Arc::new(CannotDecide));
+        let error = cx.authorize(&archive_note_of("u-1")).await.unwrap_err();
+        assert!(
+            matches!(&error, DomainError::Unavailable { detail, .. } if detail == "the scopes have not loaded yet"),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.retry_after(),
+            Some(std::time::Duration::from_secs(10))
+        );
     }
 
     #[tokio::test]

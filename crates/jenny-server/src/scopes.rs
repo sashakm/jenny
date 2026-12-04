@@ -63,6 +63,9 @@
 //! close a cycle, a delete while the scope has children or members, or a merge that is
 //! refused (see [`ScopeAdmin::merge`]: a link or policy naming the scope, or a `forbid`
 //! on an ancestor the target is not under), or that lost a race (run it again).
+//! `503` with `Retry-After` (the scopes' `refresh_interval`) while the stored scopes
+//! have not loaded or are past `max_staleness`: Cedar cannot decide until a refresh
+//! succeeds.
 
 use std::collections::BTreeSet;
 

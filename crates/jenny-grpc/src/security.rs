@@ -77,7 +77,9 @@ impl Authentication {
 /// context, as `jenny_rest::security::Authorization` does.
 ///
 /// A call without a principal is `UNAUTHENTICATED`; a denial, a failed evaluation, or a
-/// method the service does not declare is `PERMISSION_DENIED`.
+/// method the service does not declare is `PERMISSION_DENIED`; an authorizer that cannot
+/// decide now (stored scopes stale or not loaded) is `UNAVAILABLE` with
+/// [`RETRY_PUSHBACK`](crate::RETRY_PUSHBACK).
 #[derive(Clone)]
 pub struct Authorization {
     pub(crate) authorizer: Arc<dyn Authorizer>,

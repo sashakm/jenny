@@ -16,8 +16,8 @@
 //! | request id | `x-request-id` metadata, minted when absent, echoed in the response |
 //! | credentials | [`jenny_core::credentials::lift`] over the metadata, the peer and the connection's certificate |
 //! | authentication | the `Authenticator` port ([`security::Authentication`]): `UNAUTHENTICATED`, or `UNAVAILABLE` with a retry hint |
-//! | authorization | Cedar on action `/<service>/<method>`, resource `GrpcService::"<service>"` in the REST resource and adapter URNs ([`security`]): `PERMISSION_DENIED` |
-//! | failures | `DomainError` → `Status`, [`GrpcError`]; `Internal`'s detail logged, never sent |
+//! | authorization | Cedar on action `/<service>/<method>`, resource `GrpcService::"<service>"` in the REST resource and adapter URNs ([`security`]): `PERMISSION_DENIED`, or `UNAVAILABLE` with a retry hint when the authorizer cannot decide now |
+//! | failures | `DomainError` → `Status`, [`GrpcError`]; `Internal`'s and `Unavailable`'s detail logged, never sent |
 //! | validation | `Validate` on the request message before the handler: `INVALID_ARGUMENT` with the issues |
 //! | message size | `RESOURCE_EXHAUSTED` past the limit (`server.grpc.max_message_size`) |
 //! | versions | an `expected_version` field in the request message, never metadata |

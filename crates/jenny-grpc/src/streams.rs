@@ -72,7 +72,8 @@
 //!    [`unscoped`](jenny_core::streams::EventStream::unscoped). A missing or invalid
 //!    field is `INVALID_ARGUMENT`. For a live resource, the read of
 //!    [`WatchRequest::id`];
-//! 2. [`authorize_subscription`] on it: `PERMISSION_DENIED` when refused;
+//! 2. [`authorize_subscription`] on it: `PERMISSION_DENIED` when refused, `UNAVAILABLE`
+//!    with the retry pushback when the authorizer cannot decide now;
 //! 3. the stream limits, shared with every other stream of the server:
 //!    `RESOURCE_EXHAUSTED`;
 //! 4. the feed, for the declared kinds only (a live resource's `<kind>.updated` about
@@ -522,7 +523,8 @@ message!(Change, CHANGE);
 message!(Patch, PATCH);
 
 /// The steps between a stream's target and its feed: the `subscribe` check
-/// (`PERMISSION_DENIED`, counted as refused), then a slot within the limits
+/// (`PERMISSION_DENIED`, counted as refused; `UNAVAILABLE` when the authorizer cannot
+/// decide now), then a slot within the limits
 /// (`RESOURCE_EXHAUSTED`); the limits the adapter was given, else the process's default
 /// runtime's, as REST's streams without a server's.
 async fn hold(

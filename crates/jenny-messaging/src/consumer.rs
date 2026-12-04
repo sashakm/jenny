@@ -13,6 +13,15 @@
 //! | succeeded | ack |
 //! | the payload did not decode; `Invalid`, `NotFound`, `Forbidden`, `Unauthenticated` | term, with a warning |
 //! | `Internal`, `Stale`, `Conflict` | nak, redelivered after `backoff`, until `max_deliver`; then term |
+//! | `Unavailable` (an authorizer that cannot decide now, its stored scopes stale) | nak, redelivered after the error's `retry_after` (at least 1 s), however often: never termed nor dead-lettered for it |
+//!
+//! An `Unavailable` failure says nothing about the message, only that something it
+//! depends on is down for now, so it neither counts towards `max_deliver` nor ends in the
+//! dead letters: the message waits, in JetStream, until it can be decided. Its deliveries
+//! still count in JetStream's own number, so a message that waited through many
+//! redeliveries and then fails otherwise has fewer of `max_deliver`'s left, possibly
+//! none: after an outage longer than `max_deliver` redeliveries, its first `Conflict`,
+//! `Stale` or `Internal` failure is termed (and dead-lettered) at once.
 //!
 //! Before any term, a `dead_letter` subject, when configured, gets the original payload
 //! and headers (without the `Nats-*` ones, so JetStream neither deduplicates the copy
@@ -52,7 +61,7 @@ use std::time::Duration;
 use async_nats::jetstream::{self, AckKind, consumer::pull};
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
-use jenny_core::domain::Principal;
+use jenny_core::domain::{DomainError, Principal};
 use jenny_core::port::outbound::Authorizer;
 use serde::Deserialize;
 use tokio::sync::watch;
@@ -216,6 +225,9 @@ impl InboundConfig {
     }
 }
 
+/// The shortest wait before redelivering a message whose failure was `Unavailable`.
+const MIN_UNAVAILABLE_DELAY: Duration = Duration::from_secs(1);
+
 /// Retries and dead-lettering for one subject.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailurePolicy {
@@ -239,6 +251,11 @@ impl FailurePolicy {
     pub fn decide(&self, outcome: &Outcome, delivered: u64) -> Decision {
         match outcome {
             Outcome::Handled => Decision::Ack,
+            // Not the message's fault, nor a reason to give up on it: wait as asked.
+            // At least a second, so an authorizer that says "now" cannot spin the message.
+            Outcome::Failed(DomainError::Unavailable { retry_after, .. }) => {
+                Decision::Nak((*retry_after).max(MIN_UNAVAILABLE_DELAY))
+            }
             outcome if !outcome.is_retryable() => Decision::Term,
             _ if delivered >= u64::from(self.max_deliver) => Decision::Term,
             _ => Decision::Nak(self.delay(delivered)),
@@ -775,6 +792,29 @@ mod tests {
                 Decision::Nak(Duration::from_secs(1))
             );
         }
+    }
+
+    #[test]
+    fn unavailable_is_redelivered_after_its_retry_after_and_never_termed() {
+        let policy = InboundConfig::default().failures("x");
+        let unavailable = Outcome::Failed(DomainError::unavailable(
+            "authorization is unavailable: the scopes have not loaded yet",
+            Duration::from_secs(10),
+        ));
+        // Past `max_deliver` (5) too: the message waits rather than dead-letters.
+        for delivered in [1, 5, 6, 100] {
+            assert_eq!(
+                policy.decide(&unavailable, delivered),
+                Decision::Nak(Duration::from_secs(10)),
+                "delivery {delivered}"
+            );
+        }
+        // Never sooner than a second.
+        let now = Outcome::Failed(DomainError::unavailable("now", Duration::ZERO));
+        assert_eq!(
+            policy.decide(&now, 1),
+            Decision::Nak(Duration::from_secs(1))
+        );
     }
 
     #[test]

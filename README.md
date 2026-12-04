@@ -739,7 +739,9 @@ event's correlation id, and runs as the service itself, `System[my-notes/events]
 principal no token can impersonate, which Cedar sees as `System::"my-notes/events"`.
 Scheduled tasks run as `System[my-notes/tasks]` the same way (ADR-033). On JetStream a
 failure is retried with backoff, then dead-lettered, as `messaging.inbound` says
-(ADR-006).
+(ADR-006); an `Unavailable` one (an authorizer that cannot decide now) is redelivered
+after its `retry_after` however often, and never dead-lettered. The in-process bus never
+retries, so a bus handler loses an event it fails on, an unavailable one included.
 
 ### Event streams
 
@@ -759,7 +761,7 @@ Routes::new("notes")
 Opening one passes the gate like any `GET`, then a Cedar check on its own action,
 `subscribe`, about the note (with the scopes the loader gave it), the `Scope`, or the
 adapter. No route grant covers it, and without an authorizer every stream is refused
-(403). Once `feed()` is used, the server merges `subscribe` into the policies' schema,
+(403; 503 with `Retry-After` while the authorizer cannot decide). Once `feed()` is used, the server merges `subscribe` into the policies' schema,
 which must then declare `Scope`, once: the reference `docs/data/cedar/http.cedarschema`
 declares `entity Scope in [Scope];`. Name the entity types a resource stream's loader or a live resource's read returns with `stream_resource_kinds`
 (`["Note"]`). A resource or scope stream sees only events that declare what they are
@@ -820,7 +822,7 @@ Routes::new("notes").socket("/notes/{id}/socket", Socket::new()
 ```
 
 The handshake is a `GET` through the gate, then, with an `EventStream`, the same
-`subscribe` check (403), then the limits, which count sockets and SSE streams together
+`subscribe` check (403, or 503), then the limits, which count sockets and SSE streams together
 (429). Its `Context` is kept for the connection, with the route's `PathParams`
 (`cx.get::<PathParams>()?.get("id")`): each message is decoded from a JSON text frame
 and handled with it, and no gate sees a message, so the use case the handler calls
@@ -846,7 +848,7 @@ GrpcRoutes::service("notes.v1.Notes")
 The gate authorizes the method, then the request message names the target
 (`Subscribe { resource, scope, last_event_id }`, `WatchRequest { id, since }`), and the
 `subscribe` check, the limits and the feed follow as over SSE (`INVALID_ARGUMENT`,
-`NOT_FOUND`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`). An event stream sends
+`NOT_FOUND`, `PERMISSION_DENIED` or `UNAVAILABLE`, `RESOURCE_EXHAUSTED`). An event stream sends
 `StreamEvent`s (an `Event`, its payload a `google.protobuf.Value`, or a `Reset`), a live
 resource `Change`s (a `Patch` of RFC 6902 operations, or a `Reset`); both end with
 `UNAVAILABLE` when they fall behind or at shutdown, and with `UNAUTHENTICATED` at the
@@ -1050,6 +1052,16 @@ security:
     reload: { interval: 10s }           # polled; `enabled: false` loads once
 ```
 
+A denial is 403 (`PERMISSION_DENIED` over gRPC). An authorizer that cannot decide
+right now answers `AuthorizationError::Unavailable` with a `retry_after`, as an
+authenticator whose source is down does: 503 with `Retry-After` over HTTP, at the gate
+and from a use case through `Problem` alike, `UNAVAILABLE` over gRPC, a delayed
+redelivery (never a dead letter) for a JetStream event (a handler on the in-process bus
+is not retried). Cedar does that only for what a later load fixes, stored
+[scopes](#scopes) that are stale and a policy source that has not loaded yet; nothing
+is allowed meanwhile. A request the schema rejects or a `forbid`
+that fails stays a 403.
+
 Policy templates are accepted and grant nothing until they are linked; a delegate links
 the `@delegable` ones within a scope (see [Delegation](#delegation), ADR-025).
 [`docs/data/cedar`](docs/data/cedar) has a schema for the HTTP gate and an example
@@ -1077,7 +1089,7 @@ security:
   scopes:
     store: postgres       # memory | postgres | nats; or JennyServer::with_scopes
     refresh_interval: 10s # every replica re-reads them; its own writes apply at once
-    max_staleness: 5m     # then every request is denied, and readiness fails
+    max_staleness: 5m     # then every request is a 503 with Retry-After, and readiness fails
     max_links_per_scope: 100  # policy links one scope may hold (see Delegation)
 ```
 

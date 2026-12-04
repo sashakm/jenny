@@ -255,6 +255,48 @@ async fn the_endpoint_mints_for_the_caller_and_refuses_signed_keys() {
 }
 
 #[tokio::test]
+async fn while_the_authorizer_cannot_decide_minting_is_a_503() {
+    let file = config_file(&keys_yaml(""));
+    let mut server = server(&file).unwrap();
+    let keys = server.signed_keys().unwrap();
+    let authentication = AuthenticationConfig::default().with_signed_keys_enabled(keys);
+    server.with_authenticator(Arc::new(Admins(authentication)));
+    // Stored scopes that are never refreshed: Cedar cannot decide anything.
+    let scopes = jenny_core::port::StoreScopes::new(
+        jenny_core::memory::Memory::<jenny_core::domain::Scope>::new(),
+        jenny_core::memory::Memory::<jenny_core::domain::Membership>::new(),
+    );
+    let authorizer = CedarAuthorizer::new(POLICIES)
+        .unwrap()
+        .with_scopes(Arc::new(scopes), Default::default())
+        .unwrap();
+    server.with_authorizer(Arc::new(authorizer)).unwrap();
+    let parts = server.bind().await.unwrap();
+    let addr = parts.local_addr().unwrap();
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+
+    for caller in ["ApiKey admin", "ApiKey nobody"] {
+        let (status, problem) = request(
+            addr,
+            "POST",
+            "/j/keys",
+            Some(caller),
+            Some(json!({ "expires_in": 60 })),
+        )
+        .await;
+        assert_eq!(status, 503, "{caller}: {problem}");
+        assert_eq!(
+            problem["type"], "urn:jenny:problem:unavailable",
+            "{problem}"
+        );
+    }
+
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn without_an_authenticator_keys_are_not_minted_over_http() {
     let file = config_file(&keys_yaml(""));
     let parts = server(&file).unwrap().bind().await.unwrap();

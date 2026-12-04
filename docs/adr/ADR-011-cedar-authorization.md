@@ -59,7 +59,8 @@ cx.authorize(&AccessRequest::new("archive", Resource::new("Note", note.id())
 ```
 
 `Context::authorize` fails closed: no principal is `Unauthenticated`, a denial is
-`Forbidden`, and no attached authorizer is `Internal`, because a use case that asks must
+`Forbidden`, an authorizer that cannot decide now is `Unavailable` (#99), and no attached
+authorizer is `Internal`, because a use case that asks must
 never get "allowed" by omission. Other driving adapters attach one with
 `Context::with_authorizer`. The ADR-001 split still holds: data-dependent rules are
 asked by the domain. What changed is that they are written as policies, next to the
@@ -142,6 +143,18 @@ than the policies say, so `CedarAuthorizer` denies whenever a `forbid` errored. 
 templates are accepted and validated like policies, and match nothing until something
 links them (ADR-025).
 
+*Note (#99):* the port's error has two cases since, mirroring `AuthenticationError`:
+`AuthorizationError::Denied` (403, `PERMISSION_DENIED`) and
+`AuthorizationError::Unavailable { reason, retry_after }` (503 with `Retry-After`,
+`UNAVAILABLE`, a delayed redelivery for a JetStream event (the in-process bus never
+redelivers), through
+`DomainError::Unavailable`). Both fail closed; the second only says that asking again
+may succeed. `CedarAuthorizer` answers it for what a later load fixes, and nothing
+else: stored scopes that are stale or not loaded yet (`retry_after` = their
+`refresh_interval`, ADR-025), and a policy source that has not loaded yet (the reload
+interval). The failures above are configuration faults that retrying does not fix, so
+they stay denials.
+
 ### Policies reload without a restart
 
 Since ADR-025 (#44), everything one evaluation needs (the policy set with its templates,
@@ -161,8 +174,9 @@ resource ancestors (from the request or a static entity) gets its stored parents
 principal becomes a member of its stored scopes, and every scope above them is added, so
 `in Scope::"…"` is transitive across the stored hierarchy. Static entities still win on a
 uid clash. They are re-read on an interval and after every write in the replica; past
-`max_staleness` without a successful read every request is denied, as anything that
-cannot be evaluated is.
+`max_staleness` without a successful read no request is allowed, as nothing that
+cannot be evaluated is; since #99 each is answered unavailable (503 with `Retry-After`)
+rather than denied (see *Failures deny*).
 
 Since #46, the policy set in a snapshot is the static policies and templates plus every
 stored link of a `@delegable` template that is still valid, rebuilt whenever the policies

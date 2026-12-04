@@ -200,10 +200,20 @@ The questions this ADR left open, as answered on acceptance:
    (Memory, Postgres or NATS KV). Each replica holds a full in-memory snapshot. The
    snapshot is swapped atomically after a write in that replica, and re-read on
    `refresh_interval` (default 10 s). Past `max_staleness` (default 5 min, the name
-   ADR-023's revocation list uses) without a successful refresh, every authorization
-   denies and readiness reports the snapshot as stale. Failing closed is required, because dropping scope data would also stop
+   ADR-023's revocation list uses) without a successful refresh, no authorization
+   allows anything and readiness reports the snapshot as stale. Failing closed is required, because dropping scope data would also stop
    admins' `forbid … resource in Scope::…` policies from matching. Unlike ADR-023's
    revocation list (`on_stale`), it is not configurable.
+   *Note (#99):* as first built, such a request was a 403, final to a client and
+   indistinguishable from a refusal in the access logs. It is now
+   `AuthorizationError::Unavailable` with the `refresh_interval` as `retry_after`: 503
+   with `Retry-After` over HTTP (the `Authorization` layer, use cases through `Problem`,
+   jenny-server's `keys`, `profile` and `scopes` endpoints), `UNAVAILABLE` over gRPC, a
+   JetStream delivery nak'd with that delay and never dead-lettered for it (its delivery
+   count still grows, ADR-006; a bus handler is not retried at all), and a
+   scheduled run recorded with the outcome `unavailable`. It is still counted in
+   `jenny.authz.denials` as `jenny::scopes-stale` (ADR-026), since nothing was allowed.
+   Before the first successful load the same holds.
 9. **Policy reload.** Policy files, the schema and static entities reload without a
    restart. A set that does not parse or validate is not applied, and the last good set
    stays (it is logged at `error`). At startup, a set that does not load is still a
