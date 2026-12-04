@@ -114,14 +114,15 @@ pub enum Outcome {
 
 impl Outcome {
     /// Whether a redelivery could succeed: a failure that depends on the moment
-    /// (`Internal`, `Stale`, `Conflict`) rather than on the message.
+    /// (`Internal`, `Stale`, `Conflict`, `Unavailable`) rather than on the message.
     pub fn is_retryable(&self) -> bool {
         match self {
             Outcome::Handled | Outcome::Undecodable(_) => false,
             Outcome::Failed(error) => match error {
                 DomainError::Internal { .. }
                 | DomainError::Stale { .. }
-                | DomainError::Conflict { .. } => true,
+                | DomainError::Conflict { .. }
+                | DomainError::Unavailable { .. } => true,
                 DomainError::NotFound
                 | DomainError::Invalid { .. }
                 | DomainError::Forbidden { .. }
@@ -400,7 +401,10 @@ impl Dispatcher {
 ///
 /// The bus's headers are written by this process, so they are always trusted and the
 /// `envelope` policy is allowed. A failed handler or an undecodable payload is logged
-/// with the event's id and name; there is no redelivery.
+/// with the event's id and name; there is no redelivery, not even for an `Unavailable`
+/// failure (an authorizer that cannot decide while its stored scopes are stale): the
+/// event is lost to that handler. A handler that must not lose one consumes from
+/// JetStream, which redelivers it after its `retry_after`.
 #[derive(Debug)]
 pub struct BusHandler {
     pattern: String,
@@ -619,6 +623,7 @@ mod tests {
             DomainError::internal("db down"),
             DomainError::stale("moved on"),
             DomainError::conflict("raced"),
+            DomainError::unavailable("scopes stale", std::time::Duration::from_secs(10)),
         ] {
             assert!(Outcome::Failed(retryable).is_retryable());
         }

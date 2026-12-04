@@ -35,6 +35,9 @@
 //! system principal `System[<service>/tasks]` with the configured `system.roles`, and
 //! attaches its authorizer, so a use case's [`Context::authorize`] works the same way it
 //! does for a request, and Cedar policies address the task as `System::"<service>/tasks"`.
+//! A run whose authorizer cannot decide (stored scopes stale) fails with
+//! [`DomainError::Unavailable`](crate::domain::DomainError::Unavailable) and is recorded with the outcome `unavailable`, not
+//! `forbidden`; the next firing asks again.
 //!
 //! ### Once per slot, across replicas
 //!
@@ -785,6 +788,60 @@ mod tests {
         ) -> Result<(), crate::domain::AuthorizationError> {
             Ok(())
         }
+    }
+
+    struct CannotDecide;
+
+    #[async_trait]
+    impl Authorizer for CannotDecide {
+        async fn authorize(
+            &self,
+            _: &Principal,
+            _: &crate::port::AccessRequest,
+        ) -> Result<(), crate::domain::AuthorizationError> {
+            Err(crate::domain::AuthorizationError::unavailable(
+                "the scopes have not loaded yet",
+                Duration::from_secs(10),
+            ))
+        }
+    }
+
+    struct Authorizing;
+
+    #[async_trait]
+    impl Task for Authorizing {
+        async fn execute(&self, cx: &Context) -> anyhow::Result<()> {
+            let request = crate::port::AccessRequest::new(
+                "tidy",
+                crate::port::outbound::Resource::new("Notes", "all"),
+            );
+            cx.authorize(&request).await?;
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_its_authorizer_cannot_decide_is_unavailable_not_forbidden() {
+        let recording = crate::testing::metrics::recording();
+        let scheduler = TaskScheduler::default()
+            .running_as(Principal::system("my-notes", "tasks"))
+            .with_authorizer(Arc::new(CannotDecide))
+            .with_task(
+                ScheduledTask::new("metrics-unavailable", Authorizing, "*/1 * * * * * *").unwrap(),
+            );
+        let running = tokio::spawn(scheduler.run());
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        tokio::task::yield_now().await;
+        running.abort();
+
+        let outcomes: Vec<String> = recording
+            .points("jenny.task.duration")
+            .into_iter()
+            .filter(|p| p.attribute("task") == Some("metrics-unavailable"))
+            .filter_map(|p| p.attribute("outcome").map(str::to_string))
+            .collect();
+        assert!(!outcomes.is_empty());
+        assert!(outcomes.iter().all(|o| o == "unavailable"), "{outcomes:?}");
     }
 
     #[tokio::test(start_paused = true)]

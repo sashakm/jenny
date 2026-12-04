@@ -1782,7 +1782,7 @@ impl Authorizer for CedarAuthorizer {
         // One snapshot for the whole evaluation, so a swap in between cannot mix sets.
         let snapshot = self.current.load_full();
         let denied = || {
-            AuthorizationError(format!(
+            AuthorizationError::denied(format!(
                 "{principal} may not {} {}",
                 request.action(),
                 request.resource()

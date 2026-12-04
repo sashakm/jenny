@@ -1,6 +1,6 @@
 # ADR-003: Inbound Ports — Use Cases and the Invocation Context
 
-**Status:** Accepted — the `UseCase` trait and the static-dispatch default superseded by ADR-012; `Stale` added to the failure vocabulary by ADR-014
+**Status:** Accepted — the `UseCase` trait and the static-dispatch default superseded by ADR-012; `Stale` added to the failure vocabulary by ADR-014, `Unavailable` by #99
 **Date:** 2026-08-24
 
 ## Context
@@ -76,8 +76,9 @@ domain without knowing about HTTP.
 
 ### The failure vocabulary
 
-`DomainError` has six variants, chosen because they are the categories every transport
-can express:
+`DomainError` had six variants when this was decided (eight since: `Stale`, ADR-014, and
+`Unavailable`, #99, below), chosen because they are the categories every transport can
+express:
 
 | Variant | HTTP | gRPC |
 |---|---|---|
@@ -91,6 +92,15 @@ can express:
 `Conflict` earns its place: without it, "this note is already archived" and "that title
 is taken" have to be reported as `Internal`, which tells the caller a 500 for something
 they could fix.
+
+Since #99 an eighth variant, `Unavailable { detail, retry_after }` (HTTP 503 with
+`Retry-After`, gRPC `UNAVAILABLE` with `grpc-retry-pushback-ms`, an inbound event nak'd
+with that delay), says "not now, ask again after `retry_after`". It is what an authorizer
+that cannot decide answers (`AuthorizationError::Unavailable`, stored scopes past their
+`max_staleness`, ADR-025): reporting that as `Forbidden` told clients a final no and hid
+the outage from the access logs, and as `Internal` it would read as a bug in the
+service, where the outage is expected and recoverable. Its detail is withheld from the
+caller as an internal failure's is.
 
 There is no machine-readable error-code vocabulary. A code catalogue is only worth
 having if consumers actually branch on it, and one invented up front reliably drifts

@@ -1,13 +1,13 @@
 //! HTTP failure representation: RFC 9457 `application/problem+json`.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, num::NonZeroU32, time::Duration};
 
 use axum::response::{IntoResponse, Response};
 use http::{StatusCode, header};
 use serde::Serialize;
 use uuid::Uuid;
 
-use jenny_core::domain::{DomainError, ValidationIssue};
+use jenny_core::domain::{AuthorizationError, DomainError, ValidationIssue};
 
 /// `application/problem+json`
 pub const PROBLEM_CONTENT_TYPE: &str = "application/problem+json";
@@ -53,10 +53,30 @@ pub const PROBLEM_CONTENT_TYPE: &str = "application/problem+json";
 /// }
 /// ```
 ///
+/// ### Unavailable is worth retrying
+///
+/// A [`DomainError::Unavailable`] (an authorizer that cannot decide while its stored
+/// scopes are stale, [`AuthorizationError::Unavailable`]) is a `503` with a `Retry-After`
+/// header in whole seconds, at least 1 ([`with_retry_after`](Self::with_retry_after)),
+/// as a refused authentication whose source is down is
+/// ([`refusal`](crate::security::refusal)). A `403` is final; a `503` tells the client,
+/// and the load balancer in front of it, to ask again.
+///
+/// | [`DomainError`] | Status |
+/// |---|---|
+/// | `NotFound` | 404 |
+/// | `Invalid` | 400, with `errors` |
+/// | `Unauthenticated` | 401, with `WWW-Authenticate` |
+/// | `Forbidden` | 403 |
+/// | `Conflict` | 409 |
+/// | `Stale` | 412 |
+/// | `Internal` | 500 |
+/// | `Unavailable` | 503, with `Retry-After` |
+///
 /// ### Detail is withheld on 5xx
 ///
 /// For 4xx the `detail` is sent: the caller made a mistake and needs to know which.
-/// For 5xx it is logged at `ERROR`, with the whole cause chain of a
+/// For 5xx it is logged, at `WARN` for a 503 and at `ERROR` otherwise, with the whole cause chain of a
 /// [`DomainError::Internal`], and **not** serialised, because the text of an internal
 /// failure ("connection to db-primary.internal refused") is for operators, not for
 /// whoever is on the other end of the socket.
@@ -82,6 +102,10 @@ pub struct Problem {
     #[serde(skip_serializing_if = "no_errors")]
     #[cfg_attr(feature = "openapi", schema(value_type = Vec<ProblemIssue>))]
     errors: Box<[ProblemIssue]>,
+    /// Sent as the `Retry-After` header, never in the body. Whole seconds, so that it
+    /// fits beside `status` and `Problem` stays small.
+    #[serde(skip)]
+    retry_after: Option<NonZeroU32>,
 }
 
 fn serialize_instance<S: serde::Serializer>(
@@ -129,6 +153,7 @@ impl Problem {
             detail: None,
             instance: None,
             errors: Box::default(),
+            retry_after: None,
         }
     }
 
@@ -258,6 +283,23 @@ impl Problem {
         self
     }
 
+    /// Send `Retry-After` with this problem: `retry_after` rounded up to whole seconds,
+    /// and at least 1, since `Retry-After: 0` invites a client to hammer the service.
+    pub fn with_retry_after(mut self, retry_after: Duration) -> Self {
+        let seconds = retry_after
+            .as_secs()
+            .saturating_add(u64::from(retry_after.subsec_nanos() > 0));
+        let seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
+        self.retry_after = Some(NonZeroU32::new(seconds).unwrap_or(NonZeroU32::MIN));
+        self
+    }
+
+    /// The `Retry-After` this problem is sent with, in whole seconds.
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
+            .map(|seconds| Duration::from_secs(u64::from(seconds.get())))
+    }
+
     pub fn errors(&self) -> &[ProblemIssue] {
         &self.errors
     }
@@ -292,18 +334,37 @@ impl From<DomainError> for Problem {
             DomainError::Conflict { detail } => Self::conflict(detail),
             DomainError::Stale { detail } => Self::precondition_failed(detail),
             internal @ DomainError::Internal { .. } => Self::internal(internal.report()),
+            DomainError::Unavailable {
+                detail,
+                retry_after,
+            } => Self::unavailable(detail).with_retry_after(retry_after),
         }
     }
 }
 
+impl From<AuthorizationError> for Problem {
+    /// `403` for a denial, `503` with `Retry-After` when the authorizer cannot decide
+    /// now, through [`DomainError`]'s mapping.
+    fn from(error: AuthorizationError) -> Self {
+        DomainError::from(error).into()
+    }
+}
+
 impl Problem {
-    /// As sent to a client: a 5xx's detail logged at `ERROR` and taken out (see above).
+    /// As sent to a client: a 5xx's detail logged (`WARN` for a 503, else `ERROR`) and
+    /// taken out (see above).
     pub(crate) fn withheld(mut self) -> Self {
         let status = self.status();
         if status.is_server_error() {
             // Operators get the reason; the caller gets the status.
             if let Some(detail) = self.detail.take() {
-                tracing::error!(status = status.as_u16(), problem = %self.kind, "{detail}");
+                if status == StatusCode::SERVICE_UNAVAILABLE {
+                    // Expected and recoverable, and logged once at `error` where it
+                    // starts (the authorizer, the authenticator's source): not per request.
+                    tracing::warn!(status = status.as_u16(), problem = %self.kind, "{detail}");
+                } else {
+                    tracing::error!(status = status.as_u16(), problem = %self.kind, "{detail}");
+                }
             }
         }
         self
@@ -325,6 +386,12 @@ impl IntoResponse for Problem {
             header::CONTENT_TYPE,
             header::HeaderValue::from_static(PROBLEM_CONTENT_TYPE),
         );
+        if let Some(seconds) = self.retry_after {
+            response.headers_mut().insert(
+                header::RETRY_AFTER,
+                header::HeaderValue::from(seconds.get()),
+            );
+        }
         if status == StatusCode::UNAUTHORIZED {
             response.headers_mut().append(
                 header::WWW_AUTHENTICATE,
@@ -382,9 +449,47 @@ mod tests {
                 DomainError::internal("x"),
                 StatusCode::INTERNAL_SERVER_ERROR,
             ),
+            (
+                DomainError::unavailable("x", Duration::from_secs(1)),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
         ] {
             assert_eq!(Problem::from(error).status(), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn unavailable_sends_retry_after_in_whole_seconds_and_withholds_its_detail() {
+        for (retry_after, header_value) in [
+            (Duration::from_secs(10), "10"),
+            (Duration::from_millis(10_001), "11"),
+            // Never `Retry-After: 0`.
+            (Duration::ZERO, "1"),
+            (Duration::from_millis(1), "1"),
+        ] {
+            let problem = Problem::from(DomainError::unavailable("scopes stale", retry_after));
+            let response = problem.into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()[header::RETRY_AFTER], header_value);
+        }
+
+        let problem = Problem::from(AuthorizationError::unavailable(
+            "scopes stale",
+            Duration::from_secs(10),
+        ));
+        assert_eq!(problem.retry_after(), Some(Duration::from_secs(10)));
+        let (status, body) = body_of(problem).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["type"], "urn:jenny:problem:unavailable");
+        assert!(body.get("detail").is_none(), "{body}");
+        assert!(body.get("retry_after").is_none(), "{body}");
+
+        // A denial: 403, its detail sent, and nothing to retry.
+        let problem = Problem::from(AuthorizationError::denied("u-1 may not archive"));
+        assert_eq!(problem.retry_after(), None);
+        let response = problem.into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!response.headers().contains_key(header::RETRY_AFTER));
     }
 
     #[test]

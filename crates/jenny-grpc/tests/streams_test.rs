@@ -90,7 +90,7 @@ impl Authorizer for Policies {
         if granted {
             Ok(())
         } else {
-            Err(AuthorizationError("denied".into()))
+            Err(AuthorizationError::denied("denied"))
         }
     }
 }

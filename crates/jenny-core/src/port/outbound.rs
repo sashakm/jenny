@@ -335,6 +335,11 @@ impl<T: HealthCheck + ?Sized> HealthCheck for std::sync::Arc<T> {
 /// The request is phrased in the principal/action/resource/context shape every policy
 /// engine shares, without naming one, so the domain never imports the engine.
 /// `jenny-security` implements it with [Cedar](https://www.cedarpolicy.com).
+///
+/// Answer [`AuthorizationError::denied`] for a no, and
+/// [`AuthorizationError::unavailable`] with a `retry_after` when no decision can be made
+/// now (what it depends on is not loaded): adapters answer that as "try again later"
+/// (503 with `Retry-After`) rather than as a final 403. Neither ever allows anything.
 #[async_trait]
 pub trait Authorizer: Send + Sync + 'static {
     async fn authorize(

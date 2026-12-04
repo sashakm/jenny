@@ -441,7 +441,7 @@ impl Authorizer for OnlyGet {
         if request.action() == "/notes.v1.Notes/Get" {
             Ok(())
         } else {
-            Err(AuthorizationError("not that one".into()))
+            Err(AuthorizationError::denied("not that one"))
         }
     }
 }
@@ -558,6 +558,40 @@ async fn the_gate_asks_about_the_method_on_the_service_in_its_resource() {
     .await
     .unwrap_err();
     assert_eq!(unknown.code(), Code::PermissionDenied);
+}
+
+/// Cannot decide anything, as an authorizer whose stored scopes are stale.
+struct CannotDecide;
+
+#[async_trait]
+impl Authorizer for CannotDecide {
+    async fn authorize(&self, _: &Principal, _: &AccessRequest) -> Result<(), AuthorizationError> {
+        Err(AuthorizationError::unavailable(
+            "the scopes have not loaded yet",
+            std::time::Duration::from_secs(10),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_gate_that_cannot_decide_is_unavailable_with_the_pushback() {
+    let notes = notes();
+    let server = server(
+        adapter(notes.clone())
+            .authenticate(Authentication::optional(Arc::new(Keys)))
+            .authorize(Authorization::new(Arc::new(CannotDecide))),
+    );
+    let mut client = client(&server);
+
+    let status = get_note(&mut client, bearer(id("1"), "good"))
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+    assert_eq!(
+        status.metadata().get(jenny_grpc::RETRY_PUSHBACK).unwrap(),
+        "10000"
+    );
+    assert!(notes.seen.lock().unwrap().is_empty());
 }
 
 /// The router behind what `jenny-server` puts into every request.

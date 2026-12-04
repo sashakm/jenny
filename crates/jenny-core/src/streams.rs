@@ -110,9 +110,10 @@ impl SubscriptionTarget {
 /// Whether `cx`'s principal may open a stream on `target`: action [`SUBSCRIBE`],
 /// asked of [`Context::authorizer`] (ADR-022, decision 6).
 ///
-/// [`Unauthenticated`](DomainError::Unauthenticated) without a principal, and
+/// [`Unauthenticated`](DomainError::Unauthenticated) without a principal,
 /// [`Forbidden`](DomainError::Forbidden) when the policies deny it or when the context
-/// has no authorizer: anything that cannot be evaluated denies.
+/// has no authorizer, and [`Unavailable`](DomainError::Unavailable) (with its
+/// `retry_after`) when the authorizer cannot decide now: no stream opens without a yes.
 pub async fn authorize_subscription(cx: &Context, target: SubscriptionTarget) -> DomainResult<()> {
     let principal = cx.require_principal()?;
     let Some(authorizer) = cx.authorizer() else {
@@ -839,7 +840,7 @@ mod tests {
             if granted {
                 Ok(())
             } else {
-                Err(AuthorizationError("denied".into()))
+                Err(AuthorizationError::denied("denied"))
             }
         }
     }

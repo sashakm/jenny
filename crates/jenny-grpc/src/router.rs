@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::adapter::GrpcAdapter;
 use crate::routes::{Call, GrpcRequest, GrpcResponse, Method};
 use crate::security::{Authentication, Authorization, Peer, access_request};
-use crate::status::authentication_status;
+use crate::status::{authentication_status, domain_status};
 
 /// The metadata key carrying the id that correlates a call across logs and traces, as
 /// REST's header does.
@@ -431,7 +431,9 @@ async fn gate(
             .await
         {
             Ok(()) => context = context.with_authorizer(authorization.authorizer.clone()),
-            Err(error) => return Err(Status::permission_denied(error.to_string())),
+            // `PERMISSION_DENIED` for a denial; `UNAVAILABLE` with the retry pushback when
+            // the authorizer cannot decide now.
+            Err(error) => return Err(domain_status(error.into())),
         }
     }
     Ok(context)

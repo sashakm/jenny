@@ -240,15 +240,9 @@ where
 /// depends on is down ([`AuthenticationError::Unavailable`]).
 pub fn refusal(error: AuthenticationError) -> Response {
     match error.retry_after() {
-        Some(retry_after) => {
-            let seconds = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
-            let mut response = Problem::unavailable(error.reason()).into_response();
-            response.headers_mut().insert(
-                axum::http::header::RETRY_AFTER,
-                axum::http::HeaderValue::from(seconds.max(1)),
-            );
-            response
-        }
+        Some(retry_after) => Problem::unavailable(error.reason())
+            .with_retry_after(retry_after)
+            .into_response(),
         None => Problem::unauthenticated(error.reason()).into_response(),
     }
 }
@@ -278,7 +272,9 @@ pub const ADAPTER_KIND: &str = "Adapter";
 ///
 /// Apply it after [`Authentication`] (so it runs inside it). A request without a
 /// principal is answered 401, because "may an unknown caller do this" has no useful
-/// answer. On success the authorizer is attached to the request, where [`Ctx`]
+/// answer. A denial is answered 403; an authorizer that cannot decide now
+/// ([`AuthorizationError::Unavailable`](jenny_core::domain::AuthorizationError::Unavailable),
+/// stored scopes past their `max_staleness`) gets a 503 with `Retry-After`. On success the authorizer is attached to the request, where [`Ctx`]
 /// puts it into the [`Context`](jenny_core::port::Context), so a use case can ask the
 /// fine-grained question with
 /// [`Context::authorize`](jenny_core::port::Context::authorize).
@@ -349,7 +345,9 @@ where
                     req.extensions_mut().insert(AttachedAuthorizer(authorizer));
                     inner.call(req).await
                 }
-                Err(e) => Ok(Problem::forbidden(e.to_string()).into_response()),
+                // 403 for a denial; 503 with `Retry-After` when the authorizer cannot
+                // decide now (its stored scopes are stale), so clients ask again.
+                Err(e) => Ok(Problem::from(e).into_response()),
             }
         })
     }
@@ -561,7 +559,7 @@ mod tests {
     use async_trait::async_trait;
     use axum::Router;
     use axum::body::{Body, to_bytes};
-    use axum::routing::get;
+    use axum::routing::{get, post};
     use http::StatusCode;
     use jenny_core::domain::AuthorizationError;
     use tower::ServiceExt;
@@ -609,7 +607,7 @@ mod tests {
             if request.action() == "GET" {
                 Ok(())
             } else {
-                Err(AuthorizationError("read-only".to_string()))
+                Err(AuthorizationError::denied("read-only"))
             }
         }
     }
@@ -902,6 +900,91 @@ mod tests {
         assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     }
 
+    /// Lets every `GET` through the gate, and cannot decide anything else, as an authorizer
+    /// whose stored scopes are stale.
+    #[derive(Debug)]
+    struct CannotDecide;
+
+    #[async_trait]
+    impl Authorizer for CannotDecide {
+        async fn authorize(
+            &self,
+            _: &Principal,
+            request: &AccessRequest,
+        ) -> Result<(), AuthorizationError> {
+            if request.action() == "GET" {
+                Ok(())
+            } else {
+                Err(AuthorizationError::unavailable(
+                    "the scopes have not loaded yet",
+                    std::time::Duration::from_millis(2_500),
+                ))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_authorizer_that_cannot_decide_is_a_503_with_retry_after_at_the_gate_and_in_a_use_case()
+     {
+        use jenny_core::port::outbound::Resource;
+
+        let app = Router::new()
+            .route(
+                "/notes/{id}",
+                get(|cx: Ctx| async move {
+                    let note = Resource::new("Note", 7);
+                    cx.authorize(&AccessRequest::new("archive", note)).await?;
+                    Ok::<_, Problem>("archived")
+                })
+                .post(|| async { "ok" }),
+            )
+            .layer(Authorization::new(Arc::new(CannotDecide)))
+            .layer(Authentication::required(Arc::new(StaticAuthenticator)));
+        let call = |request: http::request::Builder| {
+            app.clone().oneshot(
+                request
+                    .uri("/notes/7")
+                    .header(header::AUTHORIZATION, "Bearer good")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        // The gate, and a use case's own question through `Problem::from(DomainError)`.
+        for method in [http::Method::POST, http::Method::GET] {
+            let response = call(http::Request::builder().method(method.clone()))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{method}"
+            );
+            assert_eq!(response.headers()[header::RETRY_AFTER], "3", "{method}");
+            let body = body_string(response).await;
+            assert!(body.contains("urn:jenny:problem:unavailable"), "{body}");
+            // A 5xx's detail is for the logs.
+            assert!(!body.contains("scopes"), "{body}");
+        }
+
+        // A denial is still a 403, without `Retry-After`.
+        let app = Router::new()
+            .route("/notes/{id}", post(|| async { "ok" }))
+            .layer(Authorization::new(Arc::new(ReadOnlyAuthorizer)))
+            .layer(Authentication::required(Arc::new(StaticAuthenticator)));
+        let denied = app
+            .oneshot(
+                http::Request::post("/notes/7")
+                    .header(header::AUTHORIZATION, "Bearer good")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert!(!denied.headers().contains_key(header::RETRY_AFTER));
+    }
+
     /// Grants only what it was told to expect, and reports what it saw otherwise.
     #[derive(Debug)]
     struct Expecting(AccessRequest);
@@ -916,7 +999,7 @@ mod tests {
             if *request == self.0 {
                 Ok(())
             } else {
-                Err(AuthorizationError(format!("saw {request:?}")))
+                Err(AuthorizationError::denied(format!("saw {request:?}")))
             }
         }
     }
@@ -1004,7 +1087,7 @@ mod tests {
             if request.action() == "GET" || (request.action() == "archive" && owns) {
                 Ok(())
             } else {
-                Err(AuthorizationError("no".into()))
+                Err(AuthorizationError::denied("no"))
             }
         }
     }

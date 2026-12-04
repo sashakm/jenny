@@ -817,7 +817,7 @@ mod tests {
             let asked = format!("{} {}", request.action(), request.resource().id());
             self.asked.lock().unwrap().push(asked.clone());
             if self.denied.lock().unwrap().contains(&asked) {
-                return Err(AuthorizationError(asked));
+                return Err(AuthorizationError::denied(asked));
             }
             Ok(())
         }
