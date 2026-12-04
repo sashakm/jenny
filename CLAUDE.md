@@ -48,7 +48,11 @@ changing it, and write a new one (see the `write-adr` skill) for a new decision.
   and labels through `identifier` from the graph's allowlist (ADR-019).
 - **Authorization never pattern-matches request paths.** The HTTP gate asks about the
   matched route template inside its resource and adapter URNs, and policies are Cedar
-  (ADR-011). Anything that cannot be evaluated denies.
+  (ADR-011). Nothing that cannot be evaluated is ever allowed: a request that cannot be
+  evaluated is refused, as forbidden (403) when retrying cannot help (an unrepresentable
+  id, a request the schema rejects, a `forbid` that errors), and as unavailable (503
+  with `Retry-After`, gRPC `UNAVAILABLE`, a retry for an event) only when the inability
+  is transient: stored scopes or policies that are stale or not loaded yet.
 - **One version for every crate** (`[workspace.package] version`). Never bump a single
   crate's version, and never edit `CHANGELOG.md` by hand: release-plz writes both.
 
