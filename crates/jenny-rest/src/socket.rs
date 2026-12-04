@@ -72,8 +72,12 @@
 //! A handler failure is answered with a text frame `{ "error": <problem JSON> }` and the
 //! connection stays open; so is a message that does not decode (`invalid`), or one sent
 //! to a socket without a handler. A binary frame closes the connection with 1003. A frame
-//! has no headers, so a `503` problem (an authorizer that cannot decide now) carries no
-//! `Retry-After` there: the client picks its own delay before sending again.
+//! has no headers, so a problem a REST response would send with `Retry-After` (a `503`:
+//! an authorizer or identity source that cannot answer now) adds it to the frame as
+//! `"retry_after"`, in the same whole seconds (rounded up, at least 1):
+//! `{ "error": <problem JSON>, "retry_after": 3 }`. The field is there exactly when the
+//! problem has a `Retry-After`, and is the client's cue to send the message again after
+//! that long.
 //!
 //! ### Events
 //!
@@ -686,13 +690,25 @@ impl Connection {
     }
 
     /// `{ "error": <problem JSON> }`, as a REST response would have the problem: the
-    /// handshake's request id as its instance, a 5xx's detail withheld.
+    /// handshake's request id as its instance, a 5xx's detail withheld. A problem sent
+    /// with `Retry-After` (a 503) adds `"retry_after"`, the same whole seconds, since a
+    /// frame has no headers.
     fn error(&self, error: DomainError) -> String {
         let problem = Problem::from(error)
             .with_instance(self.cx.request_id())
             .withheld();
-        serde_json::json!({ "error": problem }).to_string()
+        error_frame(&problem)
     }
+}
+
+/// `{ "error": <problem JSON> }`, plus `"retry_after": <seconds>` exactly when the
+/// problem has a `Retry-After`.
+fn error_frame(problem: &Problem) -> String {
+    let mut frame = serde_json::json!({ "error": problem });
+    if let Some(retry_after) = problem.retry_after() {
+        frame["retry_after"] = retry_after.as_secs().into();
+    }
+    frame.to_string()
 }
 
 /// Send one frame, giving up on a client that takes longer than two heartbeats to

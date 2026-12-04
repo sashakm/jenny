@@ -56,7 +56,8 @@ pub const PROBLEM_CONTENT_TYPE: &str = "application/problem+json";
 /// ### Unavailable is worth retrying
 ///
 /// A [`DomainError::Unavailable`] (an authorizer that cannot decide while its stored
-/// scopes are stale, [`AuthorizationError::Unavailable`]) is a `503` with a `Retry-After`
+/// scopes are stale, [`AuthorizationError::Unavailable`], or a use case's own
+/// authentication whose source is down) is a `503` with a `Retry-After`
 /// header in whole seconds, at least 1 ([`with_retry_after`](Self::with_retry_after)),
 /// as a refused authentication whose source is down is
 /// ([`refusal`](crate::security::refusal)). A `403` is final; a `503` tells the client,
@@ -102,7 +103,8 @@ pub struct Problem {
     #[serde(skip_serializing_if = "no_errors")]
     #[cfg_attr(feature = "openapi", schema(value_type = Vec<ProblemIssue>))]
     errors: Box<[ProblemIssue]>,
-    /// Sent as the `Retry-After` header, never in the body. Whole seconds, so that it
+    /// Sent as the `Retry-After` header, never in the body (a WebSocket error frame,
+    /// having no headers, carries it beside the problem as `retry_after`). Whole seconds, so that it
     /// fits beside `status` and `Problem` stays small.
     #[serde(skip)]
     retry_after: Option<NonZeroU32>,
@@ -490,6 +492,24 @@ mod tests {
         let response = problem.into_response();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(!response.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    /// A use case that authenticates on its own and finds its identity source down
+    /// returns the `AuthenticationError` through `?`: a 503 with `Retry-After`, as for an
+    /// unavailable authorization, not a 500.
+    #[tokio::test]
+    async fn a_use_case_whose_authentication_is_unavailable_is_a_503() {
+        fn use_case() -> Result<(), DomainError> {
+            Err(jenny_core::domain::AuthenticationError::unavailable(
+                "introspection timed out",
+                Duration::from_millis(2_500),
+            ))?
+        }
+        let problem = Problem::from(use_case().unwrap_err());
+        assert_eq!(problem.retry_after(), Some(Duration::from_secs(3)));
+        let response = problem.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "3");
     }
 
     #[test]

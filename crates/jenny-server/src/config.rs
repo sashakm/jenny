@@ -78,7 +78,7 @@
 //!       creds: /etc/nats/service.creds
 //!   inbound:                  # event handlers, on the bus and on JetStream
 //!     principal: system       # or envelope: run as the event's caller
-//!     max_deliver: 5
+//!     max_deliver: 5          # on the bus: calls with an `Unavailable` event
 //!     backoff: [1, 5, 30]
 //!     # dead_letter: SHOP.dead
 //!     subscriptions:

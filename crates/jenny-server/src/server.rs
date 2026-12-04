@@ -72,6 +72,9 @@ pub struct JennyServer {
     events: Option<Arc<jenny_messaging::EventBus>>,
     #[cfg(feature = "messaging")]
     broker: Option<SharedBroker>,
+    /// The retries the bus handlers have pending, given up at the drain deadline.
+    #[cfg(feature = "messaging")]
+    bus_retries: jenny_messaging::inbound::BusRetries,
     /// The stream hub, once `feed` built it.
     #[cfg(feature = "messaging")]
     feed: Option<Arc<jenny_messaging::StreamHub>>,
@@ -318,6 +321,10 @@ pub struct ServerParts {
     /// The running event broker, stopped on shutdown so in-flight listeners finish.
     #[cfg(feature = "messaging")]
     broker: Option<SharedBroker>,
+    /// The retries the bus handlers have pending: waited for before the broker stops,
+    /// given up at the drain deadline.
+    #[cfg(feature = "messaging")]
+    bus_retries: jenny_messaging::inbound::BusRetries,
     /// The NATS connection, closed once the broker's listeners are done with it.
     #[cfg(feature = "messaging")]
     nats: Option<jenny_messaging::kv::Nats>,
@@ -399,6 +406,8 @@ impl ServerParts {
             #[cfg(feature = "messaging")]
             broker,
             #[cfg(feature = "messaging")]
+            bus_retries,
+            #[cfg(feature = "messaging")]
             nats,
             #[cfg(feature = "messaging")]
             hub,
@@ -440,6 +449,17 @@ impl ServerParts {
             let _ = requested.wait_for(|stopping| *stopping).await;
             tokio::time::sleep(shutdown_delay + shutdown_timeout).await;
         }));
+        // Pending bus retries never outlast the drain deadline, whichever step of the
+        // shutdown is running then.
+        #[cfg(feature = "messaging")]
+        let give_up_retries = tokio::spawn({
+            let deadline = deadline.clone();
+            let retries = bus_retries.clone();
+            async move {
+                deadline.await;
+                retries.give_up();
+            }
+        });
 
         // Serving beside the API from the start, and closed only at the very end.
         let management = management.map(|(listener, router)| {
@@ -512,6 +532,13 @@ impl ServerParts {
             let _ = stop.send(true);
             let _ = handle.await;
         }
+        // Bus handlers' pending retries (of an `Unavailable` event) still publish into
+        // the running broker: wait for them, until the drain deadline at most, when the
+        // task above gives them up.
+        #[cfg(feature = "messaging")]
+        if broker.is_some() {
+            bus_retries.finish().await;
+        }
         // Stopping the broker waits for listeners that are still handling an event, so
         // a graceful shutdown does not drop side effects that were already in flight.
         #[cfg(feature = "messaging")]
@@ -523,6 +550,13 @@ impl ServerParts {
             if let Some(broker) = running {
                 broker.stop().await;
             }
+        }
+        // A retry that began while the broker stopped would publish into a stopped bus.
+        #[cfg(feature = "messaging")]
+        {
+            bus_retries.give_up();
+            bus_retries.finish().await;
+            give_up_retries.abort();
         }
         // The stream hub's NATS subscriptions, before the connection they are on.
         #[cfg(feature = "messaging")]
@@ -704,6 +738,8 @@ impl JennyServer {
             events: None,
             #[cfg(feature = "messaging")]
             broker: None,
+            #[cfg(feature = "messaging")]
+            bus_retries: jenny_messaging::inbound::BusRetries::default(),
             #[cfg(feature = "messaging")]
             feed: None,
             #[cfg(feature = "streams")]
@@ -1519,8 +1555,14 @@ impl JennyServer {
     /// `principal: envelope` (in `messaging.inbound`, or in its `subscriptions` entry whose
     /// `subject` is `pattern`); bus headers are always trusted. Its context carries the
     /// event's correlation id as request id, the [authorizer](Self::with_authorizer), and
-    /// an [`InboundEvent`](jenny_core::port::InboundEvent). A failure or an undecodable
-    /// payload is logged with the event id and name, and not retried.
+    /// an [`InboundEvent`](jenny_core::port::InboundEvent). An `Unavailable` failure (an
+    /// authorizer or identity source that cannot answer now) is retried after its
+    /// `retry_after`, up to `messaging.inbound.max_deliver` calls (or the `max_deliver` of
+    /// the `subscriptions` entry whose `subject` is `pattern`), without holding up the
+    /// publisher, at most 1024 at a time across the handlers, and given up at the drain
+    /// deadline on shutdown; then the event is dropped, logged and counted in
+    /// `jenny.events.dropped`. Any other failure or an undecodable payload is logged with
+    /// the event id and name, and not retried.
     ///
     /// ```no_run
     /// # use jenny_core::domain::DomainError;
@@ -1548,7 +1590,9 @@ impl JennyServer {
         let dispatcher = Dispatcher::new(self.system_principal("events"), true)
             .with_authorizer(self.authorizer.clone())
             .with_policy(self.config.messaging.inbound.principal(pattern))?;
-        let handler = BusHandler::new(pattern, Dispatch::new(handler), dispatcher);
+        let handler = BusHandler::new(pattern, Dispatch::new(handler), dispatcher)
+            .with_max_deliver(self.config.messaging.inbound.failures(pattern).max_deliver)
+            .with_retries(self.bus_retries.clone());
         add_consumer(
             self.broker.as_ref().expect("broker was just started"),
             handler,
@@ -2183,6 +2227,8 @@ impl JennyServer {
             events,
             #[cfg(feature = "messaging")]
             broker,
+            #[cfg(feature = "messaging")]
+            bus_retries,
             #[cfg(feature = "messaging")]
                 feed: hub,
             #[cfg(feature = "streams")]
@@ -2911,6 +2957,8 @@ impl JennyServer {
             health,
             #[cfg(feature = "messaging")]
             broker,
+            #[cfg(feature = "messaging")]
+            bus_retries,
             #[cfg(feature = "messaging")]
             nats,
             #[cfg(feature = "messaging")]
@@ -3797,6 +3845,65 @@ mod tests {
         assert_eq!(name, "note.archived");
         assert_eq!(caller.as_ref().unwrap().subject, "u-7");
         assert!(!authorized);
+    }
+
+    #[cfg(feature = "messaging")]
+    #[tokio::test]
+    async fn a_bus_retry_does_not_hold_the_shutdown_past_the_drain_deadline() {
+        use jenny_core::domain::{DomainError, Principal};
+        use jenny_core::port::Context;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct NoteArchived {
+            id: u32,
+        }
+        impl jenny_core::domain::DomainEvent for NoteArchived {
+            fn name(&self) -> &str {
+                "note.archived"
+            }
+        }
+
+        let calls = Arc::new(AtomicU32::new(0));
+        let counted = calls.clone();
+        let mut server = server_with("127.0.0.1:0");
+        server.config.server.shutdown_timeout_seconds = 1;
+        server
+            .handle("test-service.note.*", move |_: NoteArchived, _: Context| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    Err::<(), _>(DomainError::unavailable(
+                        "scopes stale",
+                        Duration::from_secs(60),
+                    ))
+                }
+            })
+            .unwrap();
+        let events = server.events().unwrap();
+        let parts = server.bind().await.unwrap();
+        let handle = parts.handle();
+        let serving = tokio::spawn(parts.serve());
+
+        let cx = Context::new().with_principal(Principal::builder("u-7").build());
+        events.publish(&NoteArchived { id: 7 }, &cx).await;
+        for _ in 0..200 {
+            if calls.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "waiting to retry");
+
+        let started = std::time::Instant::now();
+        handle.shutdown();
+        serving.await.unwrap().unwrap();
+        // The drain deadline (no delay, a 1 s timeout), not the 60 s retry.
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "given up, not retried");
     }
 
     #[cfg(feature = "messaging")]

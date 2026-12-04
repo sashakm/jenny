@@ -37,3 +37,5 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# Paused time, for the bus handler's retry delays.
+tokio = { workspace = true, features = ["test-util"] }

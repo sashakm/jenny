@@ -54,7 +54,7 @@ messaging:
       trace: true    # traceparent, tracestate (the default)
   # inbound:         # how event handlers run, and what becomes of a failed message
   #   principal: system
-  #   max_deliver: 5
+  #   max_deliver: 5   # JetStream: deliveries before term; bus: calls while Unavailable
   #   backoff: [1, 5, 30]
   #   dead_letter: NOTES.dead
 # With the `security` feature: signed API keys (ADR-023). Once set, the notes API wants a

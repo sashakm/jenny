@@ -136,8 +136,11 @@ evaluate it denies too. Principals without a restricted credential are not affec
 
 ### Failures deny
 
-Anything that keeps a request from being evaluated (an unrepresentable id, a request
-the schema rejects) denies and logs at `error`. Cedar skips a policy whose evaluation
+Nothing that cannot be evaluated is allowed. Anything that keeps a request from being
+evaluated for good (an unrepresentable id, a request the schema rejects) denies and logs
+at `error`; a transient inability to decide (stored scopes or policies that are stale
+or not loaded yet) is refused as unavailable instead (503, retry; see the note below),
+never allowed. Cedar skips a policy whose evaluation
 errors. For a `permit` that only withholds a grant, but a skipped `forbid` grants more
 than the policies say, so `CedarAuthorizer` denies whenever a `forbid` errored. Policy
 templates are accepted and validated like policies, and match nothing until something
@@ -146,8 +149,8 @@ links them (ADR-025).
 *Note (#99):* the port's error has two cases since, mirroring `AuthenticationError`:
 `AuthorizationError::Denied` (403, `PERMISSION_DENIED`) and
 `AuthorizationError::Unavailable { reason, retry_after }` (503 with `Retry-After`,
-`UNAVAILABLE`, a delayed redelivery for a JetStream event (the in-process bus never
-redelivers), through
+`UNAVAILABLE`, a delayed redelivery for a JetStream event, and since #122 a retry after
+`retry_after` on the in-process bus, up to `max_deliver` calls; through
 `DomainError::Unavailable`). Both fail closed; the second only says that asking again
 may succeed. `CedarAuthorizer` answers it for what a later load fixes, and nothing
 else: stored scopes that are stale or not loaded yet (`retry_after` = their

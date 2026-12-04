@@ -226,7 +226,11 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
 9. **Frames.** `Sec-WebSocket-Protocol` selects the WebSocket encoding. `jenny.json`
    (text frames, JSON) is built. `jenny.proto` (binary protobuf, ADR-021) is reserved. A
    handshake that names no subprotocol gets JSON, and one that names only unknown
-   subprotocols is refused. Over gRPC an event is a message of jenny's own (`id`, `name`,
+   subprotocols is refused. A message the handler fails is answered with the text frame
+   `{ "error": <problem JSON> }`; since #122, a problem that REST would send with
+   `Retry-After` (a 503) adds `"retry_after": <seconds>` beside `error`, in the same
+   whole seconds, since a frame has no headers. The field is additive and present exactly
+   when the problem has one. Over gRPC an event is a message of jenny's own (`id`, `name`,
    `resource`, `scopes`, `occurred_at`, and the payload as `google.protobuf.Value`,
    since event payloads stay JSON, ADR-021), or a `reset`. Built by #110 as
    `jenny_grpc::streams`: `Subscribe`, `StreamEvent` (`oneof kind { Event, Reset }`),

@@ -1,6 +1,6 @@
 # ADR-003: Inbound Ports — Use Cases and the Invocation Context
 
-**Status:** Accepted — the `UseCase` trait and the static-dispatch default superseded by ADR-012; `Stale` added to the failure vocabulary by ADR-014, `Unavailable` by #99
+**Status:** Accepted — the `UseCase` trait and the static-dispatch default superseded by ADR-012; `Stale` added to the failure vocabulary by ADR-014, `Unavailable` by #99 (and an unavailable authentication mapped to it by #122)
 **Date:** 2026-08-24
 
 ## Context
@@ -100,7 +100,11 @@ that cannot decide answers (`AuthorizationError::Unavailable`, stored scopes pas
 `max_staleness`, ADR-025): reporting that as `Forbidden` told clients a final no and hid
 the outage from the access logs, and as `Internal` it would read as a bug in the
 service, where the outage is expected and recoverable. Its detail is withheld from the
-caller as an internal failure's is.
+caller as an internal failure's is. Since #122 an unavailable authentication
+(`AuthenticationError::Unavailable`, an identity source that is down) converts to it
+too, with its `retry_after`, where it used to become `Internal`: a use case that
+authenticates on its own answers 503 / `UNAVAILABLE` / a delayed redelivery, exactly as
+for an unavailable authorization.
 
 There is no machine-readable error-code vocabulary. A code catalogue is only worth
 having if consumers actually branch on it, and one invented up front reliably drifts

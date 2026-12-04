@@ -1,6 +1,6 @@
 # ADR-006: Messaging and the In-Process Event Bus
 
-**Status:** Accepted — implemented, inbound dispatch included (2026-11-28); events committed with a Postgres write reach the bus through the outbox relay (ADR-016); `messaging.nats.url` also backs key-value stores (ADR-017)
+**Status:** Accepted — implemented, inbound dispatch included (2026-11-28); events committed with a Postgres write reach the bus through the outbox relay (ADR-016); `messaging.nats.url` also backs key-value stores (ADR-017); since #122 the in-process bus retries an `Unavailable` failure, up to `max_deliver` calls
 **Date:** 2026-08-24
 
 ## Context
@@ -99,6 +99,22 @@ ADR-033). What a handler raises is therefore correlated with the request that st
 `BusHandler` for a topic pattern; the raw `subscribe(EventConsumer)` stays. Bus headers
 are always trusted. A failure or an undecodable payload is logged with the event id and
 name, and not redelivered: the bus is in memory, and a retry belongs to a broker.
+*Note (#122):* except for `Unavailable` (below), which says nothing about the event, only
+that something its handler depends on is down for now. The `BusHandler` calls the
+handler again after the error's `retry_after` (at least 1 s), up to
+`messaging.inbound.max_deliver` calls in all (or the `max_deliver` of the
+`subscriptions` entry whose `subject` is the pattern). The wait runs as a task of a
+`BusRetries` the server's bus handlers share, never in topmesys's delivery: a delivery
+holds one of the subscription's slots, and once they and its inbox are full the broker's
+single routing loop blocks, then every publisher with it, which a lasting outage would
+otherwise bring about. `BusRetries` holds at most 1024 pending retries. The bus has no
+queue to wait in, so unlike JetStream the wait is bounded: past the budget, past that
+maximum, or once the server's drain deadline passes during shutdown, the event is
+dropped, logged at `warn` and counted in `jenny.events.dropped` (reason
+`retries_exhausted`, `retries_full` or `shutdown`). At shutdown the server waits for
+pending retries before stopping the broker, which they still publish into, and gives
+them up at the deadline whichever step is running. Reusing `max_deliver` rather than a
+deadline of its own keeps one knob for "how often may a handler see this event".
 
 **JetStream.** `MessagingAdapter::stream("SHOP")` names the stream and `.on(binding,
 handler)` binds a subject; `.subscribe(binding)` still only declares one. At `bind`, the
@@ -116,7 +132,7 @@ contain dots), because the right answer depends on whether the effect is idempot
 | succeeded | ack |
 | undecodable payload, `Invalid`, `NotFound`, `Forbidden`, `Unauthenticated` | term, with a warning |
 | `Internal`, `Stale`, `Conflict` | nak, delayed by `backoff` (seconds, default `[1, 5, 30]`, the last repeating), until `max_deliver` (default 5); then term |
-| `Unavailable` (since #99) | nak, delayed by the error's `retry_after` (at least 1 s), however often: never termed nor dead-lettered for it |
+| `Unavailable` (since #99; from an unavailable authentication in the use case too, since #122) | nak, delayed by the error's `retry_after` (at least 1 s), however often: never termed nor dead-lettered for it |
 
 A new `DomainError` variant has to be classified in `Outcome::is_retryable`, whose
 exhaustive match makes that a compile error rather than an oversight. *Note (#99):*
@@ -126,7 +142,8 @@ rather than counting towards `max_deliver`. JetStream's own delivery count still
 meanwhile, so after an outage longer than `max_deliver` redeliveries a later
 `Conflict`, `Stale` or `Internal` is termed at once. The in-process bus never
 redelivers, so a bus handler loses an event whose authorization is unavailable, as it
-loses any failed one.
+loses any failed one. *Since #122* it retries that one in place, up to `max_deliver`
+calls (see *The in-process bus*).
 
 Before any term, an optional `dead_letter` subject gets the payload and headers (minus
 the `Nats-*` ones, so the copy is not deduplicated against the original), plus

@@ -2,8 +2,9 @@
 //!
 //! Both sources a service consumes from use this core: the in-process bus
 //! (`JennyServer::handle`) and JetStream ([`MessagingAdapter::on`](crate::MessagingAdapter::on)).
-//! What differs between them is what they do with the [`Outcome`]: the bus logs a
-//! failure, JetStream acks, naks or terminates the message.
+//! What differs between them is what they do with the [`Outcome`]: the bus retries an
+//! `Unavailable` failure in place and logs any other, JetStream acks, naks or terminates
+//! the message.
 //!
 //! ### The handler
 //!
@@ -64,6 +65,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
@@ -74,7 +76,9 @@ use jenny_core::port::{
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use tokio::sync::watch;
 
+use crate::consumer::{DEFAULT_MAX_DELIVER, MIN_UNAVAILABLE_DELAY};
 use crate::headers;
 
 /// Handles one kind of inbound message, decoded into `M`.
@@ -400,16 +404,30 @@ impl Dispatcher {
 /// A typed handler on the in-process bus, for a topic pattern.
 ///
 /// The bus's headers are written by this process, so they are always trusted and the
-/// `envelope` policy is allowed. A failed handler or an undecodable payload is logged
-/// with the event's id and name; there is no redelivery, not even for an `Unavailable`
-/// failure (an authorizer that cannot decide while its stored scopes are stale): the
-/// event is lost to that handler. A handler that must not lose one consumes from
-/// JetStream, which redelivers it after its `retry_after`.
+/// `envelope` policy is allowed.
+///
+/// An `Unavailable` failure (an authorizer that cannot decide while its stored scopes are
+/// stale, an identity source that is down) says nothing about the event, so the handler
+/// is called again with it after the error's `retry_after` (at least 1 s), up to
+/// [`max_deliver`](Self::with_max_deliver) calls in all, the first included
+/// (`messaging.inbound.max_deliver`, default 5). The wait and the retries run as a task
+/// of the handler's [`BusRetries`], not in the broker's delivery: the delivery returns at
+/// once, so neither the publisher nor other events wait for a retry. The [`InboundEvent`]'s
+/// `attempt` counts the calls. The event is dropped, logged at `warn` and counted in
+/// `jenny.events.dropped`, once the budget is spent (reason `retries_exhausted`), when
+/// [`BusRetries`] already holds its maximum of pending retries (`retries_full`), or when
+/// it was told to [give up](BusRetries::give_up) (`shutdown`).
+///
+/// Any other failure or an undecodable payload is logged with the event's id and name
+/// and not retried, as before: the event is lost to that handler. A handler that must not
+/// lose one consumes from JetStream, which redelivers.
 #[derive(Debug)]
 pub struct BusHandler {
     pattern: String,
     dispatch: Dispatch,
     dispatcher: Dispatcher,
+    max_deliver: u32,
+    retries: BusRetries,
 }
 
 impl BusHandler {
@@ -419,11 +437,176 @@ impl BusHandler {
             pattern: pattern.into(),
             dispatch,
             dispatcher,
+            max_deliver: DEFAULT_MAX_DELIVER,
+            retries: BusRetries::default(),
         }
+    }
+
+    /// How many times in all, the first call included, the handler is called with an
+    /// event it keeps answering `Unavailable`, as JetStream's `max_deliver` counts
+    /// deliveries. At least 1, which retries nothing.
+    pub fn with_max_deliver(mut self, max_deliver: u32) -> Self {
+        self.max_deliver = max_deliver.max(1);
+        self
+    }
+
+    /// Run retries on `retries`, shared with the server's other bus handlers so that
+    /// shutdown can give them up and wait for them. Without it the handler has a
+    /// [`BusRetries`] of its own.
+    pub fn with_retries(mut self, retries: BusRetries) -> Self {
+        self.retries = retries;
+        self
     }
 
     pub fn pattern(&self) -> &str {
         &self.pattern
+    }
+}
+
+/// The retries the in-process bus's handlers have pending, at most a fixed number at a
+/// time, and the switch that gives them up. Cheap to clone; clones share both.
+///
+/// A server shares one between its [`BusHandler`]s: at shutdown it waits for the pending
+/// retries ([`finish`](Self::finish)) until its drain deadline, then
+/// [gives them up](Self::give_up).
+#[derive(Clone, Debug)]
+pub struct BusRetries {
+    slots: Arc<tokio::sync::Semaphore>,
+    max_pending: u32,
+    give_up: Arc<watch::Sender<bool>>,
+}
+
+/// Default for [`BusRetries::new`]: pending retries across the handlers sharing it.
+pub const DEFAULT_MAX_PENDING_RETRIES: u32 = 1024;
+
+impl Default for BusRetries {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_PENDING_RETRIES)
+    }
+}
+
+impl BusRetries {
+    /// At most `max_pending` events waiting to be retried at once (at least 1); past
+    /// that, an event that would be retried is dropped (`retries_full`).
+    pub fn new(max_pending: u32) -> Self {
+        let max_pending = max_pending.max(1);
+        Self {
+            slots: Arc::new(tokio::sync::Semaphore::new(max_pending as usize)),
+            max_pending,
+            give_up: Arc::new(watch::channel(false).0),
+        }
+    }
+
+    /// Give up every pending retry, and every one that would start from now on: each
+    /// event is dropped (`shutdown`) instead of waiting. A handler call in progress
+    /// finishes first.
+    pub fn give_up(&self) {
+        self.give_up.send_replace(true);
+    }
+
+    /// How many events are waiting to be retried, or being retried, now.
+    pub fn pending(&self) -> usize {
+        self.max_pending as usize - self.slots.available_permits()
+    }
+
+    /// Wait until no retry is pending. Bounded only by the retries' budgets, unless
+    /// [`give_up`](Self::give_up) is called.
+    pub async fn finish(&self) {
+        // Every slot free means no retry holds one.
+        if let Ok(all) = self.slots.acquire_many(self.max_pending).await {
+            drop(all);
+        }
+    }
+
+    /// Wait `delay` before a retry; `false` when told to give up first.
+    async fn wait(&self, delay: Duration) -> bool {
+        let mut given_up = self.give_up.subscribe();
+        tokio::select! {
+            biased;
+            _ = given_up.wait_for(|given_up| *given_up) => false,
+            () = tokio::time::sleep(delay) => true,
+        }
+    }
+}
+
+/// What one bus delivery needs, owned, so a retry can run as a task of its own.
+struct BusDelivery {
+    pattern: String,
+    dispatch: Dispatch,
+    dispatcher: Dispatcher,
+    max_deliver: u32,
+    received: Received,
+    event: String,
+}
+
+impl BusDelivery {
+    /// Call the handler once, and log or count the outcome; the delay before the next
+    /// call when it was `Unavailable` and the budget is not spent.
+    async fn attempt(&self) -> Option<Duration> {
+        let outcome = crate::metrics::delivery(
+            crate::metrics::BUS,
+            &self.event,
+            &self.received.headers,
+            self.dispatcher.dispatch(&self.dispatch, &self.received),
+        )
+        .await;
+        let reason = outcome.reason()?;
+        let retry_after = match &outcome {
+            Outcome::Failed(error @ DomainError::Unavailable { .. }) => error.retry_after(),
+            _ => None,
+        };
+        let Some(retry_after) = retry_after else {
+            tracing::warn!(
+                pattern = self.pattern,
+                event_id = self.received.header(headers::EVENT_ID),
+                event = self.event,
+                "bus handler failed, not retried: {reason}"
+            );
+            return None;
+        };
+        if self.received.attempt >= u64::from(self.max_deliver) {
+            self.drop_it(crate::metrics::RETRIES_EXHAUSTED, &reason);
+            return None;
+        }
+        // At least a second, so a handler that says "now" cannot spin the event.
+        let delay = retry_after.max(MIN_UNAVAILABLE_DELAY);
+        tracing::info!(
+            pattern = self.pattern,
+            event_id = self.received.header(headers::EVENT_ID),
+            event = self.event,
+            attempt = self.received.attempt,
+            ?delay,
+            "bus handler unavailable, retrying: {reason}"
+        );
+        Some(delay)
+    }
+
+    /// Log and count an event given up on while its handler was unavailable.
+    fn drop_it(&self, why: &'static str, reason: &str) {
+        tracing::warn!(
+            pattern = self.pattern,
+            event_id = self.received.header(headers::EVENT_ID),
+            event = self.event,
+            attempts = self.received.attempt,
+            why,
+            "bus handler unavailable, event dropped: {reason}"
+        );
+        crate::metrics::dropped(crate::metrics::BUS, &self.event, why);
+    }
+
+    /// Wait out `delay` and call the handler again, until it no longer asks for a retry.
+    async fn retry(mut self, retries: BusRetries, mut delay: Duration) {
+        loop {
+            if !retries.wait(delay).await {
+                self.drop_it(crate::metrics::SHUTDOWN, "the bus is shutting down");
+                return;
+            }
+            self.received.attempt += 1;
+            match self.attempt().await {
+                Some(next) => delay = next,
+                None => return,
+            }
+        }
     }
 }
 
@@ -432,7 +615,8 @@ impl topmesys::EventConsumer for BusHandler {
     type Topic = ();
 
     fn subscriptions(&self) -> topmesys::Subscriptions<()> {
-        // No retries: a bus handler is told once, like any other listener here.
+        // No broker retries: topmesys hands a bus handler each event once, and
+        // `handle_event` retries an `Unavailable` failure itself, outside the delivery.
         topmesys::Subscription::new(self.pattern.clone())
             .with_retry_policy(topmesys::RetryPolicy::none())
             .into()
@@ -455,21 +639,31 @@ impl topmesys::EventConsumer for BusHandler {
             .header(headers::EVENT_NAME)
             .unwrap_or(&self.pattern)
             .to_string();
-        let outcome = crate::metrics::delivery(
-            crate::metrics::BUS,
-            &event,
-            &received.headers,
-            self.dispatcher.dispatch(&self.dispatch, &received),
-        )
-        .await;
-        if let Some(reason) = outcome.reason() {
-            tracing::warn!(
-                pattern = self.pattern,
-                event_id = received.header(headers::EVENT_ID),
-                event = received.header(headers::EVENT_NAME),
-                "bus handler failed, not retried: {reason}"
+        let delivery = BusDelivery {
+            pattern: self.pattern.clone(),
+            dispatch: self.dispatch.clone(),
+            dispatcher: self.dispatcher.clone(),
+            max_deliver: self.max_deliver,
+            received,
+            event,
+        };
+        let Some(delay) = delivery.attempt().await else {
+            return Ok(());
+        };
+        // The retry holds a slot of `BusRetries`, never the broker's delivery: a lasting
+        // outage fills those slots and drops events rather than stalling the broker.
+        let Ok(slot) = self.retries.slots.clone().try_acquire_owned() else {
+            delivery.drop_it(
+                crate::metrics::RETRIES_FULL,
+                "too many bus events already wait for a retry",
             );
-        }
+            return Ok(());
+        };
+        let retries = self.retries.clone();
+        tokio::spawn(async move {
+            delivery.retry(retries, delay).await;
+            drop(slot);
+        });
         Ok(())
     }
 }
@@ -781,5 +975,182 @@ mod tests {
         let second = &recorded_b.envelopes()[0];
         assert_eq!(second.headers()[CALLER_SUBJECT], "u-7");
         assert_eq!(second.headers()[CALLER_ACTOR], "service-a");
+    }
+
+    /// Answers each call from a script (the last answer repeating) and records the
+    /// attempt it was called with.
+    fn scripted(answers: Vec<Option<DomainError>>) -> (Dispatch, Arc<Mutex<Vec<u64>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let answers = Arc::new(answers);
+        let dispatch = Dispatch::new(move |_: Order, cx: Context| {
+            let seen = seen.clone();
+            let answers = answers.clone();
+            async move {
+                let attempt = cx.get::<InboundEvent>().unwrap().attempt;
+                let call = {
+                    let mut seen = seen.lock().unwrap();
+                    seen.push(attempt);
+                    seen.len()
+                };
+                let answer = answers.get(call - 1).or(answers.last()).unwrap();
+                match answer {
+                    None => Ok(()),
+                    Some(DomainError::Unavailable {
+                        detail,
+                        retry_after,
+                    }) => Err(DomainError::unavailable(detail.clone(), *retry_after)),
+                    Some(DomainError::Forbidden { detail }) => {
+                        Err(DomainError::forbidden(detail.clone()))
+                    }
+                    Some(other) => panic!("not scripted: {other:?}"),
+                }
+            }
+        });
+        (dispatch, calls)
+    }
+
+    fn unavailable(seconds: u64) -> Option<DomainError> {
+        Some(DomainError::unavailable(
+            "scopes stale",
+            Duration::from_secs(seconds),
+        ))
+    }
+
+    fn bus_handler(dispatch: Dispatch, retries: &BusRetries) -> BusHandler {
+        BusHandler::new("shop.order.*", dispatch, Dispatcher::new(system(), true))
+            .with_retries(retries.clone())
+    }
+
+    fn delivery(event: &str) -> topmesys::Delivery {
+        let message = topmesys::EventMessage::new("shop.order.created", br#"{"id":7}"#.to_vec())
+            .unwrap()
+            .with_header(headers::EVENT_NAME, event)
+            .with_header(headers::EVENT_ID, uuid::Uuid::new_v4().to_string());
+        let pattern = topmesys::EventTopic::new("shop.order.*")
+            .as_subscription()
+            .unwrap();
+        topmesys::Delivery::new(message, pattern)
+    }
+
+    /// Handle one event; return once its delivery returned, and how long that took.
+    async fn deliver(handler: &BusHandler, event: &str) -> Duration {
+        use topmesys::EventConsumer as _;
+        let started = tokio::time::Instant::now();
+        handler.handle_event(&(), &delivery(event)).await.unwrap();
+        started.elapsed()
+    }
+
+    fn dropped(event: &str) -> Vec<String> {
+        jenny_core::testing::metrics::recording()
+            .points("jenny.events.dropped")
+            .into_iter()
+            .filter(|p| p.attribute("jenny.event.name") == Some(event))
+            .map(|p| {
+                assert_eq!(
+                    p.keys(),
+                    ["jenny.event.name", "jenny.events.source", "reason"]
+                );
+                assert_eq!(p.attribute("jenny.events.source"), Some("bus"));
+                p.attribute("reason").unwrap().to_string()
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_bus_retries_an_unavailable_handler_after_its_retry_after() {
+        let retries = BusRetries::default();
+        let (dispatch, calls) = scripted(vec![unavailable(2), unavailable(2), None]);
+        // The delivery returns at once: the retry waits outside it.
+        assert_eq!(
+            deliver(&bus_handler(dispatch, &retries), "bus.retried").await,
+            Duration::ZERO
+        );
+        assert_eq!(retries.pending(), 1);
+        let started = tokio::time::Instant::now();
+        retries.finish().await;
+        // Handled once, on the third call, each retry after the error's `retry_after`.
+        assert_eq!(calls.lock().unwrap().as_slice(), [1, 2, 3]);
+        assert_eq!(started.elapsed(), Duration::from_secs(4));
+        assert_eq!(retries.pending(), 0);
+        assert!(dropped("bus.retried").is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_waits_at_least_a_second() {
+        let retries = BusRetries::default();
+        let (dispatch, calls) = scripted(vec![unavailable(0), None]);
+        deliver(&bus_handler(dispatch, &retries), "bus.at-least-a-second").await;
+        let started = tokio::time::Instant::now();
+        retries.finish().await;
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert_eq!(started.elapsed(), MIN_UNAVAILABLE_DELAY);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_bus_drops_an_event_still_unavailable_after_max_deliver_and_counts_it() {
+        let retries = BusRetries::default();
+        let (dispatch, calls) = scripted(vec![unavailable(1)]);
+        deliver(&bus_handler(dispatch, &retries), "bus.exhausted").await;
+        retries.finish().await;
+        assert_eq!(calls.lock().unwrap().as_slice(), [1, 2, 3, 4, 5]);
+        assert_eq!(dropped("bus.exhausted"), ["retries_exhausted"]);
+
+        let (dispatch, calls) = scripted(vec![unavailable(1)]);
+        let handler = bus_handler(dispatch, &retries).with_max_deliver(2);
+        deliver(&handler, "bus.exhausted-sooner").await;
+        retries.finish().await;
+        assert_eq!(calls.lock().unwrap().as_slice(), [1, 2]);
+        assert_eq!(dropped("bus.exhausted-sooner"), ["retries_exhausted"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forbidden_event_is_still_not_retried_nor_counted_as_dropped() {
+        let retries = BusRetries::default();
+        let (dispatch, calls) = scripted(vec![Some(DomainError::forbidden("no")), None]);
+        deliver(&bus_handler(dispatch, &retries), "bus.forbidden").await;
+        assert_eq!(retries.pending(), 0);
+        retries.finish().await;
+        assert_eq!(calls.lock().unwrap().as_slice(), [1]);
+        assert!(dropped("bus.forbidden").is_empty());
+    }
+
+    /// A lasting outage must not hold the broker's deliveries: past the pending
+    /// retries' maximum, an event is dropped at once rather than queued.
+    #[tokio::test(start_paused = true)]
+    async fn past_the_pending_maximum_an_unavailable_event_is_dropped_not_held() {
+        let retries = BusRetries::new(2);
+        let (dispatch, calls) = scripted(vec![unavailable(60)]);
+        let handler = bus_handler(dispatch, &retries);
+        for _ in 0..3 {
+            assert_eq!(deliver(&handler, "bus.full").await, Duration::ZERO);
+        }
+        assert_eq!(retries.pending(), 2);
+        assert_eq!(calls.lock().unwrap().len(), 3);
+        assert_eq!(dropped("bus.full"), ["retries_full"]);
+        retries.give_up();
+        retries.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn giving_up_drops_the_pending_retries_and_any_new_one_at_once() {
+        let retries = BusRetries::default();
+        let (dispatch, calls) = scripted(vec![unavailable(60)]);
+        let handler = bus_handler(dispatch, &retries);
+        deliver(&handler, "bus.shutdown").await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let started = tokio::time::Instant::now();
+        retries.give_up();
+        retries.finish().await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(calls.lock().unwrap().as_slice(), [1]);
+        assert_eq!(dropped("bus.shutdown"), ["shutdown"]);
+
+        // Once given up, a new failure is not waited on at all.
+        deliver(&handler, "bus.shutdown-after").await;
+        retries.finish().await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(calls.lock().unwrap().as_slice(), [1, 1]);
+        assert_eq!(dropped("bus.shutdown-after"), ["shutdown"]);
     }
 }
