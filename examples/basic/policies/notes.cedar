@@ -27,7 +27,9 @@
 // patches at `GET /api/notes/{id}/changes`), which is in
 // `Scope::"notes"`, or about the scope a client names (`GET /api/notes/events?scope=…`).
 // No route grant covers `subscribe`, so a reader may `GET` every note and still follow
-// none: a `Writer` follows the notes of `Scope::"notes"` (`stream-followers`).
+// none: a `Writer` follows the notes of `Scope::"notes"` (`stream-followers`). With
+// `grpc`, the same check opens `/notes.v1.Notes/WatchEvents` and `/notes.v1.Notes/Watch`
+// once the gate has allowed the method (the `writers` above).
 //
 // With `websocket`, a note's socket (`GET /api/notes/{id}/socket`) opens through the same
 // gate and `subscribe` check. Its messages pass no gate: the `rename` use case asks about

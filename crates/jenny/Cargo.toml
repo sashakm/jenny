@@ -34,11 +34,12 @@ server = ["dep:jenny-server", "rest"]
 messaging = ["dep:jenny-messaging", "jenny-server?/messaging"]
 # Event streams (ADR-022): `jenny::rest::Routes::events` serves a
 # `jenny::streams::EventStream` as Server-Sent Events, and `Routes::changes` a
-# `jenny::streams::LiveResource`, and with `server`,
-# `server.streams`' heartbeat and limits, streams ended at shutdown, and Cedar's
-# `subscribe` merged into the policies' schema. Implies `messaging`, whose stream hub is
-# the feed.
-streams = ["messaging", "jenny-rest?/streams", "jenny-server?/streams"]
+# `jenny::streams::LiveResource`; with `grpc`, `jenny::grpc::GrpcRoutes::events` and
+# `GrpcRoutes::live` serve them as server-streaming methods; and with `server`,
+# `server.streams`' heartbeat and limits (shared with every gRPC server stream),
+# streams ended at shutdown, and Cedar's `subscribe` merged into the policies' schema.
+# Implies `messaging`, whose stream hub is the feed.
+streams = ["messaging", "jenny-rest?/streams", "jenny-server?/streams", "jenny-grpc?/streams"]
 # WebSocket routes (ADR-022): with `rest`, `jenny::rest::Routes::socket` takes client
 # messages, each handled with the handshake's `Context`, and can stream feed events;
 # authorized at the handshake and limited like the event streams. Implies `streams`.

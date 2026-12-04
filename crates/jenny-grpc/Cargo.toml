@@ -22,6 +22,7 @@ jenny-core = { workspace = true, features = ["protobuf"] }
 percent-encoding = { workspace = true }
 prost = { workspace = true, features = ["derive"] }
 prost-types = { workspace = true }
+serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["sync"] }
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
@@ -29,6 +30,13 @@ tonic-types = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
+
+[features]
+default = []
+# Event streams and live resources as server-streaming methods (ADR-022):
+# `GrpcRoutes::events` and `GrpcRoutes::live`, over `jenny_core::streams`, with jenny's
+# own messages (`streams::messages`).
+streams = ["dep:serde_json"]
 
 [dev-dependencies]
 async-trait = { workspace = true }

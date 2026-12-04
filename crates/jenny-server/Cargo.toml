@@ -87,9 +87,10 @@ security = ["dep:jenny-security", "dep:chrono"]
 # reflection as the `grpc_health` and `grpc_reflection` endpoint groups (ADR-021).
 grpc = ["dep:jenny-grpc", "dep:tonic", "jenny-core/protobuf"]
 # Event streams (ADR-022): `server.streams`' heartbeat and limits for every
-# `jenny_rest::Routes::events` route, ended when the listeners close, and Cedar's
-# `subscribe` action merged into the policies' schema once `feed()` is used.
-streams = ["messaging", "jenny-rest/streams"]
+# `jenny_rest::Routes::events` route, and with `grpc` for every gRPC server stream,
+# ended when the listeners close, and Cedar's `subscribe` action merged into the
+# policies' schema once `feed()` is used.
+streams = ["messaging", "jenny-rest/streams", "jenny-grpc?/streams"]
 # Serve the OpenAPI document at <framework_path>/openapi.json.
 openapi = ["dep:utoipa", "jenny-rest/openapi"]
 # Serve a browsable Swagger UI, with its assets compiled in.

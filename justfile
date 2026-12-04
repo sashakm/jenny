@@ -27,7 +27,8 @@ features:
   for f in "" telemetry-otlp telemetry-prometheus telemetry-otlp,telemetry-prometheus \
            persistence persistence,messaging objects objects,persistence security \
            security,openapi security,persistence security,messaging \
-           grpc grpc,persistence grpc,security streams streams,security streams,grpc; do
+           grpc grpc,persistence grpc,security streams streams,security streams,grpc \
+           streams,grpc,security; do
     echo "==> jenny-server [${f:-none}]"
     cargo check -p jenny-server --no-default-features ${f:+--features "$f"}
   done
@@ -47,9 +48,12 @@ features:
     echo "==> jenny-core [${f:-none}]"
     cargo check -p jenny-core --no-default-features ${f:+--features "$f"}
   done
-  # The gRPC adapter on its own, the core and the derive only through it (ADR-021).
-  echo "==> jenny-grpc"
-  cargo check -p jenny-grpc --tests
+  # The gRPC adapter on its own, the core and the derive only through it (ADR-021); its
+  # event streams and live resources with `streams` (ADR-022).
+  for f in "" streams; do
+    echo "==> jenny-grpc [${f:-none}]"
+    cargo check -p jenny-grpc --no-default-features ${f:+--features "$f"} --tests
+  done
   # `Body`'s bound and negotiation change with `protobuf` (ADR-021).
   for f in "" openapi protobuf openapi,protobuf streams streams,protobuf websocket; do
     echo "==> jenny-rest [${f:-none}]"
@@ -61,7 +65,7 @@ features:
            server,persistence server,graph server,objects server,telemetry-otlp \
            server,telemetry-prometheus server,security grpc grpc,security grpc,persistence \
            streams server,streams server,streams,security websocket rest,websocket \
-           server,websocket server,websocket,security full; do
+           server,websocket server,websocket,security grpc,streams full; do
     echo "==> jenny [${f:-none}]"
     cargo check -p jenny --no-default-features ${f:+--features "$f"}
   done
@@ -954,9 +958,9 @@ test-postgres:
       cargo test -p jenny --features server,persistence,security,grpc --example basic -- \
       a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links \
       a_grpc_method
-  # Event streams (ADR-022): a note changed through the outbox reaches its SSE stream and
-  # its WebSocket. Each alone, since every server in the process relays from the one
-  # outbox table.
+  # Event streams (ADR-022): a note changed through the outbox reaches its SSE stream,
+  # its WebSocket and its gRPC streams. Each alone, since every server in the process
+  # relays from the one outbox table.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
       cargo test -p jenny --features server,persistence,security,streams,websocket --example basic -- \
@@ -965,6 +969,10 @@ test-postgres:
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
       cargo test -p jenny --features server,persistence,security,streams,websocket --example basic -- \
       a_writer_follows_and_renames
+  JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
+  JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
+      cargo test -p jenny --features server,persistence,security,streams,grpc --example basic -- \
+      a_writer_follows_a_note_over_grpc
 
 # The NATS tests read `JENNY_TEST_NATS_URL` and skip without it (fail, under CI). This
 # gives them one: a disposable NATS with JetStream on a free port, removed on exit. And

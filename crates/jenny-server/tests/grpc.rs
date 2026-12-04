@@ -707,3 +707,179 @@ mod cedar {
         );
     }
 }
+
+/// gRPC streams on a real server (ADR-022): the same `server.streams` limits as the
+/// SSE routes, and Cedar's `subscribe` merged beside gRPC's declarations.
+#[cfg(all(feature = "streams", feature = "security"))]
+mod streams {
+    use super::*;
+    use jenny_core::streams::EventStream;
+    use jenny_grpc::security::Authorization;
+    use jenny_grpc::streams::{StreamEvent, Subscribe};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// `Bearer <who>` is the user `<who>`.
+    struct ByName;
+
+    #[async_trait]
+    impl Authenticator for ByName {
+        async fn authenticate(
+            &self,
+            credentials: &Credentials,
+        ) -> Result<Principal, AuthenticationError> {
+            Ok(Principal::builder(credentials.secret().unwrap_or_default()).build())
+        }
+    }
+
+    const POLICIES: &str = r#"
+        permit (principal, action == Action::"GET", resource);
+        permit (principal, action == Action::"/notes.v1.Notes/WatchAll", resource);
+        permit (principal == User::"root", action == Action::"subscribe", resource == Adapter::"urn:my-notes");
+    "#;
+
+    async fn serve(dir: &std::path::Path) -> (jenny_server::ServerHandle, SocketAddr) {
+        let http = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/data/cedar/http.cedarschema"
+        ))
+        .unwrap();
+        std::fs::write(dir.join("notes.cedar"), POLICIES).unwrap();
+        std::fs::write(dir.join("schema.cedarschema"), http).unwrap();
+        let yaml = format!(
+            "server:\n  shutdown_delay_seconds: 0\n  streams: {{ max_per_principal: 1 }}\n\
+             security:\n  policies:\n    files: [{}]\n    schema: {}\n",
+            dir.join("notes.cedar").display(),
+            dir.join("schema.cedarschema").display(),
+        );
+        let config = dir.join("config.yaml");
+        std::fs::write(&config, yaml).unwrap();
+        let args = ServerArgs {
+            address: Some("127.0.0.1:0".into()),
+            config_path: Some(config.to_string_lossy().into_owned()),
+            env_prefix: Some("JENNY_TEST_GRPC_STREAMS_NONE".into()),
+            ..Default::default()
+        };
+        let source = ConfigSource::load(&args).unwrap();
+        let config = source.server_config(&args).unwrap();
+        let mut server = JennyServer::from_config(
+            config,
+            source,
+            jenny_core::Service::new("grpc-streams-test", "1.0.0"),
+        )
+        .unwrap();
+        let feed = server.feed().unwrap();
+        let policies: Arc<dyn jenny_core::port::outbound::Authorizer> =
+            server.policies().unwrap().clone();
+        let all = || {
+            EventStream::of(["note.updated"])
+                .unscoped()
+                .feed(feed.clone())
+        };
+        let rest = RestAdapter::new("my-notes")
+            .unwrap()
+            .mount(Routes::new("notes").events("/all/events", all()))
+            .unwrap()
+            .layer(jenny_rest::security::Authorization::new(policies.clone()))
+            .layer(jenny_rest::security::Authentication::required(Arc::new(
+                ByName,
+            )));
+        let grpc = GrpcAdapter::new("my-notes")
+            .unwrap()
+            .contract(jenny_grpc::streams::messages(ProtoContract::new(
+                "notes.v1",
+            )))
+            .mount(
+                "notes",
+                GrpcRoutes::service("notes.v1.Notes").events("WatchAll", all()),
+            )
+            .unwrap()
+            .authenticate(Authentication::required(Arc::new(ByName)))
+            .authorize(Authorization::new(policies));
+        let parts = server
+            .register(rest)
+            .unwrap()
+            .register_grpc(grpc)
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let addr = parts.local_addr().unwrap();
+        let handle = parts.handle();
+        tokio::spawn(parts.serve());
+        (handle, addr)
+    }
+
+    async fn watch_all(
+        client: &mut Client,
+        who: &str,
+    ) -> Result<tonic::Streaming<StreamEvent>, tonic::Status> {
+        client.ready().await.unwrap();
+        let mut request = tonic::Request::new(Subscribe::default());
+        request
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {who}").parse().unwrap());
+        client
+            .server_streaming::<Subscribe, StreamEvent, _>(
+                request,
+                http::uri::PathAndQuery::from_static("/notes.v1.Notes/WatchAll"),
+                ProstCodec::default(),
+            )
+            .await
+            .map(tonic::Response::into_inner)
+    }
+
+    /// The status line of `GET /api/all/events` as `who`, and the open connection.
+    async fn sse(addr: SocketAddr, who: &str) -> (String, TcpStream) {
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET /api/all/events HTTP/1.1\r\nhost: test\r\nauthorization: Bearer {who}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n") {
+            let n = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut byte))
+                .await
+                .expect("a status line")
+                .unwrap();
+            assert!(n > 0, "closed before the status line");
+            head.push(byte[0]);
+        }
+        (String::from_utf8(head).unwrap(), socket)
+    }
+
+    #[tokio::test]
+    async fn grpc_and_sse_streams_share_the_limits_and_subscribe_is_asked_of_cedar() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, addr) = serve(dir.path()).await;
+        let mut client = h2c(addr).await;
+
+        // The method is granted to everyone, `subscribe` on the adapter to root only.
+        let refused = watch_all(&mut client, "ada").await.unwrap_err();
+        assert_eq!(refused.code(), Code::PermissionDenied);
+
+        let grpc = watch_all(&mut client, "root").await.unwrap();
+        assert!(sse(addr, "root").await.0.starts_with("HTTP/1.1 429"));
+        drop(grpc);
+        // The gRPC stream's slot is freed once the server sees it cancelled.
+        let mut opened = None;
+        for _ in 0..50 {
+            let (status, socket) = sse(addr, "root").await;
+            if status.starts_with("HTTP/1.1 200") {
+                opened = Some(socket);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _open = opened.expect("the SSE stream opens once the gRPC one is gone");
+        // root's one slot is the SSE stream's now.
+        let exhausted = watch_all(&mut client, "root").await.unwrap_err();
+        assert_eq!(exhausted.code(), Code::ResourceExhausted);
+        handle.shutdown();
+    }
+}

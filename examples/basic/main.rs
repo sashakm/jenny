@@ -201,6 +201,10 @@
 //! grpcurl -plaintext -d "{\"id\": \"$ID\", \"title\": \"Shopping\", \"expected_version\": 1}" \
 //!   localhost:8000 notes.v1.Notes/Update        # FAILED_PRECONDITION once it moved on
 //! ```
+//!
+//! With `streams` too, the note's streams above are gRPC methods as well,
+//! `notes.v1.Notes/WatchEvents` and `notes.v1.Notes/Watch`, opened by the same
+//! `subscribe` check (see `adapter::inbound::grpc` for the `grpcurl` lines).
 
 mod adapter;
 mod application;
@@ -508,7 +512,7 @@ fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
         .mount(adapter::inbound::rest::routes(
             notes,
             #[cfg(feature = "streams")]
-            feed,
+            feed.clone(),
         ))?;
     // Layered after mounting, and the authorization layer first, so it runs inside
     // authentication and sees the principal.
@@ -538,7 +542,14 @@ fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
         // `content-type: application/grpc`, unless `server.grpc.address` is set.
         let grpc = jenny::grpc::GrpcAdapter::new("my-notes")?
             .contract(adapter::inbound::grpc::contract())
-            .mount("notes", adapter::inbound::grpc::service(grpc_notes))?;
+            .mount(
+                "notes",
+                adapter::inbound::grpc::service(
+                    grpc_notes,
+                    #[cfg(feature = "streams")]
+                    feed,
+                ),
+            )?;
         #[cfg(feature = "security")]
         let grpc = match grpc_gate {
             Some((authenticator, authorizer)) => grpc

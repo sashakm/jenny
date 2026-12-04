@@ -1832,6 +1832,15 @@ impl JennyServer {
     /// action per method are merged into the schema when it loads
     /// ([`GrpcAdapter::cedar_schema`](jenny_grpc::GrpcAdapter::cedar_schema)); the
     /// service's schema declares `User`, `Resource` and `Adapter`, as for REST.
+    ///
+    /// With `streams`, the adapter's server-streaming methods count against
+    /// `server.streams`' limits, the same count as the REST event streams, unless it was
+    /// given limits of its own ([`GrpcAdapter::stream_limits`](jenny_grpc::GrpcAdapter::stream_limits)):
+    /// turning `streams` on puts existing plain server streams under those limits too,
+    /// by default 1000 per instance and 10 per principal. Without `streams`, its plain
+    /// server streams are unlimited. Either way they end at their
+    /// credential's expiry. Its event streams and live resources follow `feed()` like
+    /// REST's, and `stream_resource_kinds` names their loaders' kinds for `subscribe`.
     #[cfg(feature = "grpc")]
     pub fn register_grpc(mut self, adapter: jenny_grpc::GrpcAdapter) -> anyhow::Result<Self> {
         if self
@@ -2775,7 +2784,17 @@ impl JennyServer {
         // gRPC; the extensions below are outside it, so both protocols see them.
         #[cfg(feature = "grpc")]
         let (grpc_router, grpc_stop) = {
-            let routers = crate::grpc::routers(grpc_adapters, &config.server, &layout, &health)?;
+            #[cfg(feature = "streams")]
+            let stream_limits = Some(streams.limits().clone());
+            #[cfg(not(feature = "streams"))]
+            let stream_limits = None;
+            let routers = crate::grpc::routers(
+                grpc_adapters,
+                &config.server,
+                &layout,
+                &health,
+                stream_limits,
+            )?;
             router = crate::grpc::steer(routers.api, router);
             if !routers.management.is_empty() {
                 management =

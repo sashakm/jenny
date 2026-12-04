@@ -674,7 +674,7 @@ reads every key to list; see above.)
 |---|---|---|
 | `jenny` | — | facade: feature-gated re-exports |
 | `jenny-core` | domain + ports | the credential lifting both driving adapters call (`credentials`), the listing parser (`Criteria::from_query`), `Aggregate`, `DomainError`, `Validate`, `Principal` + `PrincipalKind` + `CredentialDescriptor`, `Credentials` (with `ClientCertificate`), `Urn`, `Context`, `Store`, `Blobs`, `Events` with `Headers`/`Enrich` (`Caller`, `Source`, `TraceContext`), the trace propagation hook (`trace`), the inbound extensions (`InboundEvent`, `EventCaller`, `RestoredCaller`), the outbound ports, `Lease` + `HeldLease` + `TaskLease`, `Profile` + `Profiles` + `StoreProfiles` (stored profiles over any store), `Scope` + `Membership` + `Scopes` + `StoreScopes` (stored scopes over any two stores) and the `ScopeAdmin` use cases (merging too, with `ScopePolicies`), `PolicyLink` + `PolicyLinks` + `StorePolicyLinks` + `DelegableTemplates` and the `Delegation` use cases, the `EventFeed` port with `MemoryFeed`, the transport-neutral stream pieces (`streams`: `EventStream`, `LiveResource` and `LiveVersions`, the `subscribe` check, `StreamLimits`, `StreamRuntime`, the stream metrics), `Memory`, `MemoryBlobs`, `MemoryLease`, tasks (`per_replica`, `with_lease`, `instance`), `service!()`; with `protobuf`, `proto` (`ProtoContract`, the descriptors, ADR-021) |
-| `jenny-grpc` | driving adapter | tonic, no generated code: `GrpcRoutes` (unary and server-streaming methods over the same DTOs), `GrpcAdapter` (services under the REST resource names, one Cedar `Resource` for both), `GrpcRouter` (request ids, spans, `rpc.server.call.duration`, the same credentials and Cedar gate as REST), `GrpcError`, health and reflection (ADR-021) |
+| `jenny-grpc` | driving adapter | tonic, no generated code: `GrpcRoutes` (unary and server-streaming methods over the same DTOs; with `streams`, event streams and live resources, ADR-022), `GrpcAdapter` (services under the REST resource names, one Cedar `Resource` for both), `GrpcRouter` (request ids, spans, `rpc.server.call.duration`, the same credentials and Cedar gate as REST), `GrpcError`, health and reflection (ADR-021) |
 | `jenny-rest` | driving adapter | axum/tower: `RestAdapter`, `Routes` (with `streams`, `Routes::events` and `Routes::changes`, a live resource: Server-Sent Events; with `websocket`, `Routes::socket`: WebSocket, ADR-022), `Body` (JSON, and binary protobuf with `protobuf`, ADR-021), `Problem`, auth layers (an `Authorization` header, else a client certificate a trusted proxy forwarded or the connection verified) |
 | `jenny-messaging` | both | `EventBus` (driven), `StreamHub` (the event feed, from the bus or a JetStream stream), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
@@ -832,6 +832,27 @@ on a connection that stays open. The server pings every heartbeat and drops a cl
 that answers nothing for two; it closes with 1001 at shutdown, 1008 at the credential's
 expiry, 1013 when the stream falls behind or the scopes go stale, 1011 if its feed
 ends while the server runs, and 1003 on a binary frame.
+
+With `grpc` too, the same `EventStream` and `LiveResource` are server-streaming methods,
+with request and response messages of jenny's own registered into the service's package:
+
+```rust,ignore
+GrpcRoutes::service("notes.v1.Notes")
+    .events("WatchEvents", EventStream::of(["note.updated"]).for_resource("id", load_note).feed(feed.clone()))
+    .live("Watch", LiveResource::<Note>::of("id", read_note).feed(feed));
+// in the adapter: .contract(jenny::grpc::streams::messages(ProtoContract::new("notes.v1")…))
+```
+
+The gate authorizes the method, then the request message names the target
+(`Subscribe { resource, scope, last_event_id }`, `WatchRequest { id, since }`), and the
+`subscribe` check, the limits and the feed follow as over SSE (`INVALID_ARGUMENT`,
+`NOT_FOUND`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`). An event stream sends
+`StreamEvent`s (an `Event`, its payload a `google.protobuf.Value`, or a `Reset`), a live
+resource `Change`s (a `Patch` of RFC 6902 operations, or a `Reset`); both end with
+`UNAVAILABLE` when they fall behind or at shutdown, and with `UNAUTHENTICATED` at the
+credential's expiry. Every other server-streaming method of a service gets that expiry
+too, and the `server.streams` limits it shares with the SSE and WebSocket streams: turning
+`streams` on caps existing gRPC server streams (10 per principal by default).
 
 ## Authentication
 
@@ -1210,7 +1231,7 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 |---|---|---|
 | **Day 2** | | |
 | [ADR-021](docs/adr/ADR-021-protobuf-contracts.md) | Rust-first protobuf contracts from `#[derive(Dto)]`, over gRPC, binary HTTP and JSON: the derive and a committed `.proto` guarded by a contract check, one `Body<T>` for JSON and binary protobuf, `jenny-grpc` on the API listener or its own (accepted; the derive, `ProtoContract` and the contract check are built by [#16](https://github.com/sashakm/jenny/issues/16); `Body<T>` by [#17](https://github.com/sashakm/jenny/issues/17); `jenny-grpc`, `cargo jenny proto` and the `grpc` scaffold by [#18](https://github.com/sashakm/jenny/issues/18) (implemented); protobuf event payloads, client and bidi streaming later) | ADR-005, ADR-011, ADR-020, ADR-023, ADR-026 |
-| [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events, WebSocket and gRPC streams over an `EventFeed` port, opened by a `subscribe` check and filtered by resource or scope, and a live resource of `<kind>.updated` patches (accepted; the event feed built by [#51](https://github.com/sashakm/jenny/issues/51), its NATS source by [#109](https://github.com/sashakm/jenny/issues/109), SSE streams and their shared runtime by [#52](https://github.com/sashakm/jenny/issues/52), WebSocket by [#53](https://github.com/sashakm/jenny/issues/53), the live resource over SSE by [#54](https://github.com/sashakm/jenny/issues/54); gRPC streams to be built by [#110](https://github.com/sashakm/jenny/issues/110)) | ADR-006 inbound dispatch, ADR-007, ADR-011, ADR-012, ADR-016, ADR-021, ADR-023, ADR-025, ADR-026, ADR-032 |
+| [ADR-022](docs/adr/ADR-022-streaming-sse-and-websocket.md) | server-sent events, WebSocket and gRPC streams over an `EventFeed` port, opened by a `subscribe` check and filtered by resource or scope, and a live resource of `<kind>.updated` patches (accepted; the event feed built by [#51](https://github.com/sashakm/jenny/issues/51), its NATS source by [#109](https://github.com/sashakm/jenny/issues/109), SSE streams and their shared runtime by [#52](https://github.com/sashakm/jenny/issues/52), WebSocket by [#53](https://github.com/sashakm/jenny/issues/53), the live resource over SSE by [#54](https://github.com/sashakm/jenny/issues/54), gRPC streams by [#110](https://github.com/sashakm/jenny/issues/110)) | ADR-006 inbound dispatch, ADR-007, ADR-011, ADR-012, ADR-016, ADR-021, ADR-023, ADR-025, ADR-026, ADR-032 |
 | [ADR-024](docs/adr/ADR-024-identity-attributes.md) | identity attributes, their sources and provenance: an opt-in attribute schema, claimed values apart from trusted ones, stored profiles, `userinfo` and introspection (accepted; the attribute schema over claims built by [#39](https://github.com/sashakm/jenny/issues/39), stored profiles by [#40](https://github.com/sashakm/jenny/issues/40), `userinfo` and introspection by [#41](https://github.com/sashakm/jenny/issues/41), certificates and API keys by [#42](https://github.com/sashakm/jenny/issues/42)) | ADR-011, ADR-023 |
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45), delegation through templates by [#46](https://github.com/sashakm/jenny/issues/46), merging scopes by [#47](https://github.com/sashakm/jenny/issues/47); implemented, with free-form delegated policies deferred) | ADR-011, ADR-023, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |

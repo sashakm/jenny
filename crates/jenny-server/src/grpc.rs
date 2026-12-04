@@ -30,11 +30,16 @@ pub(crate) struct GrpcRouters {
 
 /// Place the adapters' services, `grpc_health` and `grpc_reflection` on their
 /// listeners. Fails on a service served twice on one listener.
+///
+/// `stream_limits` are the ones every REST stream counts against (`server.streams`):
+/// each adapter that has none of its own gets them, so its server streams share the
+/// count (ADR-022, decision 8). `None` without the `streams` feature.
 pub(crate) fn routers(
     adapters: Vec<GrpcAdapter>,
     server: &HttpConfig,
     layout: &Layout,
     health: &HealthRegistry,
+    stream_limits: Option<jenny_core::streams::StreamLimits>,
 ) -> anyhow::Result<GrpcRouters> {
     let (stop, stopping) = watch::channel(false);
     let max_message_size = server.grpc.max_message_size.unwrap_or(server.body_limit);
@@ -73,6 +78,12 @@ pub(crate) fn routers(
         Listener::Api
     };
     for adapter in adapters {
+        let adapter = match &stream_limits {
+            Some(limits) if adapter.configured_stream_limits().is_none() => {
+                adapter.stream_limits(limits.clone())
+            }
+            _ => adapter,
+        };
         let mut adapter = Some(adapter);
         on(services_on, &mut |router| {
             router.adapter(adapter.take().expect("added once"), max_message_size)

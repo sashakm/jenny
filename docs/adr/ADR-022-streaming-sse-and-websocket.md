@@ -1,6 +1,6 @@
 # ADR-022: Streaming with Server-Sent Events, WebSocket and gRPC
 
-**Status:** Accepted — partly implemented: the event feed by #51, its NATS source by #109, SSE streams and the shared runtime (`jenny_core::streams`) by #52, WebSocket by #53, the live resource over SSE by #54; gRPC streams to be built by #110
+**Status:** Accepted — implemented: the event feed by #51, its NATS source by #109, SSE streams and the shared runtime (`jenny_core::streams`) by #52, WebSocket by #53, the live resource over SSE by #54, and gRPC by #110 (the runtime for every service stream, event streams and the live resource)
 **Date:** 2026-11-20 (accepted 2026-12-02)
 
 ## Context
@@ -228,7 +228,14 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    handshake that names no subprotocol gets JSON, and one that names only unknown
    subprotocols is refused. Over gRPC an event is a message of jenny's own (`id`, `name`,
    `resource`, `scopes`, `occurred_at`, and the payload as `google.protobuf.Value`,
-   since event payloads stay JSON, ADR-021), or a `reset`.
+   since event payloads stay JSON, ADR-021), or a `reset`. Built by #110 as
+   `jenny_grpc::streams`: `Subscribe`, `StreamEvent` (`oneof kind { Event, Reset }`),
+   `Event`, `Reset` (with the version a live resource's client re-reads at least, 0 on an
+   event stream), `WatchRequest`, `Change` (`oneof kind { Patch, Reset }`) and `Patch`.
+   ADR-021 keeps one package per contract, and a contract cannot import another, so they
+   are not a `jenny.streams.v1` package of their own: `streams::messages` registers them
+   into the service's contract, and its `.proto` declares them in its own package (decided
+   on 2026-12-03, in #110; their names are then taken there).
 10. **Runtime.** Streams end when the listeners close after `shutdown_delay`, and the
     drain does not wait for them. SSE ends the response, WebSocket closes with 1001 (and
     with 1011, internal error, if its feed ends while the server runs), and
@@ -242,7 +249,12 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
     runtime is `jenny_core::streams`' `StreamRuntime`, which `jenny-server` hands to every
     request and stops when the listeners close. The framework's own gRPC streams (`grpc_health`'s
     `Watch`, reflection) are not counted, nor ended at expiry: they are not the
-    service's. A feed subscriber whose queue is full is disconnected and counted
+    service's. A gRPC adapter gets the same `StreamLimits` from `jenny-server`
+    (`GrpcAdapter::stream_limits`), and a service's plain server stream holds a slot
+    from them, taken after the request is decoded and before the handler runs; one called
+    without a principal (no authentication) counts against the instance's limit only
+    (`StreamLimits::acquire_anonymous`). Without `streams` no limits are handed over and
+    plain server streams are unlimited; they still end at expiry. A feed subscriber whose queue is full is disconnected and counted
     (ADR-026), never buffered without bound.
 11. **The live resource.** Unlike an event stream, which carries events of the kinds
     it lists, the live resource carries only the patches of one resource.
@@ -251,7 +263,7 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
     produces. A client whose version is not the current one, or that gave none,
     receives `reset` (`{ "version": n }`, no id), as does one whose stream misses a
     patch, and re-reads. Its opening read, through the use case, is also the resource stream's
-    loader (6). Over gRPC it is a server-streaming method (`Watch` in ADR-021's example)
+    loader (6). Over gRPC it is a server-streaming method (`GrpcRoutes::live`; `Watch` in the example service)
     taking the id and `since`, each message holding the version and the patch's
     operations, or a `reset`; it is authorized and resumed the same way.
 
@@ -259,7 +271,11 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
 
 - Feed-backed streams depend on messaging, through `StreamHub` (so they need the
   `messaging` feature), and multi-replica streaming on NATS subjects and an
-  authenticated NATS. The expiry and limits of a service's plain gRPC streams do not.
+  authenticated NATS. The expiry of a service's plain gRPC streams does not; the limits
+  they share with the other streams come from `jenny-server`'s `streams` feature, which
+  implies `messaging`, unless code sets them (`GrpcAdapter::stream_limits`).
+- Turning on `streams` beside `grpc` puts a service's existing plain server streams
+  under `server.streams`' limits, by default 1000 per instance and 10 per principal.
 - Ingress and load-balancer timeouts become deployment settings that matter (ADR-027).
 - The feed's per-subscriber queues bound the memory each stream can hold; a client that
   cannot keep up loses its stream instead of growing the server's memory.

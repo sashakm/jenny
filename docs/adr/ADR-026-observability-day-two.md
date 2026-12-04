@@ -1,6 +1,6 @@
 # ADR-026: Observability for Day 2 — Meters, Instrumentation, Log Modes
 
-**Status:** Accepted — built, except exemplars and the stream rows (ADR-022) for gRPC (#110): `jenny.feed.dropped` built by #109, the `jenny.streams.*` rows for SSE by #52 and for WebSocket by #53; the gRPC rows built by #18 (ADR-021)
+**Status:** Accepted — built, except exemplars: `jenny.feed.dropped` built by #109, the `jenny.streams.*` rows for SSE by #52, for WebSocket by #53 and for gRPC by #110; the gRPC rows built by #18 (ADR-021)
 **Date:** 2026-11-20
 
 ## Context
@@ -101,10 +101,10 @@ containing `123`.
 | `jenny.events.delivered` | `{event}` | counter | as published | on the bus, the event's name (written by this process); on JetStream, the subject the handler was bound to, because the publisher wrote the name header |
 | `jenny.events.handler_failures` | `{event}` | counter | as delivered | as delivered; a failed or undecodable delivery |
 | `jenny.feed.dropped` | `{message}` | counter | `jenny.event.name`, `reason` | the name the stream hub subscribed under (ADR-022), from the code that asked for the feed, never the message; `no_event_id` (absent or not a UUID) or `no_event_name`, for a NATS message the hub cannot make a feed item of |
-| `jenny.streams.open` | `{stream}` | up-down counter | `jenny.stream.protocol`, `jenny.stream.route` | `sse` (built by #52), `websocket` (built by #53; `grpc` with #110); the route template the stream was declared on, mount path included (axum's `MatchedPath`) |
-| `jenny.streams.opened` | `{stream}` | counter | as open | as open; counted once the subscribe check, the limits and the feed let it open |
-| `jenny.streams.refused` | `{stream}` | counter | as open, `reason` | as open; `limit` (`server.streams.max_per_instance` or `max_per_principal`, answered 429) or `forbidden` (the `subscribe` check, 403) |
-| `jenny.streams.events` | `{event}` | counter | as open | as open; one per event sent to a client |
+| `jenny.streams.open` | `{stream}` | up-down counter | `jenny.stream.protocol`, `jenny.stream.route` | `sse` (built by #52), `websocket` (built by #53), `grpc` (built by #110: every server-streaming method of a service, not health's or reflection's); the route template the stream was declared on, mount path included (axum's `MatchedPath`), or for gRPC the method's path, `/<service>/<method>` |
+| `jenny.streams.opened` | `{stream}` | counter | as open | as open; counted once the subscribe check, the limits and the feed let it open (a plain gRPC server stream: once the limits let it open and its handler returned a stream) |
+| `jenny.streams.refused` | `{stream}` | counter | as open, `reason` | as open; `limit` (`server.streams.max_per_instance` or `max_per_principal`, answered 429 or `RESOURCE_EXHAUSTED`) or `forbidden` (the `subscribe` check, 403 or `PERMISSION_DENIED`) |
+| `jenny.streams.events` | `{event}` | counter | as open | as open; one per event sent to a client (over gRPC, one per message a server stream sends) |
 | `jenny.streams.messages` | `{message}` | counter | as open | as open; one per message received from a client (a WebSocket text frame, built by #53) |
 | `jenny.streams.dropped` | `{stream}` | counter | as open, `reason` | as open; `lagged` (its feed's queue filled), `scopes_stale` (the scope ancestry went stale) or `expired` (the credential expired); not counted when the client leaves or at shutdown |
 | `jenny.auth.failures` | `{request}` | counter | `reason` | `missing`, `malformed`, `untrusted_proxy`, `expired`, `bad_signature`, `unknown_key`, `revoked`, `revocation_stale`, `inactive` (an opaque token introspection refused), `unavailable` (introspection, or a `required` `userinfo`, could not be asked), `other` |
@@ -153,8 +153,8 @@ per call, named `<service>/<method>`, with `rpc.system`, `rpc.service`, `rpc.met
 `rpc.grpc.status_code` and `request_id` (ADR-021, as built by #18). On the shared
 listener a gRPC call gets that span instead of the HTTP request span, not both. Streams
 (ADR-022) are measured by `jenny_core::streams::StreamMetrics`, which every stream
-adapter records through: SSE as built by #52, WebSocket (`websocket`) by #53; gRPC
-streams add theirs when they land.
+adapter records through: SSE as built by #52, WebSocket (`websocket`) by #53, and gRPC
+by #110 (every server stream of a service, not health's or reflection's).
 
 ### Trace context across boundaries
 
@@ -297,4 +297,4 @@ telemetry:
 
 - Trace context on streams (ADR-022) and outbound HTTP clients.
 - TLS to an OTLP collector over gRPC.
-- Stream metrics for gRPC (#110) streams (ADR-022), exemplars.
+- Exemplars.

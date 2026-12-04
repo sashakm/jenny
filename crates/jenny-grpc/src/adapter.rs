@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use jenny_core::domain::Urn;
 use jenny_core::proto::{ProtoContract, ServiceDescriptor};
+use jenny_core::streams::StreamLimits;
 
 use crate::routes::{GrpcRoutes, Method};
 use crate::security::{Authentication, Authorization};
@@ -44,6 +45,7 @@ pub struct GrpcAdapter {
     authentication: Option<Authentication>,
     authorization: Option<Authorization>,
     max_message_size: Option<usize>,
+    stream_limits: Option<StreamLimits>,
 }
 
 /// One mounted service: what the router dispatches to.
@@ -63,6 +65,7 @@ impl GrpcAdapter {
             authentication: None,
             authorization: None,
             max_message_size: None,
+            stream_limits: None,
         })
     }
 
@@ -89,7 +92,10 @@ impl GrpcAdapter {
                 self.urn.name()
             );
         }
-        let (descriptor, methods) = service.into_parts();
+        let (descriptor, methods, refused) = service.into_parts();
+        if let Some(refused) = refused {
+            anyhow::bail!("the gRPC service `{}`: {refused}", descriptor.name);
+        }
         let package = descriptor.package().to_string();
         let Some(contract) = self.contracts.remove(&package) else {
             anyhow::bail!(
@@ -140,6 +146,21 @@ impl GrpcAdapter {
         self.max_message_size
     }
 
+    /// The open-stream limits every server-streaming method of this adapter counts
+    /// against: `jenny-server` hands over the same [`StreamLimits`] its REST streams use
+    /// (`server.streams`) unless code set them here first. Without any, plain server
+    /// streams are unlimited, and event streams and live resources use
+    /// [`StreamRuntime::shared_default`](jenny_core::streams::StreamRuntime::shared_default)'s.
+    pub fn stream_limits(mut self, limits: StreamLimits) -> Self {
+        self.stream_limits = Some(limits);
+        self
+    }
+
+    /// The limits set with [`stream_limits`](Self::stream_limits), if any.
+    pub fn configured_stream_limits(&self) -> Option<&StreamLimits> {
+        self.stream_limits.as_ref()
+    }
+
     pub fn urn(&self) -> &Urn {
         &self.urn
     }
@@ -172,13 +193,20 @@ impl GrpcAdapter {
         self.authorization.is_some()
     }
 
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        Vec<MountedService>,
-        Option<Authentication>,
-        Option<Authorization>,
-    ) {
-        (self.services, self.authentication, self.authorization)
+    pub(crate) fn into_parts(self) -> Parts {
+        Parts {
+            services: self.services,
+            authentication: self.authentication,
+            authorization: self.authorization,
+            stream_limits: self.stream_limits,
+        }
     }
+}
+
+/// What the router takes from an adapter.
+pub(crate) struct Parts {
+    pub(crate) services: Vec<MountedService>,
+    pub(crate) authentication: Option<Authentication>,
+    pub(crate) authorization: Option<Authorization>,
+    pub(crate) stream_limits: Option<StreamLimits>,
 }

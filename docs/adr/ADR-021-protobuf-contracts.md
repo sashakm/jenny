@@ -451,7 +451,11 @@ features (its `server`, `codec` and `client` modules need none), `tonic-prost` a
   `Internal` logs `report()` and sends `internal error`. Request messages are validated
   before the handler.
 - **Server streams** end with `UNAVAILABLE` when the router's stop signal turns, and at
-  their first error.
+  their first error. Since #110 (ADR-022, Decisions 7 and 10) a service's server stream
+  also ends with `UNAUTHENTICATED` at its credential's expiry, and is refused with
+  `RESOURCE_EXHAUSTED` past the stream limits it shares with the other streams; health's
+  and reflection's are not. A live resource's `Watch` is now declared with
+  `GrpcRoutes::live`, an event stream with `GrpcRoutes::events`.
 - **Health** (`GrpcHealth`): `Check` and `Watch` over a readiness closure;
   `jenny-server` gives it `HealthRegistry::is_ready`, what the `probes` group's `ready`
   answers, so it is `NOT_SERVING` once shutdown begins. An empty name, the health service
@@ -562,7 +566,6 @@ features (its `server`, `codec` and `client` modules need none), `tonic-prost` a
 - Proto-first outbound clients (*Where proto-first still applies*).
 - Protobuf in `jenny-client` (ADR-028).
 - `Problem` bodies in protobuf: failures stay `application/problem+json`.
-- Ending server streams when a credential expires (ADR-022, Decisions 7: #110).
 - Compression of gRPC messages.
 - `grpc-timeout`: tonic's transport enforces a call's deadline, and jenny uses only its
   server-side codec, so a deadline the client sends is not applied on the server.

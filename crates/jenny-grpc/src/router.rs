@@ -16,6 +16,7 @@ use jenny_core::credentials::{self, Connection, ForwardedClientCertificates, MIS
 use jenny_core::domain::{ClientCertificate, Urn};
 use jenny_core::metrics::{Histogram, framework};
 use jenny_core::port::Context;
+use jenny_core::streams::StreamLimits;
 use tokio::sync::watch;
 use tonic::Status;
 use tracing::{Instrument as _, Span};
@@ -54,6 +55,7 @@ enum Target {
         authentication: Option<Authentication>,
         authorization: Option<Authorization>,
         limit: usize,
+        stream_limits: Option<StreamLimits>,
     },
     /// Health or reflection: no credentials, not measured.
     Framework {
@@ -112,7 +114,12 @@ impl GrpcRouter {
         let limit = adapter
             .configured_max_message_size()
             .unwrap_or(max_message_size);
-        let (services, authentication, authorization) = adapter.into_parts();
+        let crate::adapter::Parts {
+            services,
+            authentication,
+            authorization,
+            stream_limits,
+        } = adapter.into_parts();
         for service in services {
             self.claim(&service.descriptor.name)?;
             self.inner_mut().services.insert(
@@ -123,6 +130,7 @@ impl GrpcRouter {
                     authentication: authentication.clone(),
                     authorization: authorization.clone(),
                     limit,
+                    stream_limits: stream_limits.clone(),
                 },
             );
         }
@@ -281,6 +289,7 @@ impl Inner {
             None => Status::unimplemented(format!("no service answers `{path}`")).into_http(),
             Some(Target::Framework { methods, .. }) => match methods.get(method) {
                 Some(handler) => {
+                    let seed = context.seed();
                     handler
                         .call(
                             (),
@@ -289,6 +298,10 @@ impl Inner {
                                 context,
                                 limit: 64 * 1024,
                                 stopping: self.stopping.clone(),
+                                limits: None,
+                                resource: None,
+                                path: path.to_string(),
+                                seed,
                             },
                         )
                         .await
@@ -301,6 +314,7 @@ impl Inner {
                 authentication,
                 authorization,
                 limit,
+                stream_limits,
             }) => {
                 let handler = methods.get(method);
                 let (parts, body) = request.into_parts();
@@ -318,6 +332,7 @@ impl Inner {
                     Err(status) => return status.into_http(),
                 };
                 let request = GrpcRequest::from_parts(parts, body);
+                let seed = context.seed();
                 let Some(handler) = handler else {
                     return Status::unimplemented(format!("no method answers `{path}`"))
                         .into_http();
@@ -330,6 +345,10 @@ impl Inner {
                             context,
                             limit: *limit,
                             stopping: self.stopping.clone(),
+                            limits: stream_limits.clone(),
+                            resource: Some(resource.clone()),
+                            path: path.to_string(),
+                            seed,
                         },
                     )
                     .await
