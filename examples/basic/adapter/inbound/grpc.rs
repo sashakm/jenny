@@ -14,12 +14,27 @@
 //! mismatch is `FAILED_PRECONDITION`. A listing carries REST's filter syntax in string
 //! fields, read by the same parser (`jenny::grpc::listing`).
 //!
+//! With the `streams` feature, the notes' streams as server-streaming methods (ADR-022),
+//! the same ones as the REST adapter's: `WatchEvents`, a note's events, and `Watch`, a
+//! live note's patches from the version a client read on. Their messages are jenny's
+//! (`jenny::grpc::streams`), registered into this package. Each opens through the gate
+//! (the method, as for any call), then Cedar's `subscribe` on the note, which
+//! `policies/notes.cedar`'s `stream-followers` grants a `Writer` in `Scope::"notes"`; it
+//! ends at the credential's expiry and counts against `server.streams`' limits with the
+//! SSE streams.
+//!
 //! Try it with `grpcurl` once `server.endpoints.grpc_reflection.enabled` is on:
 //!
 //! ```sh
 //! grpcurl -plaintext localhost:8000 list
 //! grpcurl -plaintext -d '{"title": "Shopping"}' localhost:8000 notes.v1.Notes/Create
 //! grpcurl -plaintext -d '{"filter": ["title:contains:Shop"]}' localhost:8000 notes.v1.Notes/List
+//! # with `security` and `streams`, as the `$WRITER` key minted in main.rs's streams
+//! # section: a note's events, and its patches from version 1 on
+//! grpcurl -plaintext -H "authorization: ApiKey $WRITER" -d "{\"resource\": \"$ID\"}" \
+//!   localhost:8000 notes.v1.Notes/WatchEvents
+//! grpcurl -plaintext -H "authorization: ApiKey $WRITER" -d "{\"id\": \"$ID\", \"since\": 1}" \
+//!   localhost:8000 notes.v1.Notes/Watch
 //! ```
 
 use jenny::grpc::{GrpcResult, GrpcRoutes, State};
@@ -137,27 +152,82 @@ async fn list(State(notes): State<Notes>, cx: Context, request: ListNotes) -> Gr
 }
 
 /// The notes service's methods, before they are given the use cases. Its messages are
-/// registered in [`contract`].
-pub fn methods() -> GrpcRoutes<Notes> {
-    GrpcRoutes::service("notes.v1.Notes")
+/// registered in [`contract`]. With `streams`, `notes` and `feed` are what its streams
+/// read and follow.
+pub fn methods(
+    #[cfg(feature = "streams")] notes: &Notes,
+    #[cfg(feature = "streams")] feed: std::sync::Arc<dyn jenny::port::EventFeed>,
+) -> GrpcRoutes<Notes> {
+    let methods = GrpcRoutes::service("notes.v1.Notes")
         .describe("Notes over gRPC: the use cases the REST routes call.")
         .unary("Get", get)
         .unary("Create", create)
         .unary("Update", update)
-        .unary("List", list)
+        .unary("List", list);
+    #[cfg(feature = "streams")]
+    let methods = streams::methods(methods, notes, feed);
+    methods
 }
 
 /// The notes service, ready to mount.
-pub fn service(notes: Notes) -> GrpcRoutes {
-    methods().with_state(notes)
+pub fn service(
+    notes: Notes,
+    #[cfg(feature = "streams")] feed: std::sync::Arc<dyn jenny::port::EventFeed>,
+) -> GrpcRoutes {
+    methods(
+        #[cfg(feature = "streams")]
+        &notes,
+        #[cfg(feature = "streams")]
+        feed,
+    )
+    .with_state(notes)
 }
 
-/// The `notes.v1` package: the REST DTOs and gRPC's own messages. The adapter adds the
-/// service when it is mounted.
+/// The notes' streams, as the REST adapter declares them.
+#[cfg(feature = "streams")]
+mod streams {
+    use std::sync::Arc;
+
+    use jenny::Context;
+    use jenny::grpc::GrpcRoutes;
+    use jenny::port::EventFeed;
+    use jenny::streams::EventStream;
+
+    use crate::adapter::inbound::rest::streams::{NOTE_EVENTS, live, note};
+    use crate::application::Notes;
+
+    pub(super) fn methods(
+        methods: GrpcRoutes<Notes>,
+        notes: &Notes,
+        feed: Arc<dyn EventFeed>,
+    ) -> GrpcRoutes<Notes> {
+        let reader = notes.clone();
+        methods
+            // `Subscribe.resource` names the note; read through the use case, so a
+            // missing one is NOT_FOUND.
+            .events(
+                "WatchEvents",
+                EventStream::of(NOTE_EVENTS)
+                    .for_resource("id", move |id: String, cx: Context| {
+                        let notes = reader.clone();
+                        async move { note(&notes, id, cx).await }
+                    })
+                    .feed(feed.clone()),
+            )
+            // `WatchRequest.id` names the note, `since` the version the client read.
+            .live("Watch", live(notes, feed))
+    }
+}
+
+/// The `notes.v1` package: the REST DTOs, gRPC's own messages, and with `streams`
+/// jenny's stream messages. The adapter adds the service when it is mounted.
 pub fn contract() -> jenny::proto::ProtoContract {
-    crate::adapter::inbound::rest::contract()
+    let contract = crate::adapter::inbound::rest::contract()
         .message::<NoteRef>()
         .message::<VersionedNote>()
         .message::<UpdateNote>()
-        .message::<ListNotes>()
+        .message::<ListNotes>();
+    #[cfg(feature = "streams")]
+    let contract = jenny::grpc::streams::messages(contract);
+    contract
 }

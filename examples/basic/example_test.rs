@@ -660,6 +660,34 @@ mod grpc_client {
             let request: ListNotes = serde_json::from_value(json).unwrap();
             self.call("/notes.v1.Notes/List", request).await
         }
+
+        /// A server-streaming method's responses.
+        #[cfg(feature = "streams")]
+        pub async fn stream<Req, Resp>(
+            &mut self,
+            method: &'static str,
+            message: Req,
+        ) -> Result<tonic::Streaming<Resp>, tonic::Status>
+        where
+            Req: jenny::proto::Message + Send + Sync + 'static,
+            Resp: jenny::proto::Message + Default + Send + Sync + 'static,
+        {
+            let mut request = tonic::Request::new(message);
+            if let Some(key) = &self.key {
+                request
+                    .metadata_mut()
+                    .insert("authorization", key.parse().unwrap());
+            }
+            self.client.ready().await.unwrap();
+            self.client
+                .server_streaming(
+                    request,
+                    http::uri::PathAndQuery::from_static(method),
+                    tonic_prost::ProstCodec::default(),
+                )
+                .await
+                .map(tonic::Response::into_inner)
+        }
     }
 }
 
@@ -2151,6 +2179,178 @@ async fn a_writer_follows_a_notes_changes_as_server_sent_events() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With `streams` and `grpc`, the same streams as gRPC methods (ADR-022): a `Writer`
+/// follows a note's events (`WatchEvents`) and its patches (`Watch`), through the gate
+/// and `subscribe` like over SSE; a reader may not. Under the default environment prefix,
+/// so `just test-postgres` and `just test-nats` run it against their stores too.
+#[cfg(all(feature = "security", feature = "streams", feature = "grpc"))]
+#[tokio::test]
+async fn a_writer_follows_a_note_over_grpc() {
+    use jenny::grpc::streams::{
+        Change, StreamEvent, Subscribe, WatchRequest, change, stream_event, to_json,
+    };
+    use sha2::Digest;
+
+    let dir = std::env::temp_dir().join(format!("basic-example-grpc-streams-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = Uuid::new_v4().simple().to_string();
+    let hashed = |secret: &str| -> String {
+        sha2::Sha256::digest(secret.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let store = dir.join("api-keys.json");
+    std::fs::write(
+        &store,
+        json!({
+            hashed("writer-secret"): { "id": format!("writer-{run}"), "roles": ["Writer"] },
+            hashed("reader-secret"): { "id": format!("reader-{run}"), "email": "reader@example.com" },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let policies = policies_section();
+    let config = dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "service_name: basic-example\n\
+             security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
+             {policies}\
+             applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
+            env!("CARGO_MANIFEST_DIR"),
+            store.display()
+        ),
+    )
+    .unwrap();
+    let args = ServerArgs {
+        address: Some("127.0.0.1:0".to_string()),
+        config_path: Some(config.display().to_string()),
+        ..Default::default()
+    };
+    let source = ConfigSource::load(&args).unwrap();
+    let server_config = source.server_config(&args).unwrap();
+    let server = JennyServer::from_config(server_config, source, jenny::service!()).unwrap();
+    let parts = crate::build(server).unwrap().bind().await.unwrap();
+    let addr = parts.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let handle = parts.handle();
+    let serving = tokio::spawn(parts.serve());
+    let client = Client::new();
+    let as_writer =
+        |request: reqwest::RequestBuilder| request.header("authorization", "ApiKey writer-secret");
+    let created = as_writer(client.post(format!("{base}/api/notes")))
+        .json(&json!({ "title": "Followed over gRPC" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let id = created.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let edit = |title: &str| {
+        let request = as_writer(client.put(format!("{base}/api/notes/{id}")))
+            .json(&json!({ "title": title }));
+        async move {
+            assert_eq!(
+                request.send().await.unwrap().status(),
+                StatusCode::NO_CONTENT
+            );
+        }
+    };
+    async fn next<T>(message: impl Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(10), message)
+            .await
+            .expect("a message within 10 s")
+    }
+
+    let mut writer = grpc_client::Notes::connect(addr, Some("writer-secret")).await;
+    let subscribe = Subscribe {
+        resource: id.clone(),
+        ..Default::default()
+    };
+    let mut events = writer
+        .stream::<_, StreamEvent>("/notes.v1.Notes/WatchEvents", subscribe.clone())
+        .await
+        .unwrap();
+    // The copy a live note's patches apply to, and the version it was read at.
+    let read = as_writer(client.get(format!("{base}/api/notes/{id}")))
+        .send()
+        .await
+        .unwrap();
+    let since: u64 = read.headers()["etag"]
+        .to_str()
+        .unwrap()
+        .trim_matches('"')
+        .parse()
+        .unwrap();
+    let mut copy: Value = read.json().await.unwrap();
+    let mut changes = writer
+        .stream::<_, Change>(
+            "/notes.v1.Notes/Watch",
+            WatchRequest {
+                id: id.clone(),
+                since,
+            },
+        )
+        .await
+        .unwrap();
+
+    edit("Followed over gRPC, edited").await;
+    match next(events.message()).await.unwrap().unwrap().kind {
+        Some(stream_event::Kind::Event(event)) => {
+            assert_eq!(event.name, "note.updated");
+            assert_eq!(event.resource, id);
+            assert_eq!(event.scopes, ["notes"]);
+            assert_eq!(to_json(event.payload.as_ref().unwrap())["id"], id.as_str());
+        }
+        other => panic!("not an event: {other:?}"),
+    }
+    match next(changes.message()).await.unwrap().unwrap().kind {
+        Some(change::Kind::Patch(patch)) => {
+            assert_eq!(patch.version, since + 1);
+            let operations = Value::Array(patch.operations.iter().map(to_json).collect());
+            let operations: json_patch::Patch = serde_json::from_value(operations).unwrap();
+            json_patch::patch(&mut copy, &operations).unwrap();
+        }
+        other => panic!("not a patch: {other:?}"),
+    }
+    let now = as_writer(client.get(format!("{base}/api/notes/{id}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(copy, now.json::<Value>().await.unwrap());
+
+    // A reader may `Get` the note over gRPC, and follow nothing; a missing note is
+    // NOT_FOUND.
+    let mut reader = grpc_client::Notes::connect(addr, Some("reader-secret")).await;
+    reader.get(id.parse().unwrap()).await.unwrap();
+    let refused = reader
+        .stream::<_, StreamEvent>("/notes.v1.Notes/WatchEvents", subscribe)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::PermissionDenied);
+    let missing = writer
+        .stream::<_, Change>(
+            "/notes.v1.Notes/Watch",
+            WatchRequest {
+                id: Uuid::new_v4().to_string(),
+                since: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code(), tonic::Code::NotFound);
+
+    // Open streams do not hold the shutdown: they end when the listeners close.
+    handle.shutdown();
+    serving.await.unwrap().unwrap();
+    drop((events, changes));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// With `websocket`, a note's socket (ADR-022): the handshake passes the gate and
 /// `subscribe` like the note's SSE stream, its events arrive as text frames, and a rename
 /// sent on it goes through the `rename` use case, which authorizes each message itself.
@@ -2345,36 +2545,76 @@ where
 /// render now, and lists what would break clients. After a deliberate change, rerun it
 /// with `UPDATE_PROTO=1` to rewrite the file, and commit both together;
 /// `cargo jenny proto` does the same in a generated project.
-#[cfg(feature = "grpc")]
+///
+/// The committed file holds the streaming methods, so it is compared whole only with
+/// `streams` too.
+#[cfg(all(feature = "grpc", feature = "streams"))]
 #[test]
 fn the_committed_notes_contract_is_current() {
     use crate::adapter::inbound::grpc;
 
     grpc::contract()
-        .service(grpc::methods().descriptor().clone())
-        .assert_committed(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/basic/proto/notes.v1.proto"
-        ));
+        .service(notes_service().descriptor().clone())
+        .assert_committed(NOTES_PROTO);
 }
 
-/// Without `grpc` the service and its own messages are not built, so the REST messages
-/// are checked one by one against the committed file.
-#[cfg(all(feature = "protobuf", not(feature = "grpc")))]
+#[cfg(feature = "protobuf")]
+const NOTES_PROTO: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/basic/proto/notes.v1.proto"
+);
+
+/// The gRPC service with its streams, over memory stores: only its descriptor is used.
+#[cfg(all(feature = "grpc", feature = "streams"))]
+fn notes_service() -> jenny::grpc::GrpcRoutes<crate::application::Notes> {
+    use jenny::domain::ValueKind;
+    use jenny::memory::{Memory, MemoryBlobs, MemoryFeed};
+    use jenny::port::Events;
+
+    use std::sync::Arc;
+
+    let feed = Arc::new(MemoryFeed::new());
+    let notes = crate::application::Notes::new(
+        Arc::new(
+            Memory::<crate::domain::model::Note>::new().queryable([("title", ValueKind::Text)]),
+        ),
+        Arc::new(MemoryBlobs::new()),
+        Arc::new(crate::adapter::outbound::links::MemoryLinks::default()),
+        Events::new(feed.clone()),
+    );
+    crate::adapter::inbound::grpc::methods(&notes, feed)
+}
+
+/// Without `grpc` the service and its own messages are not built, and without `streams`
+/// its streaming methods and jenny's stream messages, so what is built is checked block
+/// by block against the committed file.
+#[cfg(all(feature = "protobuf", not(all(feature = "grpc", feature = "streams"))))]
 #[test]
-fn the_committed_notes_contract_holds_the_rest_messages() {
-    let committed = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/basic/proto/notes.v1.proto"
-    ))
-    .unwrap()
-    .replace("\r\n", "\n");
+fn the_committed_notes_contract_holds_what_is_built() {
+    let committed = std::fs::read_to_string(NOTES_PROTO)
+        .unwrap()
+        .replace("\r\n", "\n");
+    #[cfg(feature = "grpc")]
+    let rendered = crate::adapter::inbound::grpc::contract().render();
+    #[cfg(not(feature = "grpc"))]
     let rendered = crate::adapter::inbound::rest::contract().render();
     for block in rendered
         .split("\n\n")
         .filter(|block| block.contains("message "))
     {
         assert!(committed.contains(block), "not in notes.v1.proto:\n{block}");
+    }
+    #[cfg(feature = "grpc")]
+    for method in crate::adapter::inbound::grpc::methods()
+        .descriptor()
+        .methods
+        .iter()
+    {
+        let declared = format!("  rpc {}(", method.name);
+        assert!(
+            committed.contains(&declared),
+            "not in notes.v1.proto: {declared}"
+        );
     }
 }
 

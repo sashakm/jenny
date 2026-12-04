@@ -424,9 +424,10 @@ mod socket {
     }
 }
 
-/// The event streams (see the module documentation).
+/// The event streams (see the module documentation); the gRPC adapter serves the same
+/// ones.
 #[cfg(feature = "streams")]
-mod streams {
+pub(crate) mod streams {
     use std::sync::Arc;
 
     use jenny::port::EventFeed;
@@ -441,7 +442,7 @@ mod streams {
 
     /// What a note's own stream carries. Only these ever reach the feed: nothing a
     /// client sends names a kind.
-    pub(super) const NOTE_EVENTS: [&str; 2] = ["note.updated", "note.archived"];
+    pub(crate) const NOTE_EVENTS: [&str; 2] = ["note.updated", "note.archived"];
     /// What a scope's stream carries: its notes' creation too.
     const SCOPE_EVENTS: [&str; 3] = ["note.created", "note.updated", "note.archived"];
 
@@ -472,7 +473,7 @@ mod streams {
 
     /// A live note: its `note.updated` patches, from the version a client read on. The
     /// note's `edit` and `rename` announce them (`announcing_changes`).
-    fn live(notes: &Notes, feed: Arc<dyn EventFeed>) -> LiveResource<Note> {
+    pub(crate) fn live(notes: &Notes, feed: Arc<dyn EventFeed>) -> LiveResource<Note> {
         let notes = notes.clone();
         LiveResource::<Note>::of("id", move |id: NoteId, cx: Context| {
             let notes = notes.clone();
@@ -488,7 +489,7 @@ mod streams {
 
     /// The note as Cedar sees it, read through the use case: `Note::"<id>"`, in its scope.
     /// Its id is the one its events carry as their resource, so the stream follows them.
-    pub(super) async fn note(notes: &Notes, id: String, cx: Context) -> DomainResult<Resource> {
+    pub(crate) async fn note(notes: &Notes, id: String, cx: Context) -> DomainResult<Resource> {
         let id = Uuid::parse_str(&id).map_err(|_| DomainError::not_found())?;
         let note = notes.fetch(NoteId::from_uuid(id), &cx).await?;
         Ok(Resource::new("Note", note.id()).within(Resource::new("Scope", note.scope())))

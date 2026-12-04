@@ -4,9 +4,35 @@ syntax = "proto3";
 
 package notes.v1;
 
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// One message of a live resource.
+message Change {
+  oneof kind {
+    Patch patch = 1 [json_name = "patch"];
+    Reset reset = 2 [json_name = "reset"];
+  }
+}
+
 // The id of what was created: a message, since protobuf has no top-level scalars.
 message Created {
   string id = 1 [json_name = "id"];
+}
+
+// An event, as it was published.
+message Event {
+  // The envelope's id.
+  string id = 1 [json_name = "id"];
+  // Such as `note.updated`.
+  string name = 2 [json_name = "name"];
+  // The resource it is about, empty when none.
+  string resource = 3 [json_name = "resource"];
+  // The scopes it is in.
+  repeated string scopes = 4 [json_name = "scopes"];
+  google.protobuf.Timestamp occurred_at = 5 [json_name = "occurred_at"];
+  // The event's JSON payload.
+  google.protobuf.Value payload = 6 [json_name = "payload"];
 }
 
 // The notes a note refers to, and the notes that refer to it.
@@ -51,6 +77,37 @@ message NoteResponse {
   bool archived = 4 [json_name = "archived"];
 }
 
+// The RFC 6902 operations that turn the previous version into `version`.
+message Patch {
+  uint64 version = 1 [json_name = "version"];
+  // Each a JSON object, `{ "op", "path", … }`, applied in order.
+  repeated google.protobuf.Value operations = 2 [json_name = "operations"];
+}
+
+// The client's copy cannot be brought up to date: it re-reads.
+message Reset {
+  // For a live resource, the version to re-read at least; 0 on an event stream.
+  uint64 version = 1 [json_name = "version"];
+}
+
+// One message of an event stream.
+message StreamEvent {
+  oneof kind {
+    Event event = 1 [json_name = "event"];
+    Reset reset = 2 [json_name = "reset"];
+  }
+}
+
+// What an event stream is asked for.
+message Subscribe {
+  // The resource's id, for a stream of one resource's events.
+  string resource = 1 [json_name = "resource"];
+  // The scope's id, for a stream of the events within a scope and those below it.
+  string scope = 2 [json_name = "scope"];
+  // The last event id the client saw, when it reconnects: a Reset comes first.
+  string last_event_id = 3 [json_name = "last_event_id"];
+}
+
 // A note's new contents, written only while the note is still at `expected_version`
 // when that is set: gRPC's `If-Match`.
 message UpdateNote {
@@ -68,10 +125,21 @@ message VersionedNote {
   uint64 version = 2 [json_name = "version"];
 }
 
+// What a live resource is asked for.
+message WatchRequest {
+  // The resource's id.
+  string id = 1 [json_name = "id"];
+  // The version the client read, 0 for none: anything else than the current one
+  // gets a Reset first.
+  uint64 since = 2 [json_name = "since"];
+}
+
 // Notes over gRPC: the use cases the REST routes call.
 service Notes {
   rpc Create(NoteRequest) returns (Created);
   rpc Get(NoteRef) returns (VersionedNote);
   rpc List(ListNotes) returns (NoteList);
   rpc Update(UpdateNote) returns (VersionedNote);
+  rpc Watch(WatchRequest) returns (stream Change);
+  rpc WatchEvents(Subscribe) returns (stream StreamEvent);
 }
