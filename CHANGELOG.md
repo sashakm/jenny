@@ -1,0 +1,83 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+## [0.1.0](https://github.com/sashakm/jenny/releases/tag/v0.1.0) - 2026-12-04
+
+### 🚀 Features
+
+- Agent files and cli
+- [**breaking**] Replace RBAC with Cedar and fix the review findings
+- [**breaking**] Versioned stores, serde aggregates and observed use cases
+- [**breaking**] JSON Patch mode and conditional requests
+- [**breaking**] Postgres document store and a runtime-managed pool
+- Postgres table store over a table of your own
+- [**breaking**] Raise events with the write, and a Postgres outbox
+- NATS JetStream key-value store
+- Object storage behind a Blobs port, over S3 and compatibles
+- Apache AGE graphs in the same Postgres, behind a `graph` feature
+- *(messaging)* [**breaking**] Authenticate to NATS with mTLS, .creds, NKeys, passwords and tokens
+- *(server)* [**breaking**] Take the service identity from jenny::service!() and top-level config
+- *(core)* Add PrincipalKind and system principals
+- *(server)* [**breaking**] Return enriched Events from JennyServer::events()
+- *(server)* [**breaking**] A dedicated management listener and per-group framework endpoints (ADR-020) ([#37](https://github.com/sashakm/jenny/pull/37))
+- *(core)* Leases, so a scheduled task runs once per slot across replicas ([#48](https://github.com/sashakm/jenny/pull/48))
+- Jenny::metrics and framework instrumentation (ADR-026, 1/3) ([#49](https://github.com/sashakm/jenny/pull/49))
+- W3C trace context across REST, the outbox and consumers (ADR-026, 2/3) ([#55](https://github.com/sashakm/jenny/pull/55))
+- *(server)* [**breaking**] Log modes per sink, OTLP over HTTP, sampling; telemetry-loki removed (ADR-026, 3/3) ([#60](https://github.com/sashakm/jenny/pull/60))
+- *(security)* [**breaking**] A key-algorithm policy for JWKS and tokens (ADR-023, 1/5) ([#65](https://github.com/sashakm/jenny/pull/65))
+- *(security)* [**breaking**] Signed API keys, minted by an endpoint and a keys mint subcommand (ADR-023, 2/5) ([#66](https://github.com/sashakm/jenny/pull/66))
+- *(security)* [**breaking**] Signed-key revocation by jti, backed by a store (ADR-023, 3/5) ([#67](https://github.com/sashakm/jenny/pull/67))
+- *(server)* [**breaking**] Terminate TLS and authenticate client certificates (ADR-023, 4/5) ([#68](https://github.com/sashakm/jenny/pull/68))
+- *(rest)* [**breaking**] Accept forwarded client certificates from trusted proxies (ADR-023, 5/5) ([#70](https://github.com/sashakm/jenny/pull/70))
+- *(cli)* A Containerfile with cargo-chef, a hardened runtime and a dev stage (ADR-027, 1/6) ([#72](https://github.com/sashakm/jenny/pull/72))
+- *(cli)* Run the service in containers with cargo jenny dev (ADR-034, 2/6) ([#73](https://github.com/sashakm/jenny/pull/73))
+- *(cli)* A step-ca dev PKI with TLS to NATS and Postgres (ADR-034, 3/6) ([#74](https://github.com/sashakm/jenny/pull/74))
+- *(cli)* Dev identity providers: Keycloak, Zitadel, Dex (ADR-034, 4/6) ([#76](https://github.com/sashakm/jenny/pull/76))
+- *(cli)* A Helm chart for the service with cert-manager integration (ADR-027, 5/6) ([#77](https://github.com/sashakm/jenny/pull/77))
+- *(cli)* TLS on the service listeners in dev and in the chart (ADR-027/034, 6/6) ([#78](https://github.com/sashakm/jenny/pull/78))
+- *(security)* [**breaking**] An identity attribute schema over token claims, a claimed namespace and a generated Cedar User type (ADR-024, 1/4) ([#80](https://github.com/sashakm/jenny/pull/80))
+- *(core)* [**breaking**] Stored profiles through a Profiles port, with a self-service endpoint (ADR-024, 2/4) ([#81](https://github.com/sashakm/jenny/pull/81))
+- *(security)* [**breaking**] Enrich from userinfo and introspect opaque tokens, with timeouts and failure caching (ADR-024, 3/4) ([#82](https://github.com/sashakm/jenny/pull/82))
+- *(security)* [**breaking**] Certificate sources and per-attribute re-reading for API keys (ADR-024, 4/4) ([#84](https://github.com/sashakm/jenny/pull/84))
+- *(security)* [**breaking**] Reload Cedar policies without a restart, from a policy source, swapped atomically (ADR-025, 1/4) ([#88](https://github.com/sashakm/jenny/pull/88))
+- *(core)* [**breaking**] Scopes and memberships on a Store, seen by Cedar as entity parents (ADR-025, 2/4) ([#98](https://github.com/sashakm/jenny/pull/98))
+- *(security)* Delegation through Cedar templates, linked within a scope (ADR-025, 3/4) ([#101](https://github.com/sashakm/jenny/pull/101))
+- *(core)* Merge one scope into another, refused while policies name it (ADR-025, 4/4) ([#102](https://github.com/sashakm/jenny/pull/102))
+- *(macros)* Protobuf contracts from #[derive(Dto)], a rendered .proto and a breaking-change check (ADR-021, 1/3) ([#105](https://github.com/sashakm/jenny/pull/105))
+- *(rest)* [**breaking**] One body extractor and responder for JSON and binary protobuf ([#107](https://github.com/sashakm/jenny/pull/107))
+- *(grpc)* [**breaking**] A jenny-grpc driving adapter, cargo jenny proto and a grpc scaffold option (ADR-021, 3/3) ([#108](https://github.com/sashakm/jenny/pull/108))
+- An EventFeed port, event resources and scopes, scope ancestry and credential expiry (ADR-022, 1/6) ([#112](https://github.com/sashakm/jenny/pull/112))
+- *(server)* [**breaking**] A per-replica NATS source for the stream hub, server.streams.source (ADR-022, 2/6) ([#113](https://github.com/sashakm/jenny/pull/113))
+- *(rest)* Server-sent event streams with a subscribe check and the shared stream runtime (ADR-022, 3/6) ([#115](https://github.com/sashakm/jenny/pull/115))
+- *(rest)* WebSocket routes authorized at the handshake (ADR-022, 4/6) ([#116](https://github.com/sashakm/jenny/pull/116))
+- *(rest)* Live resources, patches from a version on, over SSE (ADR-022, 5/6) ([#117](https://github.com/sashakm/jenny/pull/117))
+- *(grpc)* Stream runtime, event streams and live resources over gRPC (ADR-022, 6/6) ([#118](https://github.com/sashakm/jenny/pull/118))
+- *(core)* [**breaking**] An authorizer can answer "unavailable", and stale scopes become 503 with Retry-After ([#121](https://github.com/sashakm/jenny/pull/121))
+- *(core)* [**breaking**] Finish the unavailable answer: bus retries, WebSocket retry_after, authentication 503 ([#123](https://github.com/sashakm/jenny/pull/123))
+- *(security)* [**breaking**] Certificate principals are their own Cedar entity type, and cannot mint keys ([#124](https://github.com/sashakm/jenny/pull/124))
+
+### 🐛 Bug Fixes
+
+- *(objects)* Say that S3 conditional writes are on by default, and make a missing key stale everywhere
+- *(objects)* Conditional writes over S3 are off until a service turns them on
+
+### 📚 Documentation
+
+- Bring README, ADRs and rustdoc in line with stores and JSON Patch
+- Bring README, ADRs and rustdoc in line with the Postgres stores and outbox
+- Bring README, ADRs and examples in line with the NATS key-value store
+- Bring the docs in line with object storage and AGE graphs
+- *(adr)* Propose the day-2 roadmap as ADR-020 to ADR-030
+- *(adr)* Propose NATS authentication and event envelope enrichment
+- *(adr)* Accept ADR-032, add ADR-033, describe inbound dispatch in ADR-006
+- Bring the ADRs, README and crate docs in line with inbound dispatch
+- *(adr)* Accept ADR-027 and add ADR-034, a container-based dev environment ([#71](https://github.com/sashakm/jenny/pull/71))
+- *(adr)* Accept ADR-024, identity attributes, with its decisions ([#79](https://github.com/sashakm/jenny/pull/79))
+- *(adr)* Accept ADR-025, scopes and delegated policies, with its decisions ([#86](https://github.com/sashakm/jenny/pull/86))
+- *(adr)* Accept ADR-021, protobuf contracts and gRPC, with its decisions ([#104](https://github.com/sashakm/jenny/pull/104))
+- *(adr)* Accept ADR-022, streaming with SSE, WebSocket and gRPC, with its decisions ([#111](https://github.com/sashakm/jenny/pull/111))
+
+### ⚙️ Miscellaneous Tasks
+
+- Initial commit
