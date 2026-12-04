@@ -108,6 +108,11 @@ impl SocketHandler<Say> for Echo {
         match say.text.as_str() {
             "conflict" => Err(DomainError::conflict("the note moved on")),
             "boom" => Err(DomainError::internal("db-primary.internal refused")),
+            "forbidden" => Err(DomainError::forbidden("not ada's note")),
+            "unavailable" => Err(DomainError::unavailable(
+                "scopes stale at db-7",
+                std::time::Duration::from_millis(2_500),
+            )),
             "ack, then conflict" => {
                 out.send(&json!({ "ack": true })).await?;
                 Err(DomainError::conflict("after the ack"))
@@ -410,6 +415,21 @@ async fn a_failed_message_is_answered_and_the_connection_stays_open() {
     let answer = text(&mut ws).await;
     assert_eq!(answer["error"]["status"], 500, "{answer}");
     assert!(answer["error"].get("detail").is_none(), "{answer}");
+    assert!(answer.get("retry_after").is_none(), "{answer}");
+
+    // A frame has no headers: a 503's `Retry-After` is in the frame, rounded up.
+    say(&mut ws, "unavailable").await;
+    let answer = text(&mut ws).await;
+    assert_eq!(answer["error"]["status"], 503, "{answer}");
+    assert_eq!(answer["retry_after"], 3, "{answer}");
+    assert!(answer["error"].get("detail").is_none(), "{answer}");
+    assert!(answer["error"].get("retry_after").is_none(), "{answer}");
+
+    // A final refusal has nothing to retry.
+    say(&mut ws, "forbidden").await;
+    let answer = text(&mut ws).await;
+    assert_eq!(answer["error"]["status"], 403, "{answer}");
+    assert!(answer.get("retry_after").is_none(), "{answer}");
 
     // A message that does not decode.
     ws.send(Message::text(r#"{"title": 1}"#)).await.unwrap();

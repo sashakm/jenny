@@ -830,7 +830,8 @@ authorizes each one. The subprotocol is `jenny.json` (echoed when named, assumed
 when none is; a handshake naming only others gets 400). Events are text frames `{ "id",
 "event", "resource", "scopes", "occurred_at", "data" }`, `?last_event_id=` gets
 `{ "event": "reset" }` first, and a failed message is answered `{ "error": <problem> }`
-on a connection that stays open. The server pings every heartbeat and drops a client
+on a connection that stays open (with `"retry_after": <seconds>` beside it for a 503,
+the `Retry-After` a frame has no header for). The server pings every heartbeat and drops a client
 that answers nothing for two; it closes with 1001 at shutdown, 1008 at the credential's
 expiry, 1013 when the stream falls behind or the scopes go stale, 1011 if its feed
 ends while the server runs, and 1003 on a binary frame.

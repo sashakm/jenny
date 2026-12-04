@@ -103,7 +103,8 @@ pub struct Problem {
     #[serde(skip_serializing_if = "no_errors")]
     #[cfg_attr(feature = "openapi", schema(value_type = Vec<ProblemIssue>))]
     errors: Box<[ProblemIssue]>,
-    /// Sent as the `Retry-After` header, never in the body. Whole seconds, so that it
+    /// Sent as the `Retry-After` header, never in the body (a WebSocket error frame,
+    /// having no headers, carries it beside the problem as `retry_after`). Whole seconds, so that it
     /// fits beside `status` and `Problem` stays small.
     #[serde(skip)]
     retry_after: Option<NonZeroU32>,
