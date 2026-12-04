@@ -25,6 +25,7 @@
 //! | tracing | a `debug` span per call, continued from `traceparent`/`tracestate` |
 //! | metrics | `rpc.server.call.duration`, and REST's authentication refusal counters |
 //! | health, reflection | [`GrpcHealth`], [`GrpcReflection`]: ADR-020's `grpc_health` and `grpc_reflection` groups |
+//! | streams | every server stream ends at the credential's expiry (`UNAUTHENTICATED`) and, when the adapter has limits ([`GrpcAdapter::stream_limits`], which `jenny-server` hands over with `streams`), counts against them (`RESOURCE_EXHAUSTED`), recorded in `jenny.streams.*`; with `streams`, event streams and live resources ([`streams`]) |
 //!
 //! ### Versions
 //!
@@ -43,6 +44,8 @@ mod router;
 mod routes;
 pub mod security;
 mod status;
+#[cfg(feature = "streams")]
+pub mod streams;
 
 pub use adapter::GrpcAdapter;
 pub use health::GrpcHealth;

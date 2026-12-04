@@ -7,9 +7,12 @@ use std::task::{Context as TaskContext, Poll};
 
 use futures::future::BoxFuture;
 use futures::{Stream, StreamExt as _};
-use jenny_core::domain::Validate;
+use jenny_core::domain::{Urn, Validate};
 use jenny_core::port::Context;
 use jenny_core::proto::{MethodDescriptor, ProtoMessage, ServiceDescriptor};
+use jenny_core::streams::{
+    Dropped, OpenStream, Refusal, StreamLimits, StreamMetrics, StreamSlot, until_expiry,
+};
 use tokio::sync::watch;
 use tonic::Status;
 use tonic::server::Grpc;
@@ -31,13 +34,66 @@ pub(crate) type BoxStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Se
 pub struct State<S>(pub S);
 
 /// What one call hands its method: the request, the context the adapter built for it,
-/// the message size limit and the shutdown signal.
+/// the message size limit and the shutdown signal; for a service of the application,
+/// also the stream limits it shares, the resource it is mounted under and the method's
+/// path.
 pub(crate) struct Call {
     pub(crate) request: GrpcRequest,
     pub(crate) context: Context,
     pub(crate) limit: usize,
     pub(crate) stopping: watch::Receiver<bool>,
+    /// `None` for the framework's services, and for an adapter given none: its plain
+    /// server streams are then unlimited.
+    pub(crate) limits: Option<StreamLimits>,
+    /// The resource the service is mounted under; `None` for the framework's.
+    #[cfg_attr(not(feature = "streams"), allow(dead_code))]
+    pub(crate) resource: Option<Urn>,
+    /// `/<service>/<method>`, a declared method's: the metrics' route.
+    pub(crate) path: String,
+    /// Another context like `context`, for a read that takes one by value.
+    #[cfg_attr(not(feature = "streams"), allow(dead_code))]
+    pub(crate) contexts: Contexts,
 }
+
+/// Makes contexts like the one the gate built for a call: its request id, principal
+/// (with the credential's expiry) and authorizer. `Context` is not `Clone`; a stream's
+/// read takes one by value and is authorized again with it, as REST's does with a
+/// context of the same request.
+#[derive(Clone, Default)]
+pub(crate) struct Contexts {
+    request_id: uuid::Uuid,
+    principal: Option<jenny_core::domain::Principal>,
+    authorizer: Option<Arc<dyn jenny_core::port::outbound::Authorizer>>,
+}
+
+impl Contexts {
+    pub(crate) fn new(
+        request_id: uuid::Uuid,
+        principal: Option<jenny_core::domain::Principal>,
+        authorizer: Option<Arc<dyn jenny_core::port::outbound::Authorizer>>,
+    ) -> Self {
+        Self {
+            request_id,
+            principal,
+            authorizer,
+        }
+    }
+
+    #[cfg_attr(not(feature = "streams"), allow(dead_code))]
+    pub(crate) fn context(&self) -> Context {
+        let mut cx = Context::new().with_request_id(self.request_id);
+        if let Some(principal) = &self.principal {
+            cx = cx.with_principal(principal.clone());
+        }
+        if let Some(authorizer) = &self.authorizer {
+            cx = cx.with_authorizer(authorizer.clone());
+        }
+        cx
+    }
+}
+
+/// `jenny.stream.protocol`'s value for gRPC streams.
+pub(crate) const PROTOCOL: &str = "grpc";
 
 /// A method with its handler and codec, type-erased.
 pub(crate) trait Method<S>: Send + Sync {
@@ -95,6 +151,9 @@ pub(crate) trait Method<S>: Send + Sync {
 pub struct GrpcRoutes<S = ()> {
     descriptor: ServiceDescriptor,
     methods: Vec<(String, Arc<dyn Method<S>>)>,
+    /// Why a method was declared wrong (an event stream without a target, say):
+    /// mounting fails with it.
+    refused: Option<String>,
 }
 
 impl<S> GrpcRoutes<S>
@@ -107,6 +166,7 @@ where
         Self {
             descriptor: ServiceDescriptor::new(name),
             methods: Vec::new(),
+            refused: None,
         }
     }
 
@@ -132,8 +192,18 @@ where
     }
 
     /// A method answering a stream of responses to one request. The stream ends when
-    /// the handler's stream does, at its first error, or with `UNAVAILABLE` when the
-    /// server shuts down.
+    /// the handler's stream does, at its first error, with `UNAVAILABLE` when the
+    /// server shuts down, and with `UNAUTHENTICATED` (`credential expired`) at the
+    /// expiry of the credential it was opened with (ADR-022, decision 7).
+    ///
+    /// It counts against the stream limits the adapter shares with every other stream
+    /// of the server ([`GrpcAdapter::stream_limits`](crate::GrpcAdapter::stream_limits),
+    /// which `jenny-server` hands over from `server.streams`), holding a slot until it
+    /// ends; past a limit the call is `RESOURCE_EXHAUSTED` before the handler runs. A
+    /// call without a principal counts against the instance's limit only. Without
+    /// limits, its streams are unlimited. Each is recorded in the stream metrics
+    /// (`jenny.streams.*`, ADR-026) with `jenny.stream.protocol` = `grpc` and the
+    /// method's path as `jenny.stream.route`; every message sent is an event there.
     pub fn server_streaming<Req, Resp, F, Fut, St>(self, name: &str, handler: F) -> Self
     where
         Req: ProtoMessage + Validate + Send + 'static,
@@ -149,7 +219,7 @@ where
         )
     }
 
-    fn method<Req: ProtoMessage, Resp: ProtoMessage>(
+    pub(crate) fn method<Req: ProtoMessage, Resp: ProtoMessage>(
         mut self,
         name: &str,
         server_streaming: bool,
@@ -163,6 +233,67 @@ where
             server_streaming,
         });
         self.methods.push((name.to_string(), method));
+        self
+    }
+
+    /// An event stream as a server-streaming method `name`: request
+    /// [`Subscribe`](crate::streams::Subscribe), responses
+    /// [`StreamEvent`](crate::streams::StreamEvent), with the `streams` feature.
+    ///
+    /// The kinds, the target and the feed are the [`EventStream`](jenny_core::streams::EventStream)'s;
+    /// the target is read from the request message, after the gate: `resource` for
+    /// `for_resource` (the loader's id), `scope` for `within_scope`, neither for
+    /// `unscoped`. Then the `subscribe` check, the limits and the feed, as
+    /// [`streams`](crate::streams) describes. A stream declared wrong (no kinds, no
+    /// target or two, no feed) makes [`GrpcAdapter::mount`](crate::GrpcAdapter::mount)
+    /// fail. Register the messages with [`streams::messages`](crate::streams::messages).
+    #[cfg(feature = "streams")]
+    pub fn events(self, name: &str, stream: jenny_core::streams::EventStream) -> Self {
+        let refused = stream.validate().err();
+        let routes = self.method::<crate::streams::Subscribe, crate::streams::StreamEvent>(
+            name,
+            true,
+            Arc::new(crate::streams::Events { stream }),
+        );
+        match refused {
+            Some(why) => routes.refuse(name, why),
+            None => routes,
+        }
+    }
+
+    /// A live resource as a server-streaming method `name`: request
+    /// [`WatchRequest`](crate::streams::WatchRequest), responses
+    /// [`Change`](crate::streams::Change), with the `streams` feature.
+    ///
+    /// The resource is the request's `id`, read with the
+    /// [`LiveResource`](jenny_core::streams::LiveResource)'s read (its parameter name is
+    /// REST's and unused here); `since` is the version the client has. Then, as
+    /// `jenny_rest`'s `Routes::changes`: the `subscribe` check, the limits, the feed,
+    /// and the read again for the version the stream starts from. A live resource
+    /// declared wrong makes [`GrpcAdapter::mount`](crate::GrpcAdapter::mount) fail.
+    #[cfg(feature = "streams")]
+    pub fn live<A>(self, name: &str, live: jenny_core::streams::LiveResource<A>) -> Self
+    where
+        A: jenny_core::domain::Aggregate + 'static,
+    {
+        let refused = live.validate().err();
+        let routes = self.method::<crate::streams::WatchRequest, crate::streams::Change>(
+            name,
+            true,
+            Arc::new(crate::streams::Live { live }),
+        );
+        match refused {
+            Some(why) => routes.refuse(name, why),
+            None => routes,
+        }
+    }
+
+    /// Remember why `name` cannot be served, for [`GrpcAdapter::mount`](crate::GrpcAdapter::mount)
+    /// to report; the first reason wins.
+    #[cfg_attr(not(feature = "streams"), allow(dead_code))]
+    pub(crate) fn refuse(mut self, name: &str, why: impl std::fmt::Display) -> Self {
+        self.refused
+            .get_or_insert_with(|| format!("the method `{name}` cannot be served: {why}"));
         self
     }
 
@@ -182,6 +313,7 @@ where
                     (name, bound)
                 })
                 .collect(),
+            refused: self.refused,
         }
     }
 
@@ -192,8 +324,8 @@ where
 }
 
 impl GrpcRoutes<()> {
-    pub(crate) fn into_parts(self) -> (ServiceDescriptor, Methods) {
-        (self.descriptor, self.methods)
+    pub(crate) fn into_parts(self) -> (ServiceDescriptor, Methods, Option<String>) {
+        (self.descriptor, self.methods, self.refused)
     }
 }
 
@@ -270,23 +402,34 @@ where
                 context,
                 limit,
                 stopping,
+                limits,
+                path,
+                ..
             } = call;
             let once = Once::new((state, context));
             let service = tower::service_fn(move |request: tonic::Request<Req>| {
                 let taken = once.take();
                 let handler = handler.clone();
                 let stopping = stopping.clone();
+                let limits = limits.clone();
+                let path = path.clone();
                 async move {
                     let (state, context) = taken?;
                     let message = checked(request.into_inner())?;
+                    let metrics = StreamMetrics::new(PROTOCOL, path);
+                    // Before the handler: a refused stream never starts its work.
+                    let slot = acquire(limits.as_ref(), &context, &metrics)?;
+                    // Taken now: the handler consumes the context.
+                    let expiry = until_expiry(&context);
+                    // A handler that refuses (and so frees the slot) opened no stream.
                     let stream = handler(State(state), context, message)
                         .await
                         .map_err(GrpcError::into_status)?;
+                    let guards = Guards::new(expiry, metrics, slot);
                     let stream = stream.map(|item| item.map_err(GrpcError::into_status));
-                    Ok::<_, Status>(tonic::Response::new(UntilStopped::new(
-                        Box::pin(stream),
-                        stopping,
-                    )))
+                    Ok::<_, Status>(tonic::Response::new(
+                        UntilStopped::new(Box::pin(stream), stopping).guarded(guards),
+                    ))
                 }
             });
             codec::<Req, Resp>(limit)
@@ -333,14 +476,14 @@ impl<F> ServerStreaming<F> {
 }
 
 /// Decoded and validated, or `INVALID_ARGUMENT`.
-fn checked<Req: Validate>(message: Req) -> Result<Req, Status> {
+pub(crate) fn checked<Req: Validate>(message: Req) -> Result<Req, Status> {
     message
         .validate()
         .map_err(|errors| GrpcError::from(errors).into_status())?;
     Ok(message)
 }
 
-fn codec<Req, Resp>(limit: usize) -> Grpc<DtoCodec<Resp, Req>>
+pub(crate) fn codec<Req, Resp>(limit: usize) -> Grpc<DtoCodec<Resp, Req>>
 where
     Req: prost::Message + Default + Send + 'static,
     Resp: prost::Message + Send + 'static,
@@ -377,11 +520,73 @@ impl<T> Once<T> {
     }
 }
 
+/// A slot within `limits` for a stream `cx` opens, `None` without limits: per
+/// principal, or against the instance's limit only for an anonymous call.
+/// `RESOURCE_EXHAUSTED` past either, counted as refused.
+pub(crate) fn acquire(
+    limits: Option<&StreamLimits>,
+    cx: &Context,
+    metrics: &StreamMetrics,
+) -> Result<Option<StreamSlot>, Status> {
+    let Some(limits) = limits else {
+        return Ok(None);
+    };
+    let slot = match cx.principal() {
+        Some(principal) => limits.acquire(principal),
+        None => limits.acquire_anonymous(),
+    };
+    match slot {
+        Ok(slot) => Ok(Some(slot)),
+        Err(limit) => {
+            metrics.refused(Refusal::Limit);
+            Err(Status::resource_exhausted(limit.to_string()))
+        }
+    }
+}
+
+type Pending = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// What an open service stream holds until it ends: its credential's expiry, its slot
+/// within the limits, and its count in the metrics.
+pub(crate) struct Guards {
+    expiry: Pending,
+    metrics: StreamMetrics,
+    _open: OpenStream,
+    _slot: Option<StreamSlot>,
+}
+
+impl Guards {
+    /// The stream `cx` opened is open from here on: counted, until its expiry.
+    #[cfg_attr(not(feature = "streams"), allow(dead_code))]
+    pub(crate) fn open(cx: &Context, metrics: StreamMetrics, slot: Option<StreamSlot>) -> Self {
+        Self::new(until_expiry(cx), metrics, slot)
+    }
+
+    /// As [`open`](Self::open), with the credential's expiry taken earlier.
+    pub(crate) fn new(
+        expiry: impl Future<Output = ()> + Send + 'static,
+        metrics: StreamMetrics,
+        slot: Option<StreamSlot>,
+    ) -> Self {
+        Self {
+            expiry: Box::pin(expiry),
+            _open: metrics.opened(),
+            metrics,
+            _slot: slot,
+        }
+    }
+}
+
 /// A response stream that ends with `UNAVAILABLE` once the server shuts down, so a
 /// stream that would never end does not hold the drain until its timeout.
+///
+/// A service's stream is also [`guarded`](Self::guarded): it ends with
+/// `UNAUTHENTICATED` at its credential's expiry, and frees its slot and its count when it
+/// ends. The framework's own streams (health's `Watch`, reflection) are not.
 pub(crate) struct UntilStopped<T> {
     inner: Option<BoxStream<T>>,
-    stopped: Pin<Box<dyn Future<Output = ()> + Send>>,
+    stopped: Pending,
+    guards: Option<Guards>,
 }
 
 impl<T> UntilStopped<T> {
@@ -394,7 +599,21 @@ impl<T> UntilStopped<T> {
                     std::future::pending::<()>().await;
                 }
             }),
+            guards: None,
         }
+    }
+
+    /// End at the credential's expiry too, and hold `guards` until the end.
+    pub(crate) fn guarded(mut self, guards: Guards) -> Self {
+        self.guards = Some(guards);
+        self
+    }
+
+    /// Nothing more is sent: the slot and the count are freed now, not when tonic drops
+    /// the response body.
+    fn end(&mut self) {
+        self.inner = None;
+        self.guards = None;
     }
 }
 
@@ -407,22 +626,36 @@ impl<T> Stream for UntilStopped<T> {
             return Poll::Ready(None);
         };
         if this.stopped.as_mut().poll(cx).is_ready() {
-            this.inner = None;
+            this.end();
             return Poll::Ready(Some(Err(Status::unavailable(
                 "the server is shutting down",
             ))));
         }
+        if let Some(guards) = this.guards.as_mut()
+            && guards.expiry.as_mut().poll(cx).is_ready()
+        {
+            guards.metrics.dropped(Dropped::Expired);
+            this.end();
+            // The client reconnects with a fresh credential.
+            return Poll::Ready(Some(Err(Status::unauthenticated("credential expired"))));
+        }
         match inner.as_mut().poll_next(cx) {
             Poll::Ready(None) => {
-                this.inner = None;
+                this.end();
                 Poll::Ready(None)
             }
             Poll::Ready(Some(Err(status))) => {
                 // The first error ends the stream, as gRPC's trailers can carry one.
-                this.inner = None;
+                this.end();
                 Poll::Ready(Some(Err(status)))
             }
-            other => other,
+            Poll::Ready(Some(Ok(message))) => {
+                if let Some(guards) = &this.guards {
+                    guards.metrics.event();
+                }
+                Poll::Ready(Some(Ok(message)))
+            }
+            Poll::Pending => Poll::Pending,
         }
     }
 }
