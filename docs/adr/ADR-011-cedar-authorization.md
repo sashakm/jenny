@@ -146,8 +146,8 @@ links them (ADR-025).
 *Note (#99):* the port's error has two cases since, mirroring `AuthenticationError`:
 `AuthorizationError::Denied` (403, `PERMISSION_DENIED`) and
 `AuthorizationError::Unavailable { reason, retry_after }` (503 with `Retry-After`,
-`UNAVAILABLE`, a delayed redelivery for a JetStream event (the in-process bus never
-redelivers), through
+`UNAVAILABLE`, a delayed redelivery for a JetStream event, and since #122 a retry after
+`retry_after` on the in-process bus, up to `max_deliver` calls; through
 `DomainError::Unavailable`). Both fail closed; the second only says that asking again
 may succeed. `CedarAuthorizer` answers it for what a later load fixes, and nothing
 else: stored scopes that are stale or not loaded yet (`retry_after` = their

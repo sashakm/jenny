@@ -148,7 +148,8 @@ messaging:
   #     trace: true                   # traceparent, tracestate: the trace goes on to consumers
   #                                   # (its spans are debug: see telemetry.logs.otlp.level)
   # How event handlers (`server.handle(…)`, `MessagingAdapter::on(…)`) run, and what
-  # becomes of a JetStream message whose handler fails.
+  # becomes of a JetStream message whose handler fails. `max_deliver` also bounds how
+  # often a bus handler is called with an event it answers `Unavailable`.
   # inbound:
   #   principal: system               # or envelope: run as the event's caller
   #   max_deliver: 5

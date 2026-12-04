@@ -210,7 +210,8 @@ The questions this ADR left open, as answered on acceptance:
    with `Retry-After` over HTTP (the `Authorization` layer, use cases through `Problem`,
    jenny-server's `keys`, `profile` and `scopes` endpoints), `UNAVAILABLE` over gRPC, a
    JetStream delivery nak'd with that delay and never dead-lettered for it (its delivery
-   count still grows, ADR-006; a bus handler is not retried at all), and a
+   count still grows, ADR-006; a bus handler is retried since #122, up to
+   `max_deliver` calls), and a
    scheduled run recorded with the outcome `unavailable`. It is still counted in
    `jenny.authz.denials` as `jenny::scopes-stale` (ADR-026), since nothing was allowed.
    Before the first successful load the same holds.

@@ -602,7 +602,7 @@ never carries a value:
 | Postgres | `db.client.operation.duration` by statement name and table, `db.client.connection.count` (idle, used) |
 | outbox | `jenny.outbox.lag`, `jenny.outbox.delivered`, `jenny.outbox.failed` |
 | stores | `jenny.store.operation.duration` by table, bucket or graph, operation and outcome |
-| events | `jenny.events.published`, `.delivered`, `.handler_failures`, by event and `bus`/`jetstream` |
+| events | `jenny.events.published`, `.delivered`, `.handler_failures`, by event and `bus`/`jetstream`; `.dropped` (a bus event still unavailable, by `reason`) |
 | security | `jenny.auth.failures` by reason, `jenny.authz.denials` by policy id and action, `jenny.identity.source.duration` by source (`introspection`, `userinfo`) and outcome |
 | tasks | `jenny.task.duration`, `jenny.task.last_success`, `jenny.task.skipped` |
 | runtime | `jenny.build.info` with both versions |
@@ -739,9 +739,14 @@ event's correlation id, and runs as the service itself, `System[my-notes/events]
 principal no token can impersonate, which Cedar sees as `System::"my-notes/events"`.
 Scheduled tasks run as `System[my-notes/tasks]` the same way (ADR-033). On JetStream a
 failure is retried with backoff, then dead-lettered, as `messaging.inbound` says
-(ADR-006); an `Unavailable` one (an authorizer that cannot decide now) is redelivered
-after its `retry_after` however often, and never dead-lettered. The in-process bus never
-retries, so a bus handler loses an event it fails on, an unavailable one included.
+(ADR-006); an `Unavailable` one (an authorizer that cannot decide now, or an identity
+source that is down) is redelivered
+after its `retry_after` however often, and never dead-lettered. On the in-process bus an
+`Unavailable` failure is retried after its `retry_after` (at least 1 s), up to
+`max_deliver` calls, without holding up the publisher, at most 1024 at a time, and given
+up at the drain deadline on shutdown; an event dropped then is logged and counted in
+`jenny.events.dropped`. Any other failure on the bus is
+logged and not retried: a bus handler loses that event.
 
 ### Event streams
 
@@ -1057,8 +1062,8 @@ A denial is 403 (`PERMISSION_DENIED` over gRPC). An authorizer that cannot decid
 right now answers `AuthorizationError::Unavailable` with a `retry_after`, as an
 authenticator whose source is down does: 503 with `Retry-After` over HTTP, at the gate
 and from a use case through `Problem` alike, `UNAVAILABLE` over gRPC, a delayed
-redelivery (never a dead letter) for a JetStream event (a handler on the in-process bus
-is not retried). Cedar does that only for what a later load fixes, stored
+redelivery (never a dead letter) for a JetStream event, a retry after `retry_after`
+(up to `max_deliver` calls) for a handler on the in-process bus. Cedar does that only for what a later load fixes, stored
 [scopes](#scopes) that are stale and a policy source that has not loaded yet; nothing
 is allowed meanwhile. A request the schema rejects or a `forbid`
 that fails stays a 403.

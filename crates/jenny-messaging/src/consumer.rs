@@ -91,7 +91,7 @@ pub const DEFAULT_BACKOFF_SECONDS: [u64; 3] = [1, 5, 30];
 /// messaging:
 ///   inbound:
 ///     principal: system         # or envelope: run as the event's caller
-///     max_deliver: 5
+///     max_deliver: 5            # also bounds the bus's retries of an `Unavailable` event
 ///     backoff: [1, 5, 30]       # seconds before each redelivery; the last repeats
 ///     dead_letter: SHOP.dead    # optional
 ///     max_in_flight: 1          # per consumer; 1 keeps order
@@ -113,7 +113,8 @@ pub struct InboundConfig {
     pub ack_wait: u64,
     /// Overrides for one subject each, matched on the full subject a handler was bound
     /// to (prefix included). In-process bus handlers match on their topic pattern; only
-    /// `principal` applies to them.
+    /// `principal` and `max_deliver` apply to them (the latter bounding how often an
+    /// event whose handler is `Unavailable` is retried, [`BusHandler`](crate::inbound::BusHandler)).
     pub subscriptions: Vec<SubscriptionConfig>,
 }
 
@@ -226,7 +227,7 @@ impl InboundConfig {
 }
 
 /// The shortest wait before redelivering a message whose failure was `Unavailable`.
-const MIN_UNAVAILABLE_DELAY: Duration = Duration::from_secs(1);
+pub(crate) const MIN_UNAVAILABLE_DELAY: Duration = Duration::from_secs(1);
 
 /// Retries and dead-lettering for one subject.
 #[derive(Clone, Debug, PartialEq, Eq)]

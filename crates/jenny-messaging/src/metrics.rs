@@ -5,6 +5,9 @@
 //! service's publisher wrote the headers, a delivery is labelled with the subject the
 //! handler was bound to instead, which configuration fixes.
 //!
+//! A bus handler counts an event it gives up on while unavailable (`jenny.events.dropped`,
+//! with a fixed `reason`: `retries_exhausted`, `retries_full` or `shutdown`).
+//!
 //! The stream hub's NATS source counts what it drops (`jenny.feed.dropped`), labelled
 //! with the name it subscribed under and a fixed `reason`.
 
@@ -36,6 +39,27 @@ static FAILURES: LazyLock<Counter> = LazyLock::new(|| {
         .description("Deliveries whose handler failed or could not decode the event")
         .build()
 });
+
+static DROPPED: LazyLock<Counter> = LazyLock::new(|| {
+    framework::counter("jenny.events.dropped", "{event}")
+        .description(
+            "Bus events given up on while their handler was unavailable, by name and reason",
+        )
+        .build()
+});
+
+/// Why a bus handler gave up on an event: still unavailable after `max_deliver` calls.
+pub(crate) const RETRIES_EXHAUSTED: &str = "retries_exhausted";
+/// Why a bus handler gave up on an event: still unavailable when the drain deadline passed.
+pub(crate) const SHUTDOWN: &str = "shutdown";
+/// Why a bus handler gave up on an event: too many others already wait for a retry.
+pub(crate) const RETRIES_FULL: &str = "retries_full";
+
+/// Count an event a handler gave up on, labelled like a delivery plus a fixed `reason`.
+pub(crate) fn dropped(source: &'static str, event: &str, reason: &'static str) {
+    let [name, source] = labels(source, event);
+    DROPPED.add(1, &[name, source, ("reason", Cow::Borrowed(reason))]);
+}
 
 static FEED_DROPPED: LazyLock<Counter> = LazyLock::new(|| {
     framework::counter("jenny.feed.dropped", "{message}")
