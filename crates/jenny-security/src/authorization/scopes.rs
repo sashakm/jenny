@@ -22,7 +22,7 @@ use crate::authentication::signed_key::deserialize_duration;
 /// How often the snapshot re-reads scopes unless `refresh_interval` says otherwise: 10 s.
 pub const DEFAULT_SCOPE_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
-/// How long without a successful refresh before every request is denied, unless
+/// How long without a successful refresh before every request is unavailable, unless
 /// `max_staleness` says otherwise: 5 min.
 pub const DEFAULT_SCOPE_MAX_STALENESS: Duration = Duration::from_secs(5 * 60);
 
@@ -61,8 +61,8 @@ pub struct ScopesConfig {
     /// How often every replica re-reads them: `10s`, `1m` or seconds. Default: 10 s.
     #[serde(default, deserialize_with = "deserialize_duration")]
     pub refresh_interval: Option<Duration>,
-    /// How long without a successful refresh before every request is denied. Default:
-    /// 5 min.
+    /// How long without a successful refresh before every request is answered unavailable
+    /// (503 with `Retry-After`) and readiness fails. Default: 5 min.
     #[serde(default, deserialize_with = "deserialize_duration")]
     pub max_staleness: Option<Duration>,
     /// How many policy links one scope may hold (ADR-025, #46). Default: 100. Checked
@@ -303,7 +303,7 @@ fn find_cycle(scopes: &[Scope]) -> Option<Vec<String>> {
 /// Without stored scopes, a scope is within itself only, as [`ExactScopes`] says. With
 /// them, ancestors follow the stored parents, and before the first load or once no
 /// refresh has succeeded for `max_staleness` the answer is [`ScopesStale`], as every
-/// request is denied then.
+/// request is unavailable then.
 ///
 /// [`ExactScopes`]: jenny_core::port::ExactScopes
 impl ScopeTree for super::CedarAuthorizer {
@@ -330,7 +330,7 @@ impl ScopeTree for super::CedarAuthorizer {
 
 /// Readiness for an authorizer with scopes, named `scopes`: not ready before the first
 /// load, and once no refresh has succeeded for `max_staleness`, as every request is
-/// denied then.
+/// unavailable then.
 #[derive(Clone, Debug)]
 pub struct ScopesCheck(Arc<super::CedarAuthorizer>);
 

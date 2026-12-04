@@ -34,6 +34,9 @@
 //! permit (principal, action in [Action::"read-own-profile", Action::"write-own-profile"], resource);
 //! ```
 //!
+//! While stored scopes are stale Cedar cannot decide, and the answer is `503` with
+//! `Retry-After` rather than `403` (ADR-025).
+//!
 //! What a user sets reaches policies only as `principal.claimed.<name>`.
 
 use std::sync::Arc;

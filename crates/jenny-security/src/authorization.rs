@@ -173,12 +173,17 @@
 //! `refresh_interval`.
 //!
 //! Until the first refresh succeeds, and once none has for `max_staleness` (5 min by
-//! default), every request is denied, logged at `error`, and the [`ScopesCheck`]
-//! readiness check fails, until a refresh succeeds. Failing closed is not configurable
-//! (ADR-025, *Decisions* 8): without its scopes, a `forbid … resource in Scope::…` would
-//! stop matching. A refresh that finds a cycle in the stored data (written around the use
+//! default), no request is allowed: each is answered
+//! [`AuthorizationError::Unavailable`] with `refresh_interval` as its `retry_after`
+//! (HTTP 503 with `Retry-After`, a delayed redelivery for an inbound event), counted in
+//! `jenny.authz.denials` as [`STALE_SCOPES`] and logged at `error` once, and the
+//! [`ScopesCheck`] readiness check fails, until a refresh succeeds. Failing closed is not
+//! configurable (ADR-025, *Decisions* 8): without its scopes, a `forbid … resource in
+//! Scope::…` would stop matching. It is unavailable rather than denied because the
+//! policies have not said no: a client told 403 stops retrying, and an operator reading
+//! the access log cannot tell an outage from a refusal. A refresh that finds a cycle in the stored data (written around the use
 //! cases, which refuse one) fails, logged at `error`, and the previous scopes stay. Once
-//! that has lasted `max_staleness`, the scopes endpoints are denied too, so a cycle left
+//! that has lasted `max_staleness`, the scopes endpoints are unavailable too, so a cycle left
 //! that long is fixed in the store itself. A read that takes longer than
 //! `refresh_interval` fails like one that errors.
 //!
@@ -188,6 +193,12 @@
 //! request the schema rejects) is a denial, logged at `error`. Cedar skips a policy whose
 //! evaluation errors. For a `permit` that only withholds a grant, but a skipped `forbid`
 //! would grant more than the policies say, so this adapter denies when a `forbid` errors.
+//! These are configuration faults that asking again does not fix, so they stay
+//! [`Denied`](AuthorizationError::Denied) (403). Only what a later load fixes is
+//! [`Unavailable`](AuthorizationError::Unavailable) (503 with `Retry-After`): stored
+//! scopes that are stale or not loaded yet (see [Freshness](self#freshness)), and a
+//! policy source that has not loaded yet (see [Reloading](self#reloading)). Neither ever
+//! allows anything.
 //!
 //! ### Reloading
 //!
@@ -199,8 +210,11 @@
 //! one, never a mix. A set that does not load, parse or validate is not applied; the
 //! previous one stays and the reason is logged at `error`. An applied one is logged at
 //! `info` with a short digest of what was loaded. Until its first load succeeds, an
-//! authorizer built from a source denies everything, so a service makes that load part
-//! of its startup and fails when it fails (jenny-server does, in `bind`).
+//! authorizer built from a source allows nothing: every request is
+//! [`Unavailable`](AuthorizationError::Unavailable), to be retried after the interval
+//! it [`watch`](CedarAuthorizer::watch)es on ([`DEFAULT_RELOAD_INTERVAL`] before it
+//! watches). A service makes that load part of its startup and fails when it fails
+//! (jenny-server does, in `bind`).
 //!
 //! ### Templates
 //!
@@ -239,7 +253,7 @@
 //! [`with_policy_links`](CedarAuthorizer::with_policy_links), after the stored scopes.
 //! They are read with the scopes, so they are exactly as fresh (see
 //! [Freshness](self#freshness)): this replica applies a link at once, another one within
-//! `refresh_interval`, and past `max_staleness` every request is denied. Whenever the
+//! `refresh_interval`, and past `max_staleness` no request is allowed (every one is unavailable). Whenever the
 //! policies reload or the scopes change, the snapshot is rebuilt from the static
 //! policies, the templates and every link that is still valid. The link's id is its
 //! Cedar policy id, so the log of an authorized request names the link that granted it.
@@ -396,6 +410,9 @@ pub struct CedarAuthorizer {
     scope_freshness: std::sync::Mutex<Freshness>,
     /// Makes scope refreshes take turns, so an older read never replaces a newer one.
     scope_refresh: tokio::sync::Mutex<()>,
+    /// The interval [`watch`](Self::watch) looks at the source on, in milliseconds; 0
+    /// until it is called. What a request is told to wait before the first load.
+    watch_interval: std::sync::atomic::AtomicU64,
     /// Held while a snapshot is built from the one in force and swapped in, so that a
     /// policy reload and a scope refresh never lose each other's change.
     swap: std::sync::Mutex<()>,
@@ -515,8 +532,10 @@ impl CedarAuthorizer {
     /// `source`, and loads them again on [`refresh`](Self::refresh) and while it
     /// [`watch`](Self::watch)es.
     ///
-    /// Nothing is loaded yet, and until a refresh succeeds every request is denied: call
-    /// [`refresh`](Self::refresh) at startup and treat its error as a startup error.
+    /// Nothing is loaded yet, and until a refresh succeeds nothing is allowed: every
+    /// request is [`Unavailable`](AuthorizationError::Unavailable), to be retried after the
+    /// interval it [`watch`](Self::watch)es on. Call [`refresh`](Self::refresh) at startup
+    /// and treat its error as a startup error.
     /// [`in_namespace`](Self::in_namespace) and
     /// [`with_identity_schema`](Self::with_identity_schema) go before that first
     /// refresh; the schema and entities come from the source, so
@@ -542,6 +561,7 @@ impl CedarAuthorizer {
             scopes: std::sync::OnceLock::new(),
             scope_freshness: std::sync::Mutex::new(Freshness::default()),
             scope_refresh: tokio::sync::Mutex::new(()),
+            watch_interval: std::sync::atomic::AtomicU64::new(0),
             swap: std::sync::Mutex::new(()),
             links: std::sync::OnceLock::new(),
             dropped_links: std::sync::Mutex::new(BTreeMap::new()),
@@ -755,6 +775,10 @@ impl CedarAuthorizer {
         let Some(source) = &self.source else {
             return;
         };
+        self.watch_interval.store(
+            u64::try_from(interval.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let settle = (interval / 4).min(Duration::from_secs(1));
         tokio::pin!(stop);
         loop {
@@ -846,7 +870,7 @@ impl CedarAuthorizer {
                 let keeping = if current.loaded {
                     "keeping the policies in force"
                 } else {
-                    "no policies are in force, every request is denied"
+                    "no policies are in force, every request is refused as unavailable"
                 };
                 if failure.as_deref() == Some(reason.as_str()) {
                     debug!(digest = ?current.digest, "the Cedar policies still do not load, {keeping}: {reason}");
@@ -868,7 +892,9 @@ impl CedarAuthorizer {
     /// Call it before [`with_schema`](Self::with_schema), or, for an authorizer
     /// [built from a source](Self::from_source), before its first refresh: the schema
     /// must then declare `Scope`, and a generated `User` type is a member of it. Until
-    /// [`refresh_scopes`](Self::refresh_scopes) first succeeds, every request is denied.
+    /// [`refresh_scopes`](Self::refresh_scopes) first succeeds, nothing is allowed: every
+    /// request is [`Unavailable`](AuthorizationError::Unavailable), with the
+    /// `refresh_interval` as its `retry_after`.
     pub fn with_scopes(
         self,
         scopes: Arc<dyn Scopes>,
@@ -1054,15 +1080,28 @@ impl CedarAuthorizer {
         }
     }
 
-    /// Why a request must be denied because of the scopes' freshness, logged at `error`
-    /// once per stale spell.
-    fn stale_scopes(&self) -> Option<String> {
+    /// Why no request can be decided because of the scopes' freshness, and when to ask
+    /// again (the scopes' `refresh_interval`), logged at `error` once per stale spell.
+    fn stale_scopes(&self) -> Option<(String, Duration)> {
         let reason = self.scopes_freshness().err()?;
+        let retry_after = self.scopes.get()?.settings.refresh_interval();
         let mut freshness = self.freshness();
         if !std::mem::replace(&mut freshness.stale_logged, true) {
-            error!("{reason}; every request is denied until the scopes load");
+            error!("{reason}; every request is refused as unavailable until the scopes load");
         }
-        Some(reason)
+        Some((reason, retry_after))
+    }
+
+    /// How long a request should wait for the policy source's first load: the interval
+    /// [`watch`](Self::watch) looks on, else [`DEFAULT_RELOAD_INTERVAL`].
+    fn reload_interval(&self) -> Duration {
+        match self
+            .watch_interval
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            0 => DEFAULT_RELOAD_INTERVAL,
+            millis => Duration::from_millis(millis),
+        }
     }
 }
 
@@ -1073,8 +1112,8 @@ impl CedarAuthorizer {
     /// See [Delegation](self#delegation).
     ///
     /// Links are read with the scopes, by [`refresh_scopes`](Self::refresh_scopes), so they
-    /// are as fresh as the scopes are, and past `max_staleness` every request is denied
-    /// alike.
+    /// are as fresh as the scopes are, and past `max_staleness` every request is
+    /// unavailable alike.
     pub fn with_policy_links(self, links: Arc<dyn PolicyLinks>) -> Result<Self, PolicyError> {
         self.use_policy_links(links)?;
         Ok(self)
@@ -1344,9 +1383,8 @@ impl Snapshot {
         principal: &Principal,
         request: &AccessRequest,
     ) -> Result<(cedar::Request, cedar::Entities), String> {
-        if !self.loaded {
-            return Err("no policies have been loaded from the policy source yet".to_string());
-        }
+        // `authorize` answers an unloaded snapshot as unavailable before asking this.
+        debug_assert!(self.loaded, "queried before the policy source loaded");
         let schema = self.schema();
 
         // The kind picks the entity type, so no id can pass a user off as the service.
@@ -1789,15 +1827,33 @@ impl Authorizer for CedarAuthorizer {
             ))
         };
 
-        if let Some(reason) = self.stale_scopes() {
+        // What cannot be decided now but will be once a load succeeds is unavailable,
+        // never allowed: it still fails closed, with a status that says to retry.
+        if let Some((reason, retry_after)) = self.stale_scopes() {
             debug!(
                 principal = principal.id(),
                 action = request.action(),
                 resource = %request.resource(),
-                "denied: {reason}"
+                "unavailable: {reason}"
             );
             snapshot.count_denial(STALE_SCOPES, request);
-            return Err(denied());
+            return Err(AuthorizationError::unavailable(
+                format!("authorization is unavailable: {reason}"),
+                retry_after,
+            ));
+        }
+        if !snapshot.loaded {
+            debug!(
+                principal = principal.id(),
+                action = request.action(),
+                resource = %request.resource(),
+                "unavailable: no policies have been loaded from the policy source yet"
+            );
+            snapshot.count_denial(DEFAULT_DENY, request);
+            return Err(AuthorizationError::unavailable(
+                "authorization is unavailable: no policies have been loaded yet",
+                self.reload_interval(),
+            ));
         }
 
         let (query, entities) = snapshot.query(principal, request).map_err(|reason| {
@@ -1881,8 +1937,9 @@ impl Authorizer for CedarAuthorizer {
 /// or it could not be evaluated.
 pub const DEFAULT_DENY: &str = "default";
 
-/// The `policy` label of a denial because the stored scopes are stale (or have not
-/// loaded yet).
+/// The `policy` label of a request refused because the stored scopes are stale (or have
+/// not loaded yet): answered [`AuthorizationError::Unavailable`], and still counted with
+/// the denials, since nothing was allowed.
 pub const STALE_SCOPES: &str = "jenny::scopes-stale";
 
 static DENIALS: std::sync::LazyLock<jenny_core::metrics::Counter> =
@@ -3290,6 +3347,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn before_its_first_load_a_sourced_authorizer_is_unavailable_then_decides() {
+        let (_log, _guard) = Captured::install();
+        let authorizer = CedarAuthorizer::from_source(Swappable::new(one(GRANT_GET)));
+        let who = principal("u-1", &[]);
+        let get = AccessRequest::new("GET", route("/x"));
+        let delete = AccessRequest::new("DELETE", route("/x"));
+
+        let error = authorizer.authorize(&who, &get).await.unwrap_err();
+        assert!(error.is_unavailable(), "{error:?}");
+        assert_eq!(error.retry_after(), Some(DEFAULT_RELOAD_INTERVAL));
+        assert!(error.reason().contains("no policies"), "{error}");
+
+        // Watching says how often it looks; a stop that is ready ends it at once.
+        authorizer.watch(Duration::from_secs(3), async {}).await;
+        let error = authorizer.authorize(&who, &delete).await.unwrap_err();
+        assert_eq!(error.retry_after(), Some(Duration::from_secs(3)));
+
+        authorizer.refresh().await.unwrap();
+        assert!(authorizer.authorize(&who, &get).await.is_ok());
+        let error = authorizer.authorize(&who, &delete).await.unwrap_err();
+        assert!(matches!(error, AuthorizationError::Denied(_)), "{error:?}");
+    }
+
+    #[tokio::test]
     async fn a_set_that_does_not_load_keeps_the_previous_decisions_and_is_logged_once() {
         let (log, _guard) = Captured::install();
         let source = Swappable::new(one(GRANT_GET));
@@ -3345,7 +3426,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_source_that_never_loaded_denies_everything() {
+    async fn a_source_that_never_loaded_allows_nothing() {
         let (log, _guard) = Captured::install();
         let source = Swappable::new(one("permit (principal, action"));
         let authorizer = CedarAuthorizer::from_source(source.clone());
@@ -3353,7 +3434,7 @@ mod tests {
         assert!(!authorizer.is_loaded());
         assert!(
             log.take()
-                .contains("no policies are in force, every request is denied")
+                .contains("no policies are in force, every request is refused as unavailable")
         );
         assert_eq!(decisions(&authorizer).await, [false, false]);
         assert!(log.take().contains("no policies have been loaded"));
@@ -4075,7 +4156,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn past_max_staleness_every_request_is_denied_and_readiness_fails_until_a_refresh() {
+    async fn past_max_staleness_every_request_is_unavailable_and_readiness_fails_until_a_refresh() {
         let (log, _guard) = Captured::install();
         let recording = jenny_core::testing::metrics::recording();
         let inner = Arc::try_unwrap(stored_scopes().await).unwrap();
@@ -4096,12 +4177,25 @@ mod tests {
             .await
             .unwrap();
 
-        // Never loaded: denied, and not ready.
-        assert!(!reads(&authorizer, &member, "emea").await);
+        let read_emea = AccessRequest::new("read", note_in(1, "emea"));
+        // Never loaded: unavailable until the next refresh, and not ready.
+        let error = authorizer.authorize(&member, &read_emea).await.unwrap_err();
+        assert_eq!(
+            error.retry_after(),
+            Some(Duration::from_secs(10)),
+            "{error:?}"
+        );
+        assert!(error.reason().contains("not loaded"), "{error}");
         assert!(check.check().await.unwrap_err().contains("not loaded"));
         authorizer.refresh_scopes().await.unwrap();
         assert!(reads(&authorizer, &member, "emea").await);
         assert!(check.check().await.is_ok());
+        // Fresh, a request the policies do not allow is still a denial.
+        let error = authorizer
+            .authorize(&principal("u-elsewhere", &[]), &read_emea)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AuthorizationError::Denied(_)), "{error:?}");
         log.take();
 
         // The store goes down: the scopes in force serve until max_staleness.
@@ -4118,20 +4212,30 @@ mod tests {
         tokio::time::advance(Duration::from_secs(59)).await;
         assert!(reads(&authorizer, &member, "emea").await);
         tokio::time::advance(Duration::from_secs(2)).await;
-        assert!(!reads(&authorizer, &member, "emea").await, "stale: denied");
-        assert!(
-            !allows(
-                &authorizer,
-                &member,
-                AccessRequest::new("read", route("/x"))
-            )
-            .await,
-            "every request"
-        );
+        // Stale: every request is unavailable, with the refresh interval as the hint.
+        for (who, request) in [
+            (&member, read_emea.clone()),
+            (&member, AccessRequest::new("read", route("/x"))),
+            (&principal("u-elsewhere", &[]), read_emea.clone()),
+        ] {
+            let error = authorizer.authorize(who, &request).await.unwrap_err();
+            assert_eq!(
+                error,
+                AuthorizationError::unavailable(
+                    error.reason().to_string(),
+                    Duration::from_secs(10)
+                ),
+                "{error:?}"
+            );
+            assert!(error.reason().contains("stale"), "{error}");
+        }
         assert!(check.check().await.unwrap_err().contains("stale"));
         let logged = log.take();
         assert_eq!(logged.matches("ERROR").count(), 1, "logged once: {logged}");
-        assert!(logged.contains("every request is denied"), "{logged}");
+        assert!(
+            logged.contains("every request is refused as unavailable"),
+            "{logged}"
+        );
         assert!(
             recording
                 .points("jenny.authz.denials")

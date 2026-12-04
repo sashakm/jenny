@@ -104,7 +104,7 @@
 //!   scopes:                       # stored scopes, Cedar entity parents (ADR-025)
 //!     store: postgres             # memory | postgres | nats; or JennyServer::with_scopes
 //!     refresh_interval: 10s
-//!     max_staleness: 5m           # then every request is denied, and readiness fails
+//!     max_staleness: 5m           # then every request is a 503, and readiness fails
 //!   identity:                     # opt-in (ADR-024); see jenny_security's identity
 //!     attributes:                 # only these reach the principal and Cedar, plus `id`
 //!       roles:

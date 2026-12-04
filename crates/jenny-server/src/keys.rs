@@ -49,7 +49,9 @@
 //! permit (principal in Role::"Admin", action == Action::"mint-key", resource);
 //! ```
 //!
-//! The service's own system principals are refused too. With a Cedar schema, declare
+//! The service's own system principals are refused too. A denial is `403`; while stored
+//! scopes are stale Cedar cannot decide, and minting and revoking answer `503` with
+//! `Retry-After` (ADR-025). With a Cedar schema, declare
 //! what this asks about:
 //!
 //! ```cedarschema
@@ -310,7 +312,7 @@ async fn mint(
         Resource::new(SERVICE_KIND, minting.service.as_str()),
     );
     if let Err(e) = minting.authorizer.authorize(&caller, &request).await {
-        return Problem::forbidden(e.to_string()).into_response();
+        return Problem::from(e).into_response();
     }
     match minting
         .keys
@@ -438,7 +440,7 @@ async fn revoke_key(
             Resource::new(SERVICE_KIND, revoking.service.as_str()),
         );
         if let Err(e) = revoking.authorizer.authorize(&caller, &request).await {
-            return Problem::forbidden(e.to_string()).into_response();
+            return Problem::from(e).into_response();
         }
     }
     let mut request = RevokeRequest::new(&jti, expires_at);
