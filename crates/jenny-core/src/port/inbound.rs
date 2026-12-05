@@ -50,6 +50,13 @@ impl EventCaller {
     /// assert_eq!(caller("u-7").user(), None);
     /// assert_eq!(caller("User[]").user(), None);
     /// assert_eq!(caller("User[u-7").user(), None);
+    ///
+    /// // A bare id, an unknown tag, an empty id or a missing `]` names no kind at all.
+    /// for subject in ["u-7", "Foo[x]", "User[]", "Certificate[]", "System[]", "User[u-7",
+    ///                 "Certificate[ops", "System[my-notes"] {
+    ///     let caller = caller(subject);
+    ///     assert_eq!((caller.user(), caller.certificate(), caller.system()), (None, None, None));
+    /// }
     /// ```
     pub fn user(&self) -> Option<&str> {
         self.tagged("User")

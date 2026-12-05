@@ -1345,6 +1345,37 @@ mod tests {
         assert!(dropped("bus.forbidden").is_empty());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn on_the_bus_a_refused_subject_is_neither_handled_retried_nor_counted_as_dropped() {
+        use topmesys::EventConsumer as _;
+        let retries = BusRetries::default();
+        let (dispatch, calls) = scripted(vec![None]);
+        let envelope = Dispatcher::new(system(), true)
+            .with_policy(PrincipalPolicy::Envelope)
+            .unwrap();
+        jenny_core::testing::metrics::recording();
+        let handler =
+            BusHandler::new("shop.order.*", dispatch, envelope).with_retries(retries.clone());
+        for subject in ["u-7", "Foo[x]", "User[]", "User[u-7"] {
+            let pattern = topmesys::EventTopic::new("shop.order.*")
+                .as_subscription()
+                .unwrap();
+            let message =
+                topmesys::EventMessage::new("shop.order.created", br#"{"id":7}"#.to_vec())
+                    .unwrap()
+                    .with_header(headers::EVENT_NAME, "bus.refused")
+                    .with_header(CALLER_SUBJECT, subject);
+            handler
+                .handle_event(&(), &topmesys::Delivery::new(message, pattern))
+                .await
+                .unwrap();
+            assert_eq!(retries.pending(), 0, "{subject}");
+        }
+        retries.finish().await;
+        assert!(calls.lock().unwrap().is_empty(), "the handler never ran");
+        assert!(dropped("bus.refused").is_empty());
+    }
+
     /// A lasting outage must not hold the broker's deliveries: past the pending
     /// retries' maximum, an event is dropped at once rather than queued.
     #[tokio::test(start_paused = true)]

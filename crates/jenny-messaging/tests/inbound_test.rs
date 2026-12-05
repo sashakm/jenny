@@ -680,8 +680,14 @@ async fn over_an_authenticated_connection_the_caller_is_trusted_and_can_be_resto
     let adapter = db
         .adapter()
         .on(SubjectBinding::new("orders.created"), handler);
-    let inbound: InboundConfig =
-        serde_json::from_value(serde_json::json!({ "principal": "envelope" })).unwrap();
+    let dead = db.subject("dead");
+    let client = db.nats.client().await.unwrap();
+    let mut dead_letters = client.subscribe(dead.clone()).await.unwrap();
+    let inbound: InboundConfig = serde_json::from_value(serde_json::json!({
+        "principal": "envelope",
+        "dead_letter": dead,
+    }))
+    .unwrap();
     let (stop, running) = db.consume(&adapter, &inbound).await;
 
     db.publish(
@@ -703,14 +709,40 @@ async fn over_an_authenticated_connection_the_caller_is_trusted_and_can_be_resto
         })
     );
 
-    // A subject without a kind is refused (terminated) before the handler runs, and a
-    // user whose id names the service is restored as that user, never as the service.
-    db.publish(
-        "orders.created",
-        serde_json::json!({ "id": 10 }),
-        &[("caller-subject", "u-7")],
-    )
-    .await;
+    // A subject without a kind is refused before the handler runs: terminated at the
+    // first delivery and dead-lettered as forbidden, never redelivered.
+    let refused = ["u-7", "Foo[x]", "User[]", "User[x"];
+    for (n, subject) in refused.iter().enumerate() {
+        let id = format!("refused-{n}");
+        db.publish(
+            "orders.created",
+            serde_json::json!({ "id": 10 }),
+            &[
+                ("caller-subject", subject),
+                ("event-id", &id),
+                ("Nats-Msg-Id", &id),
+            ],
+        )
+        .await;
+    }
+    for (n, subject) in refused.iter().enumerate() {
+        let copy = tokio::time::timeout(Duration::from_secs(10), dead_letters.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let headers = copy.headers.unwrap();
+        assert_eq!(
+            headers.get("event-id").unwrap().as_str(),
+            format!("refused-{n}")
+        );
+        assert_eq!(headers.get("caller-subject").unwrap().as_str(), *subject);
+        let reason = headers.get("dead-letter-reason").unwrap().as_str();
+        assert!(reason.contains("caller-subject"), "{reason}");
+        assert_eq!(headers.get("dead-letter-deliveries").unwrap().as_str(), "1");
+    }
+
+    // And a user whose id names the service is restored as that user, never as the
+    // service.
     db.publish(
         "orders.created",
         serde_json::json!({ "id": 11 }),
