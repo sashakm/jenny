@@ -1044,7 +1044,7 @@ route template inside its resource and adapter, never about a path pattern:
 permit (principal in Role::"Dispatch", action in Action::"read",
         resource in Resource::"urn:shop:orders");
 
-permit (principal, action == Action::"archive", resource is Note)
+permit (principal is User, action == Action::"archive", resource is Note)
   when { resource.owner == principal.id };
 ```
 
@@ -1055,6 +1055,13 @@ and it holds on every transport:
 cx.authorize(&AccessRequest::new("archive",
     Resource::new("Note", note.id()).with_attribute("owner", note.owner()))).await?;
 ```
+
+`principal is User` matters whenever an id is compared: a client certificate named
+`admin` is `Certificate::"admin"`, a different principal (ADR-023), yet its `id` is
+`admin` too, so `resource.owner == principal.id` alone would let it archive the user
+`admin`'s notes. An owner recorded from `principal.id()` cannot tell the two apart
+either; record `Member::of(principal)` (`user.admin`, `certificate.admin`) when both
+kinds create resources.
 
 `CedarAuthorizer::from_path("policies/")?.with_schema_file("schema.cedarschema")?`
 validates every policy at startup, so a misspelled type fails the deployment. With the
