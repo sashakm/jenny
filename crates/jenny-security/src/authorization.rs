@@ -406,14 +406,14 @@ pub enum PolicyError {
 /// An [`Authorizer`] that evaluates Cedar policies.
 ///
 /// ```
-/// use jenny_core::domain::Principal;
+/// use jenny_core::domain::{CredentialDescriptor, CredentialKind, Principal};
 /// use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
 /// use jenny_security::CedarAuthorizer;
 ///
 /// # #[tokio::main] async fn main() -> anyhow::Result<()> {
 /// let authorizer = CedarAuthorizer::new(r#"
 ///     permit (principal in Role::"Dispatch", action == Action::"GET", resource is Route);
-///     permit (principal, action == Action::"archive", resource is Note)
+///     permit (principal is User, action == Action::"archive", resource is Note)
 ///       when { resource.owner == principal.id };
 /// "#)?;
 ///
@@ -423,7 +423,14 @@ pub enum PolicyError {
 /// assert!(authorizer.authorize(&dispatcher, &AccessRequest::new("DELETE", route)).await.is_err());
 ///
 /// let own_note = Resource::new("Note", 7).with_attribute("owner", "u-1");
-/// assert!(authorizer.authorize(&dispatcher, &AccessRequest::new("archive", own_note)).await.is_ok());
+/// let archive = AccessRequest::new("archive", own_note);
+/// assert!(authorizer.authorize(&dispatcher, &archive).await.is_ok());
+///
+/// // A client certificate named `u-1` is `Certificate::"u-1"`, not the owner.
+/// let certificate = Principal::builder("u-1")
+///     .build()
+///     .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+/// assert!(authorizer.authorize(&certificate, &archive).await.is_err());
 /// # Ok(())
 /// # }
 /// ```
