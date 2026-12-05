@@ -221,7 +221,7 @@ async fn a_message_round_trips_with_its_headers_and_is_acked() {
             ("event-id", &event_id),
             ("event-name", "order.created"),
             ("correlation-id", &correlation),
-            ("caller-subject", "u-7"),
+            ("caller-subject", "User[u-7]"),
         ],
     )
     .await;
@@ -687,18 +687,42 @@ async fn over_an_authenticated_connection_the_caller_is_trusted_and_can_be_resto
     db.publish(
         "orders.created",
         serde_json::json!({ "id": 9 }),
-        &[("caller-subject", "u-7"), ("caller-actor", "service-a")],
+        &[
+            ("caller-subject", "User[u-7]"),
+            ("caller-actor", "service-a"),
+        ],
     )
     .await;
-    let seen = next(&mut seen).await;
-    assert_eq!(seen.principal, "u-7", "restored");
+    let first = next(&mut seen).await;
+    assert_eq!(first.principal, "User[u-7]", "restored");
     assert_eq!(
-        seen.caller,
+        first.caller,
         Some(EventCaller {
-            subject: "u-7".into(),
+            subject: "User[u-7]".into(),
             actor: Some("service-a".into())
         })
     );
+
+    // A subject without a kind is refused (terminated) before the handler runs, and a
+    // user whose id names the service is restored as that user, never as the service.
+    db.publish(
+        "orders.created",
+        serde_json::json!({ "id": 10 }),
+        &[("caller-subject", "u-7")],
+    )
+    .await;
+    db.publish(
+        "orders.created",
+        serde_json::json!({ "id": 11 }),
+        &[("caller-subject", "User[System[svc/events]]")],
+    )
+    .await;
+    let after = next(&mut seen).await;
+    assert_eq!(
+        after.id, 11,
+        "the untagged subject never reached the handler"
+    );
+    assert_eq!(after.principal, "User[System[svc/events]]");
 
     stop.send(true).unwrap();
     running.await.unwrap();

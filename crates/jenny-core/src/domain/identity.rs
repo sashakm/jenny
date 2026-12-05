@@ -656,15 +656,28 @@ impl Principal {
     }
 
     /// How the principal is named as the caller of something, such as in an event's
-    /// `caller-subject` header: the [`id`](Self::id) of a user, `System[<id>]` for the
-    /// service itself, and `Certificate[<id>]` for a caller that authenticated with a
-    /// client certificate ([`is_certificate`](Self::is_certificate)), so it is never
-    /// named as the user of its id.
+    /// `caller-subject` header: always its kind and its [`id`](Self::id), as
+    /// `User[<id>]`, `System[<id>]` for the service itself, or `Certificate[<id>]` for a
+    /// caller that authenticated with a client certificate
+    /// ([`is_certificate`](Self::is_certificate)). The id is written as it is: the kind
+    /// is read from the tag alone, so no id can name another kind (ADR-023 Decisions 5).
+    ///
+    /// ```
+    /// use jenny_core::domain::Principal;
+    ///
+    /// assert_eq!(Principal::builder("u-7").build().subject(), "User[u-7]");
+    /// assert_eq!(Principal::system("my-notes", "tasks").subject(), "System[my-notes/tasks]");
+    /// // A user whose id looks like a system principal is still a user.
+    /// assert_eq!(
+    ///     Principal::builder("System[my-notes/tasks]").build().subject(),
+    ///     "User[System[my-notes/tasks]]"
+    /// );
+    /// ```
     pub fn subject(&self) -> String {
         match self.kind {
             PrincipalKind::System => format!("System[{}]", self.id),
             PrincipalKind::User if self.is_certificate() => format!("Certificate[{}]", self.id),
-            PrincipalKind::User => self.id.clone(),
+            PrincipalKind::User => format!("User[{}]", self.id),
         }
     }
 
@@ -865,7 +878,7 @@ mod tests {
         let forged = Principal::builder("my-notes/tasks").build();
         assert_eq!(forged.kind(), PrincipalKind::User);
         assert_ne!(forged, Principal::system("my-notes", "tasks"));
-        assert_eq!(forged.subject(), "my-notes/tasks");
+        assert_eq!(forged.subject(), "User[my-notes/tasks]");
     }
 
     #[test]
@@ -887,7 +900,7 @@ mod tests {
                 .build()
                 .with_credential(CredentialDescriptor::new(kind));
             assert!(!user.is_certificate(), "{kind}");
-            assert_eq!(user.subject(), "admin", "{kind}");
+            assert_eq!(user.subject(), "User[admin]", "{kind}");
         }
         assert!(!Principal::builder("admin").build().is_certificate());
         assert!(!Principal::system("my-notes", "tasks").is_certificate());
@@ -902,7 +915,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(principal.kind(), PrincipalKind::User);
-        assert_eq!(principal.subject(), "System[my-notes/tasks]");
+        assert_eq!(principal.subject(), "User[System[my-notes/tasks]]");
         assert_eq!(
             principal.raw_attribute("kind"),
             Some(&serde_json::json!("System"))

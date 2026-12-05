@@ -389,20 +389,24 @@ The questions this ADR left open, as answered on acceptance:
      `certificate` sources (and claims of its own). Profiles of its own, keyed by kind,
      were not built: nothing asked for them yet.
    - **`caller-subject`** (ADR-022, ADR-032): `Principal::subject` is
-     `Certificate[<id>]`, mirroring `System[<id>]`, so a consumer never reads a
-     certificate's events as the user's. An inbound handler with the `envelope`
+     `Certificate[<id>]`, beside `User[<id>]` and `System[<id>]`, so a consumer never
+     reads a certificate's events as the user's. An inbound handler with the `envelope`
      principal policy restores such a subject as the certificate `<id>`
      (`EventCaller::certificate`): a principal carrying a `Certificate` descriptor
      without an id, so Cedar, memberships and profiles treat it as the certificate.
      The descriptor is otherwise never deserialised; this one comes from a header the
      transport is trusted for, and carries nothing else: no id, scopes, actions, roles
-     or profile, and a certificate mints no keys. As with `System[…]`, the format is a
-     convention on the bare id, not an escape: a user whose id is literally
-     `Certificate[admin]` (a token's `sub`, an introspected subject, a key's owner) is
-     written as such and restored downstream as the certificate `admin`, a different
-     principal that gets what is granted to `Certificate::"admin"` and the
-     `certificate.admin` memberships. Only an identity provider or an operator issuing
-     such ids can cause it.
+     or profile, and a certificate mints no keys. Every subject is tagged with its kind
+     and the id is written as it is, so the kind comes from the tag alone (#127): a
+     user whose id is literally `Certificate[admin]` (a token's `sub`, an introspected
+     subject, a key's owner) is `User[Certificate[admin]]` and restored as that user,
+     and one whose id begins with `System[` is never the service. `envelope` refuses
+     any other subject (untagged, an unknown tag, an empty id) as `Forbidden` before
+     the handler runs. Rejected: tagging only user ids that look tagged and keeping
+     the rest bare, which would keep an untagged form valid and a prefix rule every
+     future kind must respect, for a compatibility an unreleased framework does not
+     need; and refusing such ids at authentication, a check every authenticator would
+     have to repeat, which would lock out legitimate users.
    - **Stream limits** (ADR-022): `max_per_principal` counts a principal's open
      streams under its member key, so a certificate's streams never use up the same-id
      user's slots, nor the other way round.

@@ -717,8 +717,9 @@ headers, and the NATS forwarder passes them on, the id as `Nats-Msg-Id` so JetSt
 drops a replayed duplicate.
 
 Who raised an event goes with it when configured: `messaging.events.headers.caller`
-writes `caller-subject` (a user's id, `System[<service>/<component>]` for the service,
-`Certificate[<id>]` for a client certificate's caller; and `caller-actor` when someone
+writes `caller-subject` (always tagged with the caller's kind: `User[<id>]`,
+`System[<service>/<component>]` for the service, `Certificate[<id>]` for a client
+certificate's caller; an `envelope` handler refuses any other subject; and `caller-actor` when someone
 acted on the subject's behalf, RFC 8693), `source` writes `source-service` and `source-version`, and `trace`, on unless
 turned off, writes `traceparent` and `tracestate` (see Observability). `main` adds headers of
 its own with `server.events()?.enriched_with(|cx: &Context, headers: &mut Headers| …)`.

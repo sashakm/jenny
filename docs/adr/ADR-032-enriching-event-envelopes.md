@@ -105,12 +105,14 @@ one on whose behalf a call is made. The **actor** (the `act` claim) is the party
 making it, when that is someone else: a backend for frontend, or a service calling
 another with a token exchanged for the user's. The built-in `Caller` enricher writes both:
 
-- `caller-subject`: `Principal::subject`. For a user that is its id: a token's `sub` or
-  an API key's owner. For the service itself, a system principal (ADR-033), it is
-  `System[<service>/<component>]`, and for a caller that authenticated with a client
-  certificate `Certificate[<id>]`, the id its certificate maps to, so a consumer never
-  takes it for the user of that id (ADR-023 Decisions 5, #125). The format is a
-  contract with downstream consumers.
+- `caller-subject`: `Principal::subject`, always `<Kind>[<id>]`. For a user it is
+  `User[<id>]`, the id a token's `sub` or an API key's owner; for the service itself, a
+  system principal (ADR-033), `System[<service>/<component>]`; for a caller that
+  authenticated with a client certificate `Certificate[<id>]`, the id its certificate
+  maps to, so a consumer never takes it for the user of that id (ADR-023 Decisions 5,
+  #125). The id is written as it is, and the kind is read from the tag alone: a user
+  whose id is `System[x]` is `User[System[x]]`, never the service (#127). The format is
+  a contract with downstream consumers.
 - `caller-actor`: `act.sub` from the principal's `act` attribute, only when `act` is an
   object with a string `sub`. Without `act` the subject acted itself, and RFC 8693 reads
   an absent `act` the same way.
@@ -194,14 +196,17 @@ restricts who may publish there.
 - `system`, the default: the handler runs as the service itself,
   `System[<service>/events]` (ADR-033). The caller is only a value in the context
   (`EventCaller`), so a header is never mistaken for a verified credential.
-- `envelope`: the handler runs as a `User` with the id in `caller-subject`, and
+- `envelope`: the handler runs as the user of a `User[<id>]` subject, and
   `act: { sub: caller-actor }` when there is one, so the consumer's policies apply to the
   user the event was raised for, and what it raises carries the same subject and actor
   on: a delegated chain survives a hop. It carries no other attributes and no roles, so
   role-based policies deny it, and a `RestoredCaller` marker in the context stands in for
   ADR-024's provenance until that exists. It falls back to the system principal when
-  there is no `caller-subject`, or when the subject has the system form `System[…]`: the
-  service itself is never restored from a header. A `Certificate[<id>]` subject is
+  there is no `caller-subject`, or when the subject is `System[<id>]`: the service
+  itself is never restored from a header. Any other subject (an untagged id, an unknown
+  tag, an empty id) is refused as `Forbidden` before the handler runs (the bus does not
+  retry it, JetStream terminates it): a kind that cannot be read is neither guessed nor
+  replaced by the service's (#127). A `Certificate[<id>]` subject is
   restored as the certificate `<id>` (`EventCaller::certificate`): a principal whose
   credential is a `Certificate`, so it is `Certificate::"<id>"` in Cedar and a
   certificate member of scopes, never the user `<id>` (#125). `envelope` on a JetStream subscription

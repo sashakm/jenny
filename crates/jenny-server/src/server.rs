@@ -3771,10 +3771,10 @@ mod tests {
                 });
         events.publish(&Created, &cx).await;
         let headers = seen.next().await;
-        assert_eq!(headers["caller-subject"], "u-7");
+        assert_eq!(headers["caller-subject"], "User[u-7]");
         assert_eq!(headers["source-service"], "test-service");
         assert_eq!(headers["source-version"], "9.9.9");
-        assert_eq!(headers["ran-after"], "u-7");
+        assert_eq!(headers["ran-after"], "User[u-7]");
     }
 
     #[cfg(feature = "messaging")]
@@ -3846,7 +3846,7 @@ mod tests {
         assert_eq!(principal, "System[test-service/events]");
         assert_eq!(*request_id, cx.request_id(), "correlated with the request");
         assert_eq!(name, "note.archived");
-        assert_eq!(caller.as_ref().unwrap().subject, "u-7");
+        assert_eq!(caller.as_ref().unwrap().subject, "User[u-7]");
         assert!(!authorized);
     }
 
@@ -3962,7 +3962,10 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(seen.lock().unwrap().as_slice(), [("u-7".to_string(), true)]);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [("User[u-7]".to_string(), true)]
+        );
     }
 
     #[cfg(feature = "messaging")]
