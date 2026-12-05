@@ -378,7 +378,7 @@ impl Dispatcher {
         }
         let restored = match (&self.policy, &caller) {
             (PrincipalPolicy::Envelope, Some(caller)) => match restore(caller) {
-                Restored::Caller(principal) => Some(principal),
+                Restored::Caller(principal) => Some(*principal),
                 Restored::Service => {
                     tracing::debug!(
                         subject = caller.subject,
@@ -700,7 +700,7 @@ enum Restored {
     /// A thin user with the `User[<id>]` subject's id, or for a `Certificate[<id>]`
     /// subject the certificate `<id>`, never the user `<id>` (ADR-023); with `act` when
     /// someone acted for them.
-    Caller(Principal),
+    Caller(Box<Principal>),
     /// A `System[<id>]` subject: the service itself, never restored from a header.
     Service,
     /// Any other subject: no kind can be read from it.
@@ -720,11 +720,11 @@ fn restore(caller: &EventCaller) -> Restored {
         None => builder,
     }
     .build();
-    Restored::Caller(if certificate {
+    Restored::Caller(Box::new(if certificate {
         principal.with_credential(CredentialDescriptor::new(CredentialKind::Certificate))
     } else {
         principal
-    })
+    }))
 }
 
 #[cfg(test)]
