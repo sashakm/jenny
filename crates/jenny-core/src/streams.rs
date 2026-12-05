@@ -67,7 +67,7 @@ use chrono::Utc;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::domain::scope::SCOPE_KIND;
+use crate::domain::scope::{Member, SCOPE_KIND};
 use crate::domain::{DomainError, DomainResult, Principal, ScopeId, Urn};
 use crate::metrics::{Counter, UpDownCounter, framework};
 use crate::port::outbound::{AccessRequest, Resource};
@@ -269,10 +269,11 @@ impl StreamLimits {
     }
 }
 
-/// The principal's kind and id: a user whose id reads like a system principal's is still
-/// another principal.
+/// The principal's kind and id, as its scope membership is keyed ([`Member::of`]): a user
+/// whose id reads like a system principal's is still another principal, and a client
+/// certificate is never the user of its id (ADR-023 Decisions 5).
 fn slot_key(principal: &Principal) -> String {
-    format!("{:?}:{}", principal.kind(), principal.id())
+    Member::of(principal).to_string()
 }
 
 impl Default for StreamLimits {
@@ -802,6 +803,22 @@ mod tests {
         let limits = StreamLimits::new(10, 1);
         let _user = limits.acquire(&user("System[svc/tasks]")).unwrap();
         let _system = limits.acquire(&Principal::system("svc", "tasks")).unwrap();
+    }
+
+    #[test]
+    fn a_certificate_has_slots_apart_from_the_user_of_its_id() {
+        let limits = StreamLimits::new(10, 1);
+        let certificate =
+            user("admin").with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        let _certificate = limits.acquire(&certificate).unwrap();
+        // The user admin still has its slot, and the certificate has used its own.
+        let _user = limits.acquire(&user("admin")).unwrap();
+        assert_eq!(
+            limits.acquire(&certificate).unwrap_err(),
+            LimitReached::Principal { limit: 1 }
+        );
+        assert_eq!(limits.open_for(&certificate), 1);
+        assert_eq!(limits.open_for(&user("admin")), 1);
     }
 
     #[tokio::test(start_paused = true)]

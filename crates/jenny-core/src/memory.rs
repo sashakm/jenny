@@ -998,7 +998,7 @@ mod tests {
         for envelope in &envelopes {
             assert_eq!(
                 envelope.headers()["caller-subject"],
-                "u-7",
+                "User[u-7]",
                 "{}",
                 envelope.name()
             );

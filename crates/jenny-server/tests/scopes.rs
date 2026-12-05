@@ -244,6 +244,16 @@ async fn the_endpoints_manage_scopes_and_the_authorizer_sees_each_write_at_once(
     )
     .await;
     assert_eq!(status, 204);
+    // A certificate of the same id as a user is a member of its own (ADR-023).
+    let (status, _, _) = request(
+        addr,
+        "PUT",
+        "/j/scopes/sales/members/u-1?kind=certificate",
+        Some("admin"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 204);
 
     let (status, etag, body) = request(addr, "GET", "/j/scopes/sales", Some("admin"), None).await;
     assert_eq!(status, 200, "{body}");
@@ -252,7 +262,11 @@ async fn the_endpoints_manage_scopes_and_the_authorizer_sees_each_write_at_once(
         body,
         json!({
             "id": "sales", "parents": ["acme"], "open_grants": false,
-            "members": [{ "kind": "system", "id": "scopes-test/tasks" }, { "kind": "user", "id": "u-1" }]
+            "members": [
+                { "kind": "certificate", "id": "u-1" },
+                { "kind": "system", "id": "scopes-test/tasks" },
+                { "kind": "user", "id": "u-1" }
+            ]
         })
     );
     assert_eq!(
@@ -315,7 +329,11 @@ async fn the_endpoints_manage_scopes_and_the_authorizer_sees_each_write_at_once(
             .0,
         409
     );
-    for member in ["u-1", "scopes-test%2Ftasks?kind=system"] {
+    for member in [
+        "u-1",
+        "scopes-test%2Ftasks?kind=system",
+        "u-1?kind=certificate",
+    ] {
         let path = format!("/j/scopes/sales/members/{member}");
         assert_eq!(
             request(addr, "DELETE", &path, Some("admin"), None).await.0,

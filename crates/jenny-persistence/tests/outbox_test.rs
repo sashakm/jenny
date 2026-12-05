@@ -357,7 +357,7 @@ async fn a_replay_carries_the_headers_enriched_at_the_write_under_the_same_id() 
     assert_eq!(offered[0].id(), offered[1].id(), "the replay keeps the id");
     for envelope in &offered {
         let headers = envelope.headers();
-        assert_eq!(headers["caller-subject"], "u-7");
+        assert_eq!(headers["caller-subject"], "User[u-7]");
         assert_eq!(headers["source-service"], "my-notes");
         assert_eq!(headers["source-version"], "1.2.3");
     }

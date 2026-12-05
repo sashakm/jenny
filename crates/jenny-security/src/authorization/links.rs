@@ -16,7 +16,10 @@ use jenny_core::port::{DelegableTemplates, PolicyReference, ScopePolicies};
 use tracing::error;
 
 use super::scopes::ScopeIndex;
-use super::{CedarAuthorizer, PRINCIPAL_TYPE, PolicyError, SCOPE_TYPE, SYSTEM_TYPE, Snapshot};
+use super::{
+    CERTIFICATE_TYPE, CedarAuthorizer, PRINCIPAL_TYPE, PolicyError, SCOPE_TYPE, SYSTEM_TYPE,
+    Snapshot,
+};
 
 /// The annotation that makes a template delegable: `@delegable`, without a value.
 pub const DELEGABLE_ANNOTATION: &str = "delegable";
@@ -194,6 +197,7 @@ impl Snapshot {
                     Grantee::Member(member) => match member.kind() {
                         MemberKind::User => self.uid(PRINCIPAL_TYPE, member.id())?,
                         MemberKind::System => self.uid(SYSTEM_TYPE, member.id())?,
+                        MemberKind::Certificate => self.uid(CERTIFICATE_TYPE, member.id())?,
                     },
                     Grantee::Scope(grantee) => self.uid(SCOPE_TYPE, grantee.as_str())?,
                 };

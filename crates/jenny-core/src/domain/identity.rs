@@ -346,7 +346,8 @@ impl Display for CredentialKind {
 /// It also picks the principal's entity type from the [`kind`](Self::kind): a
 /// [`Certificate`](CredentialKind::Certificate) is `Certificate::"<id>"`, every other
 /// kind a `User`. Since it is never serialised, a principal restored from an event or a
-/// record has none, and is a `User`.
+/// record has none, and is a `User`, except an event's `Certificate[<id>]` subject,
+/// which inbound `envelope` restores with a `Certificate` descriptor (ADR-023 Decisions 5).
 ///
 /// It holds no secret: never the key or token itself.
 ///
@@ -497,7 +498,8 @@ pub enum PrincipalKind {
 /// API-key record or a JWT always yields a user.
 ///
 /// The [`credential`](Self::credential) it authenticated with is not serialised either:
-/// an authenticator sets it, and a principal restored from anywhere else has none.
+/// an authenticator sets it, and a principal restored from anywhere else has none,
+/// except an event's `Certificate[<id>]` subject (see [`CredentialDescriptor`]).
 ///
 /// ### Attributes and claimed values
 ///
@@ -638,13 +640,44 @@ impl Principal {
         self.kind == PrincipalKind::System
     }
 
+    /// `true` for a user that authenticated with a client certificate: its
+    /// [credential](Self::credential) is a [`Certificate`](CredentialKind::Certificate).
+    ///
+    /// Such a caller shares nothing with the user of the same id (ADR-023): it is
+    /// `Certificate` in Cedar, a [`MemberKind::Certificate`](super::scope::MemberKind)
+    /// member of scopes, has no stored profile, and its [`subject`](Self::subject) is
+    /// `Certificate[<id>]`.
+    pub fn is_certificate(&self) -> bool {
+        self.kind == PrincipalKind::User
+            && self
+                .credential
+                .as_ref()
+                .is_some_and(|credential| credential.kind == CredentialKind::Certificate)
+    }
+
     /// How the principal is named as the caller of something, such as in an event's
-    /// `caller-subject` header: the [`id`](Self::id) of a user, `System[<id>]` for the
-    /// service itself.
+    /// `caller-subject` header: always its kind and its [`id`](Self::id), as
+    /// `User[<id>]`, `System[<id>]` for the service itself, or `Certificate[<id>]` for a
+    /// caller that authenticated with a client certificate
+    /// ([`is_certificate`](Self::is_certificate)). The id is written as it is: the kind
+    /// is read from the tag alone, so no id can name another kind (ADR-023 Decisions 5).
+    ///
+    /// ```
+    /// use jenny_core::domain::Principal;
+    ///
+    /// assert_eq!(Principal::builder("u-7").build().subject(), "User[u-7]");
+    /// assert_eq!(Principal::system("my-notes", "tasks").subject(), "System[my-notes/tasks]");
+    /// // A user whose id looks like a system principal is still a user.
+    /// assert_eq!(
+    ///     Principal::builder("System[my-notes/tasks]").build().subject(),
+    ///     "User[System[my-notes/tasks]]"
+    /// );
+    /// ```
     pub fn subject(&self) -> String {
         match self.kind {
-            PrincipalKind::User => self.id.clone(),
             PrincipalKind::System => format!("System[{}]", self.id),
+            PrincipalKind::User if self.is_certificate() => format!("Certificate[{}]", self.id),
+            PrincipalKind::User => format!("User[{}]", self.id),
         }
     }
 
@@ -845,7 +878,32 @@ mod tests {
         let forged = Principal::builder("my-notes/tasks").build();
         assert_eq!(forged.kind(), PrincipalKind::User);
         assert_ne!(forged, Principal::system("my-notes", "tasks"));
-        assert_eq!(forged.subject(), "my-notes/tasks");
+        assert_eq!(forged.subject(), "User[my-notes/tasks]");
+    }
+
+    #[test]
+    fn a_certificate_caller_has_a_subject_of_its_own() {
+        let certificate = Principal::builder("admin")
+            .build()
+            .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        assert!(certificate.is_certificate());
+        assert_eq!(certificate.kind(), PrincipalKind::User);
+        assert_eq!(certificate.subject(), "Certificate[admin]");
+
+        for kind in [
+            CredentialKind::JsonWebToken,
+            CredentialKind::ApiKey,
+            CredentialKind::SignedKey,
+            CredentialKind::OpaqueToken,
+        ] {
+            let user = Principal::builder("admin")
+                .build()
+                .with_credential(CredentialDescriptor::new(kind));
+            assert!(!user.is_certificate(), "{kind}");
+            assert_eq!(user.subject(), "User[admin]", "{kind}");
+        }
+        assert!(!Principal::builder("admin").build().is_certificate());
+        assert!(!Principal::system("my-notes", "tasks").is_certificate());
     }
 
     #[test]
@@ -857,7 +915,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(principal.kind(), PrincipalKind::User);
-        assert_eq!(principal.subject(), "System[my-notes/tasks]");
+        assert_eq!(principal.subject(), "User[System[my-notes/tasks]]");
         assert_eq!(
             principal.raw_attribute("kind"),
             Some(&serde_json::json!("System"))

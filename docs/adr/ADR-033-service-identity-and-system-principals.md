@@ -64,7 +64,10 @@ claims, and the serde shape did not change.
 
 A system principal's `id()` is `<service>/<component>`. It displays, and is named as a
 caller (`Principal::subject`, the `caller-subject` header), as
-`System[<service>/<component>]`. The component is a free string: `tasks` for scheduled
+`System[<service>/<component>]`. A client certificate's caller is named
+`Certificate[<id>]` and a user `User[<id>]` the same way (ADR-023 Decisions 5), so a user
+whose id is `System[…]` is named `User[System[…]]` and can never pass for the service
+downstream, where inbound `envelope` reads the kind from the tag alone (#127). The component is a free string: `tasks` for scheduled
 tasks and `events` for inbound handlers today, others as adapters appear. Roles come
 from `system.roles` in configuration (default empty), set with `Principal::with_roles`.
 

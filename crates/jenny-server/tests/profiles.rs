@@ -50,7 +50,8 @@ security:
 ";
 
 /// `ApiKey <name>` is the user `<name>`, authenticated with a hashed key; `ApiKey signed`
-/// is `ada` through a signed key, and `ApiKey system` the service itself.
+/// is `ada` through a signed key, `ApiKey certificate` a client certificate named `ada`,
+/// and `ApiKey system` the service itself.
 struct Keys;
 
 #[async_trait]
@@ -67,6 +68,9 @@ impl Authenticator for Keys {
             "signed" => Principal::builder("ada")
                 .build()
                 .with_credential(CredentialDescriptor::new(CredentialKind::SignedKey)),
+            "certificate" => Principal::builder("ada")
+                .build()
+                .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
             name => Principal::builder(name)
                 .with_attribute("dept", "from-the-token")
                 .build()
@@ -250,10 +254,12 @@ async fn the_endpoint_reads_and_writes_the_callers_own_claimed_values() {
     let (status, _, _) = request(addr, "PATCH", ada, None, Some("[]")).await;
     assert_eq!(status, 400);
 
-    // Refused: no credentials, a signed key, the service itself, and whom Cedar denies.
+    // Refused: no credentials, a signed key, a client certificate named like the user
+    // (ADR-023), the service itself, and whom Cedar denies.
     for (authorization, expected) in [
         (None, 401),
         (Some("ApiKey signed"), 403),
+        (Some("ApiKey certificate"), 403),
         (Some("ApiKey system"), 403),
         (Some("ApiKey mallory"), 403),
     ] {

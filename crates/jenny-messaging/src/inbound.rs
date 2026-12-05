@@ -69,7 +69,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use jenny_core::domain::{DomainError, Principal};
+use jenny_core::domain::{CredentialDescriptor, CredentialKind, DomainError, Principal};
 use jenny_core::port::outbound::Authorizer;
 use jenny_core::port::{
     CALLER_ACTOR, CALLER_SUBJECT, Context, EventCaller, InboundEvent, RestoredCaller,
@@ -95,13 +95,19 @@ pub enum PrincipalPolicy {
     /// in the context as an [`EventCaller`] when the transport is trusted.
     #[default]
     System,
-    /// The event's caller, restored as a user with the id in `caller-subject` (and
+    /// The event's caller, restored from `caller-subject` (and
     /// `act: { sub: caller-actor }`), marked [`RestoredCaller`], so the service's policies
-    /// apply to whoever the event was raised for. It carries no roles or claims.
+    /// apply to whoever the event was raised for. It carries no roles or claims. A
+    /// `User[<id>]` subject is restored as the user `<id>` ([`EventCaller::user`]), a
+    /// `Certificate[<id>]` one as the client certificate `<id>`
+    /// ([`EventCaller::certificate`]), never as the user `<id>`.
     ///
     /// Falls back to the system principal when there is no `caller-subject`, or when it
-    /// names a system principal (`System[…]`): the service itself is never restored from
-    /// a header. Needs a trusted transport.
+    /// names a system principal (`System[<id>]`): the service itself is never restored
+    /// from a header. Any other subject (an untagged id, an unknown tag, an empty id) is
+    /// refused as `Forbidden` before the handler runs: its kind cannot be read, so it is
+    /// neither guessed nor run as the service (ADR-023 Decisions 5). Needs a trusted
+    /// transport.
     Envelope,
 }
 
@@ -334,7 +340,11 @@ impl Dispatcher {
     }
 
     /// The context a handler of `received` runs with.
-    pub fn context(&self, received: &Received) -> Context {
+    ///
+    /// Under [`PrincipalPolicy::Envelope`], `Forbidden` when the event's `caller-subject`
+    /// is not `User[<id>]`, `Certificate[<id>]` or `System[<id>]`: a subject whose kind
+    /// cannot be read is never restored as anyone, nor run as the service.
+    pub fn context(&self, received: &Received) -> Result<Context, DomainError> {
         let request_id = received
             .header(headers::CORRELATION_ID)
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
@@ -367,14 +377,28 @@ impl Dispatcher {
             cx = cx.with_authorizer(authorizer.clone());
         }
         let restored = match (&self.policy, &caller) {
-            (PrincipalPolicy::Envelope, Some(caller)) if caller.subject.starts_with("System[") => {
-                tracing::debug!(
-                    subject = caller.subject,
-                    "not restoring a system principal from an event header; running as the service"
-                );
-                None
-            }
-            (PrincipalPolicy::Envelope, Some(caller)) => Some(restore(caller)),
+            (PrincipalPolicy::Envelope, Some(caller)) => match restore(caller) {
+                Restored::Caller(principal) => Some(*principal),
+                Restored::Service => {
+                    tracing::debug!(
+                        subject = caller.subject,
+                        "not restoring a system principal from an event header; running as the service"
+                    );
+                    None
+                }
+                Restored::Refused => {
+                    let event = cx.get::<InboundEvent>();
+                    tracing::warn!(
+                        event.id = ?event.and_then(|e| e.id),
+                        event.name = event.map(|e| e.name.as_str()).unwrap_or_default(),
+                        "refusing an event whose caller-subject names no known principal kind"
+                    );
+                    tracing::debug!(subject = caller.subject, "refused caller-subject");
+                    return Err(DomainError::forbidden(
+                        "the event's caller-subject is not User[…], Certificate[…] or System[…]",
+                    ));
+                }
+            },
             (PrincipalPolicy::Envelope, None) => {
                 tracing::debug!(
                     event = %cx.get::<InboundEvent>().map(|e| e.name.as_str()).unwrap_or_default(),
@@ -391,13 +415,16 @@ impl Dispatcher {
         if let Some(caller) = caller {
             cx = cx.with(caller);
         }
-        cx
+        Ok(cx)
     }
 
-    /// Build the context for `received` and run `handler` with it.
+    /// Build the context for `received` and run `handler` with it; a context refused
+    /// (see [`context`](Self::context)) fails without calling the handler.
     pub async fn dispatch(&self, handler: &Dispatch, received: &Received) -> Outcome {
-        let cx = self.context(received);
-        handler.call(&received.payload, cx).await
+        match self.context(received) {
+            Ok(cx) => handler.call(&received.payload, cx).await,
+            Err(error) => Outcome::Failed(error),
+        }
     }
 }
 
@@ -668,21 +695,43 @@ impl topmesys::EventConsumer for BusHandler {
     }
 }
 
-/// A thin user with the subject's id, and `act` when someone acted for them.
-fn restore(caller: &EventCaller) -> Principal {
-    let builder = Principal::builder(&caller.subject);
-    match &caller.actor {
+/// Who an `envelope` handler runs as, read from the subject's tag alone.
+enum Restored {
+    /// A thin user with the `User[<id>]` subject's id, or for a `Certificate[<id>]`
+    /// subject the certificate `<id>`, never the user `<id>` (ADR-023); with `act` when
+    /// someone acted for them.
+    Caller(Box<Principal>),
+    /// A `System[<id>]` subject: the service itself, never restored from a header.
+    Service,
+    /// Any other subject: no kind can be read from it.
+    Refused,
+}
+
+fn restore(caller: &EventCaller) -> Restored {
+    let (id, certificate) = match (caller.user(), caller.certificate(), caller.system()) {
+        (Some(user), _, _) => (user, false),
+        (_, Some(certificate), _) => (certificate, true),
+        (_, _, Some(_)) => return Restored::Service,
+        _ => return Restored::Refused,
+    };
+    let builder = Principal::builder(id);
+    let principal = match &caller.actor {
         Some(actor) => builder.with_attribute("act", serde_json::json!({ "sub": actor })),
         None => builder,
     }
-    .build()
+    .build();
+    Restored::Caller(Box::new(if certificate {
+        principal.with_credential(CredentialDescriptor::new(CredentialKind::Certificate))
+    } else {
+        principal
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use jenny_core::domain::PrincipalKind;
-    use jenny_core::port::{Caller, Events};
+    use jenny_core::port::{Caller, Enrich, Events};
     use jenny_core::testing::RecordedEvents;
     use std::sync::Mutex;
 
@@ -706,10 +755,14 @@ mod tests {
     fn the_request_id_is_the_correlation_id_when_it_is_a_uuid() {
         let id = uuid::Uuid::new_v4();
         let dispatcher = Dispatcher::new(system(), true);
-        let cx = dispatcher.context(&received(&[(headers::CORRELATION_ID, &id.to_string())]));
+        let cx = dispatcher
+            .context(&received(&[(headers::CORRELATION_ID, &id.to_string())]))
+            .unwrap();
         assert_eq!(cx.request_id(), id);
 
-        let cx = dispatcher.context(&received(&[(headers::CORRELATION_ID, "not-a-uuid")]));
+        let cx = dispatcher
+            .context(&received(&[(headers::CORRELATION_ID, "not-a-uuid")]))
+            .unwrap();
         assert_ne!(cx.request_id(), uuid::Uuid::nil());
         assert_ne!(cx.request_id().to_string(), "not-a-uuid");
     }
@@ -717,11 +770,13 @@ mod tests {
     #[test]
     fn the_inbound_event_describes_the_delivery() {
         let id = uuid::Uuid::new_v4();
-        let cx = Dispatcher::new(system(), true).context(&received(&[
-            (headers::EVENT_ID, &id.to_string()),
-            (headers::EVENT_NAME, "order.created"),
-            (headers::OCCURRED_AT, "2026-11-28T10:00:00+00:00"),
-        ]));
+        let cx = Dispatcher::new(system(), true)
+            .context(&received(&[
+                (headers::EVENT_ID, &id.to_string()),
+                (headers::EVENT_NAME, "order.created"),
+                (headers::OCCURRED_AT, "2026-11-28T10:00:00+00:00"),
+            ]))
+            .unwrap();
         let event = cx.get::<InboundEvent>().unwrap();
         assert_eq!(event.id, Some(id));
         assert_eq!(event.name, "order.created");
@@ -731,7 +786,9 @@ mod tests {
         );
         assert_eq!(event.attempt, 2);
 
-        let bare = Dispatcher::new(system(), true).context(&received(&[]));
+        let bare = Dispatcher::new(system(), true)
+            .context(&received(&[]))
+            .unwrap();
         assert_eq!(
             bare.get::<InboundEvent>().unwrap().name,
             "SHOP.shop.order.created"
@@ -741,13 +798,17 @@ mod tests {
     #[test]
     fn by_default_the_service_handles_it_and_the_caller_is_only_noted() {
         let cx = Dispatcher::new(system(), true)
-            .context(&received(&[(CALLER_SUBJECT, "u-7"), (CALLER_ACTOR, "bff")]));
+            .context(&received(&[
+                (CALLER_SUBJECT, "User[u-7]"),
+                (CALLER_ACTOR, "bff"),
+            ]))
+            .unwrap();
         assert_eq!(cx.principal().unwrap().subject(), "System[my-notes/events]");
         assert!(cx.get::<RestoredCaller>().is_none());
         assert_eq!(
             cx.get::<EventCaller>(),
             Some(&EventCaller {
-                subject: "u-7".into(),
+                subject: "User[u-7]".into(),
                 actor: Some("bff".into())
             })
         );
@@ -755,7 +816,9 @@ mod tests {
 
     #[test]
     fn untrusted_caller_headers_are_dropped() {
-        let cx = Dispatcher::new(system(), false).context(&received(&[(CALLER_SUBJECT, "u-7")]));
+        let cx = Dispatcher::new(system(), false)
+            .context(&received(&[(CALLER_SUBJECT, "User[u-7]")]))
+            .unwrap();
         assert!(cx.get::<EventCaller>().is_none());
         assert!(cx.principal().unwrap().is_system());
     }
@@ -778,7 +841,12 @@ mod tests {
         let dispatcher = Dispatcher::new(system(), true)
             .with_policy(PrincipalPolicy::Envelope)
             .unwrap();
-        let cx = dispatcher.context(&received(&[(CALLER_SUBJECT, "u-7"), (CALLER_ACTOR, "bff")]));
+        let cx = dispatcher
+            .context(&received(&[
+                (CALLER_SUBJECT, "User[u-7]"),
+                (CALLER_ACTOR, "bff"),
+            ]))
+            .unwrap();
         let principal = cx.principal().unwrap();
         assert_eq!(principal.kind(), PrincipalKind::User);
         assert_eq!(principal.id(), "u-7");
@@ -790,8 +858,65 @@ mod tests {
         assert!(principal.roles().is_empty());
         assert!(cx.get::<RestoredCaller>().is_some());
 
-        let without_actor = dispatcher.context(&received(&[(CALLER_SUBJECT, "u-7")]));
+        let without_actor = dispatcher
+            .context(&received(&[(CALLER_SUBJECT, "User[u-7]")]))
+            .unwrap();
         assert!(without_actor.principal().unwrap().attributes().is_empty());
+    }
+
+    #[test]
+    fn envelope_restores_a_certificate_caller_as_a_certificate_not_the_user_of_its_id() {
+        let dispatcher = Dispatcher::new(system(), true)
+            .with_policy(PrincipalPolicy::Envelope)
+            .unwrap();
+        // What a certificate caller's event carries, written by `Caller`.
+        let raised = Context::new().with_principal(
+            Principal::builder("admin")
+                .build()
+                .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
+        );
+        let mut written = jenny_core::port::Headers::new();
+        Caller.enrich(&raised, &mut written);
+        let subject = written.get(CALLER_SUBJECT).unwrap().to_string();
+        assert_eq!(subject, "Certificate[admin]");
+
+        let cx = dispatcher
+            .context(&received(&[
+                (CALLER_SUBJECT, &subject),
+                (CALLER_ACTOR, "bff"),
+            ]))
+            .unwrap();
+        let principal = cx.principal().unwrap();
+        assert_eq!(principal.id(), "admin");
+        assert!(principal.is_certificate());
+        assert_eq!(principal.kind(), PrincipalKind::User);
+        assert_eq!(principal.subject(), "Certificate[admin]");
+        assert_eq!(
+            principal.raw_attribute("act"),
+            Some(&serde_json::json!({ "sub": "bff" }))
+        );
+        assert!(principal.roles().is_empty());
+        assert!(cx.get::<RestoredCaller>().is_some());
+        assert_eq!(
+            cx.get::<EventCaller>().unwrap().certificate(),
+            Some("admin")
+        );
+
+        // The user admin is restored as a user, and the two never meet.
+        let user = dispatcher
+            .context(&received(&[(CALLER_SUBJECT, "User[admin]")]))
+            .unwrap();
+        let user = user.principal().unwrap();
+        assert!(!user.is_certificate());
+        assert_eq!(user.subject(), "User[admin]");
+        assert_eq!(
+            jenny_core::domain::scope::Member::of(user),
+            jenny_core::domain::scope::Member::user("admin")
+        );
+        assert_eq!(
+            jenny_core::domain::scope::Member::of(principal),
+            jenny_core::domain::scope::Member::certificate("admin")
+        );
     }
 
     #[test]
@@ -804,11 +929,113 @@ mod tests {
             vec![(CALLER_SUBJECT, "")],
             vec![(CALLER_SUBJECT, "System[other/tasks]")],
         ] {
-            let cx = dispatcher.context(&received(&headers));
+            let cx = dispatcher.context(&received(&headers)).unwrap();
             assert!(cx.principal().unwrap().is_system(), "{headers:?}");
             assert_eq!(cx.principal().unwrap().id(), "my-notes/events");
             assert!(cx.get::<RestoredCaller>().is_none());
         }
+    }
+
+    /// What `Caller` writes for `principal`'s events, then what `envelope` restores.
+    fn round_trip(principal: Principal) -> (String, Principal) {
+        let mut written = jenny_core::port::Headers::new();
+        Caller.enrich(&Context::new().with_principal(principal), &mut written);
+        let subject = written.get(CALLER_SUBJECT).unwrap().to_string();
+        let cx = Dispatcher::new(system(), true)
+            .with_policy(PrincipalPolicy::Envelope)
+            .unwrap()
+            .context(&received(&[(CALLER_SUBJECT, &subject)]))
+            .unwrap();
+        assert!(cx.get::<RestoredCaller>().is_some(), "{subject}");
+        (subject, cx.principal().unwrap().clone())
+    }
+
+    #[test]
+    fn a_user_whose_id_names_a_system_principal_is_restored_as_that_user_not_the_service() {
+        let (subject, restored) = round_trip(Principal::builder("System[my-notes/tasks]").build());
+        assert_eq!(subject, "User[System[my-notes/tasks]]");
+        assert!(!restored.is_system());
+        assert_eq!(restored.kind(), PrincipalKind::User);
+        assert_eq!(restored.id(), "System[my-notes/tasks]");
+
+        // An unclosed one too.
+        let (_, restored) = round_trip(Principal::builder("System[my-notes").build());
+        assert!(!restored.is_system());
+        assert_eq!(restored.id(), "System[my-notes");
+    }
+
+    #[test]
+    fn a_user_whose_id_names_a_certificate_is_restored_as_that_user_not_the_certificate() {
+        let (subject, restored) = round_trip(Principal::builder("Certificate[ops]").build());
+        assert_eq!(subject, "User[Certificate[ops]]");
+        assert!(!restored.is_certificate());
+        assert_eq!(restored.id(), "Certificate[ops]");
+        assert_eq!(
+            jenny_core::domain::scope::Member::of(&restored),
+            jenny_core::domain::scope::Member::user("Certificate[ops]")
+        );
+
+        // A user whose id is itself tagged as a user keeps its whole id.
+        let (subject, restored) = round_trip(Principal::builder("User[x]").build());
+        assert_eq!(subject, "User[User[x]]");
+        assert_eq!(restored.id(), "User[x]");
+
+        // And a certificate whose id looks tagged is still that certificate.
+        let (subject, restored) = round_trip(
+            Principal::builder("User[x]")
+                .build()
+                .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
+        );
+        assert_eq!(subject, "Certificate[User[x]]");
+        assert!(restored.is_certificate());
+        assert_eq!(restored.id(), "User[x]");
+    }
+
+    #[tokio::test]
+    async fn envelope_refuses_a_subject_without_a_known_kind_before_the_handler_runs() {
+        let dispatcher = Dispatcher::new(system(), true)
+            .with_policy(PrincipalPolicy::Envelope)
+            .unwrap();
+        let calls = Arc::new(Mutex::new(0));
+        let counted = calls.clone();
+        let handler = Dispatch::new(move |_: serde_json::Value, _: Context| {
+            *counted.lock().unwrap() += 1;
+            async { Ok(()) }
+        });
+        for subject in [
+            "u-7",
+            "Foo[x]",
+            "User[]",
+            "User[u-7",
+            "Certificate[]",
+            "System[]",
+            "System[my-notes",
+            "user[u-7]",
+        ] {
+            let mut event = received(&[(CALLER_SUBJECT, subject)]);
+            event.payload = b"{}".to_vec();
+            assert!(
+                matches!(
+                    dispatcher.context(&event),
+                    Err(DomainError::Forbidden { .. })
+                ),
+                "{subject}"
+            );
+            let outcome = dispatcher.dispatch(&handler, &event).await;
+            assert!(
+                matches!(outcome, Outcome::Failed(DomainError::Forbidden { .. })),
+                "{subject}: {outcome:?}"
+            );
+            assert!(!outcome.is_retryable());
+        }
+        assert_eq!(*calls.lock().unwrap(), 0, "the handler never ran");
+
+        // Under the `system` policy the subject is only noted, whatever it is.
+        let cx = Dispatcher::new(system(), true)
+            .context(&received(&[(CALLER_SUBJECT, "Foo[x]")]))
+            .unwrap();
+        assert!(cx.principal().unwrap().is_system());
+        assert_eq!(cx.get::<EventCaller>().unwrap().subject, "Foo[x]");
     }
 
     #[test]
@@ -936,7 +1163,7 @@ mod tests {
                 &dispatch,
                 &received(&[
                     (headers::CORRELATION_ID, &id.to_string()),
-                    (CALLER_SUBJECT, "u-7"),
+                    (CALLER_SUBJECT, "User[u-7]"),
                 ]),
             )
             .await;
@@ -957,7 +1184,7 @@ mod tests {
         );
         events_a.publish(&Shipped, &cx_a).await;
         let first = &recorded_a.envelopes()[0];
-        assert_eq!(first.headers()[CALLER_SUBJECT], "u-7");
+        assert_eq!(first.headers()[CALLER_SUBJECT], "User[u-7]");
         assert_eq!(first.headers()[CALLER_ACTOR], "service-a");
 
         // Service B, in `envelope` mode, raises another event from it.
@@ -973,7 +1200,7 @@ mod tests {
             Outcome::Handled
         ));
         let second = &recorded_b.envelopes()[0];
-        assert_eq!(second.headers()[CALLER_SUBJECT], "u-7");
+        assert_eq!(second.headers()[CALLER_SUBJECT], "User[u-7]");
         assert_eq!(second.headers()[CALLER_ACTOR], "service-a");
     }
 
@@ -1017,7 +1244,10 @@ mod tests {
         ))
     }
 
+    /// The recording is installed first: a drop counted before it exists is lost, and
+    /// [`dropped`] would see nothing however the tests are ordered or filtered.
     fn bus_handler(dispatch: Dispatch, retries: &BusRetries) -> BusHandler {
+        jenny_core::testing::metrics::recording();
         BusHandler::new("shop.order.*", dispatch, Dispatcher::new(system(), true))
             .with_retries(retries.clone())
     }
@@ -1113,6 +1343,37 @@ mod tests {
         retries.finish().await;
         assert_eq!(calls.lock().unwrap().as_slice(), [1]);
         assert!(dropped("bus.forbidden").is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn on_the_bus_a_refused_subject_is_neither_handled_retried_nor_counted_as_dropped() {
+        use topmesys::EventConsumer as _;
+        let retries = BusRetries::default();
+        let (dispatch, calls) = scripted(vec![None]);
+        let envelope = Dispatcher::new(system(), true)
+            .with_policy(PrincipalPolicy::Envelope)
+            .unwrap();
+        jenny_core::testing::metrics::recording();
+        let handler =
+            BusHandler::new("shop.order.*", dispatch, envelope).with_retries(retries.clone());
+        for subject in ["u-7", "Foo[x]", "User[]", "User[u-7"] {
+            let pattern = topmesys::EventTopic::new("shop.order.*")
+                .as_subscription()
+                .unwrap();
+            let message =
+                topmesys::EventMessage::new("shop.order.created", br#"{"id":7}"#.to_vec())
+                    .unwrap()
+                    .with_header(headers::EVENT_NAME, "bus.refused")
+                    .with_header(CALLER_SUBJECT, subject);
+            handler
+                .handle_event(&(), &topmesys::Delivery::new(message, pattern))
+                .await
+                .unwrap();
+            assert_eq!(retries.pending(), 0, "{subject}");
+        }
+        retries.finish().await;
+        assert!(calls.lock().unwrap().is_empty(), "the handler never ran");
+        assert!(dropped("bus.refused").is_empty());
     }
 
     /// A lasting outage must not hold the broker's deliveries: past the pending

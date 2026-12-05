@@ -842,12 +842,12 @@ mod tests {
             ("Nats-Msg-Id".to_string(), "e-1".to_string()),
             ("Nats-Expected-Stream".to_string(), "SHOP".to_string()),
             ("event-id".to_string(), "e-1".to_string()),
-            ("caller-subject".to_string(), "u-7".to_string()),
+            ("caller-subject".to_string(), "User[u-7]".to_string()),
         ]);
         let headers =
             dead_letter_headers(&original, "invalid: zero", "SHOP.shop.orders.created", 5);
         assert_eq!(headers["event-id"], "e-1");
-        assert_eq!(headers["caller-subject"], "u-7");
+        assert_eq!(headers["caller-subject"], "User[u-7]");
         assert_eq!(headers[DEAD_LETTER_REASON], "invalid: zero");
         assert_eq!(headers[DEAD_LETTER_SUBJECT], "SHOP.shop.orders.created");
         assert_eq!(headers[DEAD_LETTER_DELIVERIES], "5");

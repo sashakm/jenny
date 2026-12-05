@@ -27,8 +27,9 @@ use std::collections::BTreeMap;
 use super::context::Context;
 use crate::domain::Principal;
 
-/// Who an event was raised for: [`Principal::subject`], the id of a user or
-/// `System[<service>/<component>]` for the service itself. Written by [`Caller`].
+/// Who an event was raised for: [`Principal::subject`], the id of a user,
+/// `System[<service>/<component>]` for the service itself, or `Certificate[<id>]` for a
+/// caller that authenticated with a client certificate. Written by [`Caller`].
 pub const CALLER_SUBJECT: &str = "caller-subject";
 /// Who actually acted, when that was someone else on the subject's behalf: the `sub` of
 /// the principal's RFC 8693 `act` claim. Written by [`Caller`].
@@ -163,8 +164,11 @@ where
 /// Writes who raised the event, as RFC 8693 names them: [`CALLER_SUBJECT`], and
 /// [`CALLER_ACTOR`] when someone acted on the subject's behalf.
 ///
-/// - `caller-subject` is [`Principal::subject`]: a user's id, or `System[…]` for the
-///   service itself.
+/// - `caller-subject` is [`Principal::subject`], always tagged with the principal's
+///   kind: `User[<id>]`, `System[<id>]` for the service itself, or `Certificate[<id>]`
+///   for a client certificate's caller. A consumer reads the kind from the tag alone,
+///   so no id can pass for another kind, nor a certificate for the user of its id
+///   (ADR-023 Decisions 5).
 /// - `caller-actor` is `act.sub` from the principal's `act` attribute (a token-exchange
 ///   token's `act` claim), only when `act` is an object with a string `sub`. Only the
 ///   outermost `act` is read: RFC 8693 says nested ones are informational and must not
@@ -279,10 +283,10 @@ mod tests {
     }
 
     #[test]
-    fn caller_writes_a_users_id_and_a_system_principals_form() {
+    fn caller_always_writes_the_principals_kind() {
         let user = Context::new().with_principal(Principal::builder("u-7").build());
         let headers = enriched(&Caller, &user);
-        assert_eq!(headers.get(CALLER_SUBJECT), Some("u-7"));
+        assert_eq!(headers.get(CALLER_SUBJECT), Some("User[u-7]"));
         assert_eq!(headers.get(CALLER_ACTOR), None);
 
         let system = Context::new().with_principal(Principal::system("my-notes", "tasks"));
@@ -290,6 +294,36 @@ mod tests {
             enriched(&Caller, &system).get(CALLER_SUBJECT),
             Some("System[my-notes/tasks]")
         );
+
+        // A user whose id looks like another kind is still tagged as a user.
+        for id in ["System[my-notes/tasks]", "Certificate[ops]", "User[x]"] {
+            let user = Context::new().with_principal(Principal::builder(id).build());
+            assert_eq!(
+                enriched(&Caller, &user).get(CALLER_SUBJECT),
+                Some(format!("User[{id}]").as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn caller_never_names_a_certificate_as_the_user_of_its_id() {
+        use crate::domain::{CredentialDescriptor, CredentialKind};
+
+        let certificate = Context::new().with_principal(
+            Principal::builder("admin")
+                .build()
+                .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
+        );
+        let token = Context::new().with_principal(
+            Principal::builder("admin")
+                .build()
+                .with_credential(CredentialDescriptor::new(CredentialKind::JsonWebToken)),
+        );
+        let certificate = enriched(&Caller, &certificate);
+        let token = enriched(&Caller, &token);
+        assert_eq!(certificate.get(CALLER_SUBJECT), Some("Certificate[admin]"));
+        assert_eq!(token.get(CALLER_SUBJECT), Some("User[admin]"));
+        assert_ne!(certificate.get(CALLER_SUBJECT), token.get(CALLER_SUBJECT));
     }
 
     #[test]
@@ -299,7 +333,7 @@ mod tests {
                 .with_principal(Principal::builder("u-7").with_attribute("act", act).build())
         };
         let delegated = enriched(&Caller, &with_act(json!({ "sub": "bff" })));
-        assert_eq!(delegated.get(CALLER_SUBJECT), Some("u-7"));
+        assert_eq!(delegated.get(CALLER_SUBJECT), Some("User[u-7]"));
         assert_eq!(delegated.get(CALLER_ACTOR), Some("bff"));
 
         let nested = enriched(
@@ -316,7 +350,7 @@ mod tests {
         ] {
             let headers = enriched(&Caller, &with_act(no_actor.clone()));
             assert_eq!(headers.get(CALLER_ACTOR), None, "{no_actor}");
-            assert_eq!(headers.get(CALLER_SUBJECT), Some("u-7"));
+            assert_eq!(headers.get(CALLER_SUBJECT), Some("User[u-7]"));
         }
     }
 
