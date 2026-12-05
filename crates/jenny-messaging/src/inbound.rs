@@ -1244,7 +1244,10 @@ mod tests {
         ))
     }
 
+    /// The recording is installed first: a drop counted before it exists is lost, and
+    /// [`dropped`] would see nothing however the tests are ordered or filtered.
     fn bus_handler(dispatch: Dispatch, retries: &BusRetries) -> BusHandler {
+        jenny_core::testing::metrics::recording();
         BusHandler::new("shop.order.*", dispatch, Dispatcher::new(system(), true))
             .with_retries(retries.clone())
     }
