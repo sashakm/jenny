@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use jenny::{Context, Criteria, DomainResult, Events, Loaded, StoreExt, Version, use_cases};
 
-use crate::domain::model::item::{
-    Item, ItemId, ItemName,
-};
+use crate::domain::model::item::Item;
+use crate::domain::model::item::ItemId;
+use crate::domain::model::item::ItemName;
 use crate::domain::port::item_store::ItemStore;
 
 /// The types every inbound adapter converges on.
@@ -43,11 +43,7 @@ impl Items {
         Self { store, events }
     }
 
-    pub async fn create(
-        &self,
-        cmd: CreateItem,
-        cx: &Context,
-    ) -> DomainResult<ItemId> {
+    pub async fn create(&self, cmd: CreateItem, cx: &Context) -> DomainResult<ItemId> {
         let (entity, created) = Item::create(cmd.name);
         // The entity and the event that says so, together: in one transaction when the
         // store keeps an outbox, published right after the insert otherwise.
@@ -61,19 +57,11 @@ impl Items {
 
     /// Paging, sorting and filtering are the store's job; which attributes a client may
     /// name is the allowlist it was built with in `main.rs`.
-    pub async fn list(
-        &self,
-        criteria: &Criteria,
-        _cx: &Context,
-    ) -> DomainResult<Vec<Item>> {
+    pub async fn list(&self, criteria: &Criteria, _cx: &Context) -> DomainResult<Vec<Item>> {
         self.store.list(criteria).await
     }
 
-    pub async fn fetch(
-        &self,
-        id: ItemId,
-        _cx: &Context,
-    ) -> DomainResult<Loaded<Item>> {
+    pub async fn fetch(&self, id: ItemId, _cx: &Context) -> DomainResult<Loaded<Item>> {
         self.store.load(&id).await
     }
 
@@ -100,9 +88,7 @@ impl Items {
     }
 
     pub async fn archive(&self, id: ItemId, _cx: &Context) -> DomainResult<()> {
-        self.store
-            .change(&id, Item::archive)
-            .await?;
+        self.store.change(&id, Item::archive).await?;
         Ok(())
     }
 
@@ -143,11 +129,19 @@ mod tests {
         let cx = Context::new();
 
         let id = service
-            .create(CreateItem { name: name("first") }, &cx)
+            .create(
+                CreateItem {
+                    name: name("first"),
+                },
+                &cx,
+            )
             .await
             .unwrap();
 
-        assert_eq!(service.fetch(id, &cx).await.unwrap().name().as_str(), "first");
+        assert_eq!(
+            service.fetch(id, &cx).await.unwrap().name().as_str(),
+            "first"
+        );
         assert_eq!(events.names(), ["item.created"]);
     }
 
@@ -166,12 +160,24 @@ mod tests {
         let (service, events) = subject();
         let cx = Context::new();
         let id = service
-            .create(CreateItem { name: name("first") }, &cx)
+            .create(
+                CreateItem {
+                    name: name("first"),
+                },
+                &cx,
+            )
             .await
             .unwrap();
 
         service
-            .rename(id, RenameItem { name: name("second") }, None, &cx)
+            .rename(
+                id,
+                RenameItem {
+                    name: name("second"),
+                },
+                None,
+                &cx,
+            )
             .await
             .unwrap();
 
@@ -186,17 +192,36 @@ mod tests {
         let (service, _) = subject();
         let cx = Context::new();
         let id = service
-            .create(CreateItem { name: name("first") }, &cx)
+            .create(
+                CreateItem {
+                    name: name("first"),
+                },
+                &cx,
+            )
             .await
             .unwrap();
         let read = service.fetch(id, &cx).await.unwrap().version();
         service
-            .rename(id, RenameItem { name: name("second") }, Some(read), &cx)
+            .rename(
+                id,
+                RenameItem {
+                    name: name("second"),
+                },
+                Some(read),
+                &cx,
+            )
             .await
             .unwrap();
 
         let err = service
-            .rename(id, RenameItem { name: name("third") }, Some(read), &cx)
+            .rename(
+                id,
+                RenameItem {
+                    name: name("third"),
+                },
+                Some(read),
+                &cx,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, DomainError::Stale { .. }), "{err}");
@@ -207,7 +232,12 @@ mod tests {
         let (service, _) = subject();
         let cx = Context::new();
         let id = service
-            .create(CreateItem { name: name("first") }, &cx)
+            .create(
+                CreateItem {
+                    name: name("first"),
+                },
+                &cx,
+            )
             .await
             .unwrap();
 
@@ -223,7 +253,12 @@ mod tests {
         let (service, _) = subject();
         let cx = Context::new();
         let id = service
-            .create(CreateItem { name: name("first") }, &cx)
+            .create(
+                CreateItem {
+                    name: name("first"),
+                },
+                &cx,
+            )
             .await
             .unwrap();
 

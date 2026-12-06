@@ -92,10 +92,12 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
 - **`examples/basic` is pinned to the templates byte for byte.** `cargo-jenny`'s
   `tests/basic_example.rs` generates a default project and compares its `domain/`,
   `application/`, `adapter/` and `config.yaml` with the example, allowing only the
-  substitutions in its `ALLOWED`; the example's `rustfmt.toml` keeps rustfmt off them,
-  since the templates' output is not rustfmt-clean. A template change that touches a
-  default project means regenerating those files into the example. Never run `rustfmt`
-  on its `main.rs` with that config overridden: it follows the `mod`s and reflows them.
+  substitutions in its `ALLOWED`. The example is under `cargo fmt --check`, so a default
+  project (`item`) must come out rustfmt-clean: write template lines as rustfmt would
+  lay them out for `item`, and never put a placeholder right after a literal `{` (the
+  renderer refuses `{{{`; use one `use` line per name instead). Longer names may still
+  need `cargo fmt`. A template change that touches a default project means regenerating
+  those files into the example.
 - **Issues filed before #56 call the kitchen sink `examples/basic`.** Until #56 the
   example that exercised every backend was named `basic`; in those issues' acceptance
   criteria, `examples/basic`, `--example basic` and `basic-example` mean

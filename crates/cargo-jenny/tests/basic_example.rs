@@ -3,10 +3,11 @@
 //! compares it with the example.
 //!
 //! `domain/`, `application/`, `adapter/` and `config.yaml` must match file for file and
-//! byte for byte (the example's `rustfmt.toml` keeps rustfmt off them), with the
-//! differences listed in [`ALLOWED`] and nothing else. The generated `lib.rs`, `main.rs`
-//! and `tests/api_test.rs` become the example's `main.rs` and `example_test.rs` by hand:
-//! an example is one binary, so they are not compared.
+//! byte for byte, with the differences listed in [`ALLOWED`] and nothing else. The
+//! example is under the workspace's `cargo fmt --check`, so a default project's output
+//! must also be rustfmt-clean. The generated `lib.rs`, `main.rs` and `tests/api_test.rs`
+//! become the example's `main.rs` and `example_test.rs` by hand: an example is one
+//! binary, so they are not compared.
 //!
 //! When this fails after a template change, regenerate the files into the example
 //! (`cargo jenny new basic --path <dir>`, then copy `src/{domain,application,adapter}`
@@ -40,7 +41,6 @@ const EXAMPLE_ROOT: &[&str] = &[
     "domain",
     "example_test.rs",
     "main.rs",
-    "rustfmt.toml",
 ];
 
 fn example() -> PathBuf {
@@ -143,7 +143,7 @@ fn the_basic_example_is_what_cargo_jenny_new_generates() {
     root.sort();
     assert_eq!(
         root, EXAMPLE_ROOT,
-        "examples/basic holds only the generated rings, config.yaml, main.rs, \
-         example_test.rs and rustfmt.toml"
+        "examples/basic holds only the generated rings, config.yaml, main.rs and \
+         example_test.rs"
     );
 }

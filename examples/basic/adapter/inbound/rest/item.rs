@@ -22,12 +22,10 @@ use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::application::item::{
-    CreateItem, RenameItem, Items,
-};
-use crate::domain::model::item::{
-    Item, ItemId, ItemName,
-};
+use crate::application::item::{CreateItem, Items, RenameItem};
+use crate::domain::model::item::Item;
+use crate::domain::model::item::ItemId;
+use crate::domain::model::item::ItemName;
 
 /// A item to create or replace.
 ///
@@ -123,10 +121,7 @@ async fn create(
     Body(dto): Body<ItemRequest>,
 ) -> ApiResult<(StatusCode, Body<ItemCreated>)> {
     let id = service.create(dto.try_into()?, &cx).await?;
-    Ok((
-        StatusCode::CREATED,
-        Body(ItemCreated { id: id.as_uuid() }),
-    ))
+    Ok((StatusCode::CREATED, Body(ItemCreated { id: id.as_uuid() })))
 }
 
 async fn fetch(
@@ -169,9 +164,7 @@ async fn delete(
     IfMatch(expected): IfMatch,
     cx: Ctx,
 ) -> ApiResult<Body<ItemResponse>> {
-    let removed = service
-        .delete(ItemId::from_uuid(id), expected, &cx)
-        .await?;
+    let removed = service.delete(ItemId::from_uuid(id), expected, &cx).await?;
     Ok(Body(ItemResponse::from(&removed)))
 }
 
