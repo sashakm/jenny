@@ -96,9 +96,12 @@ impl AuthenticationConfig {
         self
     }
 
-    /// Accept the client certificates the server's TLS handshake verified (ADR-023):
-    /// the principal is named by a field of the certificate, and its fields become
-    /// attributes. See [`certificate`].
+    /// Accept the client certificates the server's TLS handshake (or a trusted proxy)
+    /// verified (ADR-023): a machine certificate's principal is named by a field of the
+    /// certificate, and a certificate a listed CA issued is the user the service's
+    /// [`CertificateUsers`](certificate::CertificateUsers) resolver names (Decisions 6);
+    /// either way its fields become attributes. A resolver that fails refuses the
+    /// certificate as unavailable (503). See [`certificate`].
     pub fn with_certificates_enabled(mut self, config: CertificateAuthConfig) -> Self {
         self.certificates = Some(config);
         self
@@ -326,8 +329,12 @@ impl AuthenticationConfig {
                         "certificate authentication is not enabled".to_string(),
                     );
                 };
-                match config.principal(certificate) {
+                match config.principal(certificate).await {
                     Ok(principal) => (Ok(principal), None),
+                    Err(e @ CertificateError::Unavailable { retry_after }) => (
+                        Err(AuthenticationError::unavailable(e.to_string(), retry_after)),
+                        Some(FailureReason::Unavailable),
+                    ),
                     Err(e @ CertificateError::Malformed(_)) => {
                         refuse(FailureReason::Malformed, e.to_string())
                     }
@@ -386,6 +393,73 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("unknown api key"));
+    }
+
+    #[tokio::test]
+    async fn a_users_certificate_is_refused_401_without_a_user_and_503_when_unresolved() {
+        use crate::authentication::certificate::{
+            CertificateFields, CertificateUser, CertificateUsers,
+        };
+        use jenny_core::domain::{ClientCertificate, DomainError, PrincipalKind};
+        use std::time::Duration;
+
+        struct Answer(fn() -> Result<Option<CertificateUser>, DomainError>);
+        #[async_trait]
+        impl CertificateUsers for Answer {
+            async fn user(
+                &self,
+                _: &CertificateFields,
+                _: &ClientCertificate,
+            ) -> Result<Option<CertificateUser>, DomainError> {
+                (self.0)()
+            }
+        }
+
+        let ca = rcgen::CertifiedIssuer::self_signed(
+            {
+                let mut params = rcgen::CertificateParams::default();
+                params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+                params
+            },
+            rcgen::KeyPair::generate().unwrap(),
+        )
+        .unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["ada.people".to_string()])
+            .unwrap()
+            .signed_by(&rcgen::KeyPair::generate().unwrap(), &ca)
+            .unwrap();
+        let credentials = Credentials::Certificate(ClientCertificate::new(leaf.der().to_vec(), []));
+        let with = |answer| {
+            AuthenticationConfig::default().with_certificates_enabled(
+                CertificateAuthConfig::default()
+                    .with_user_issuer(ca.der().to_vec())
+                    .unwrap()
+                    .with_users(Arc::new(Answer(answer))),
+            )
+        };
+
+        let principal = with(|| Ok(Some(CertificateUser::new("u-ada"))))
+            .authenticate(&credentials)
+            .await
+            .unwrap();
+        assert_eq!(principal.kind(), PrincipalKind::User);
+        assert_eq!(principal.id(), "u-ada");
+
+        let err = with(|| Ok(None))
+            .authenticate(&credentials)
+            .await
+            .unwrap_err();
+        assert!(!err.is_unavailable(), "{err}");
+        let err = with(|| Err(DomainError::unavailable("down", Duration::from_secs(9))))
+            .authenticate(&credentials)
+            .await
+            .unwrap_err();
+        assert_eq!(err.retry_after(), Some(Duration::from_secs(9)), "{err}");
+        let err = with(|| Err(DomainError::internal("broken")))
+            .authenticate(&credentials)
+            .await
+            .unwrap_err();
+        assert_eq!(err.retry_after(), Some(Duration::from_secs(5)), "{err}");
     }
 
     #[tokio::test]

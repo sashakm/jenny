@@ -32,6 +32,9 @@ url = { workspace = true }
 uuid = { workspace = true }
 # The subject, SANs, issuer, serial and validity of a client certificate (ADR-023).
 x509-cert = { workspace = true }
+# Whether a client certificate chains to a listed user issuer (ADR-023 Decisions 6).
+rustls-pki-types = { workspace = true }
+rustls-webpki = { workspace = true }
 
 [dev-dependencies]
 # Checks the Basic credentials introspection sends.

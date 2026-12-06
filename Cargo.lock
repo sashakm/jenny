@@ -2194,6 +2194,8 @@ dependencies = [
  "jsonwebtoken",
  "rcgen",
  "reqwest",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.11.3",

@@ -294,16 +294,20 @@ attributes as sources, and leave delegation to ADR-025.
   certificate: `subject`, `issuer`, `serial`, `san_dns`, `san_email`, `san_uri`,
   `not_before`, `not_after` (`identity::CERTIFICATE_FIELDS`); another is refused when the
   schema loads, as is an `if`. It applies only to a principal whose credential's kind is
-  `certificate`, so a token's claim of the same name is never read as one. A list field
+  `certificate`, so a token's claim of the same name is never read as one. Since #128 that
+  is a machine certificate or a user's (ADR-023, Decisions 6): a user who authenticated
+  with a certificate a listed CA issued gets its `certificate` sources as well as their
+  profile and `profile` sources, each attribute from its first source with a value. A list field
   fills a `set` attribute whole, and any other type with its first entry; an empty list
   is absent.
-- Since #69 a certificate's principal is `Certificate::"<id>"` in Cedar, never a `User`
+- Since #69 a machine certificate's principal is `Certificate::"<id>"` in Cedar, never a `User`
   (ADR-023, Decisions 4). `IdentitySchema::cedar_schema` generates `Certificate` beside
   `User`, with the same attributes but no `claimed` (a user sets claimed values in a
   stored profile, which a certificate's id does not own), and `CedarAuthorizer` shows a
   certificate principal through the schema as it shows a user, without claimed values.
   A service schema that declares `Certificate` is refused, as one declaring `User` is.
-- Since #125 a certificate caller reads no stored profile at all (ADR-023, Decisions 5):
+- Since #125 a machine certificate reads no stored profile at all (ADR-023, Decisions 5;
+  by `PrincipalKind::Certificate` since #128, so a user's certificate does):
   the profile under its id is the same-id user's, so `IdentityAuthenticator` does not
   load it, `profile` sources and `user_editable` attributes do not apply to it, and
   `read_own`/`update_own` refuse it (403). Its attributes come from its `certificate`
