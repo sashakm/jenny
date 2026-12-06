@@ -679,8 +679,8 @@ reads every key to list; see above.)
 | `jenny-messaging` | both | `EventBus` (driven), `StreamHub` (the event feed, from the bus or a JetStream stream), `MessagingAdapter` + `JetStreamConsumer` and the inbound `Handler` dispatch (driving), the `Nats` connection (`NatsConnectionConfig`: TLS, credentials), NATS gateway, `NatsKv` store, `NatsLease` |
 | `jenny-persistence` | driven adapter | Postgres: `Postgres` pool, `PgDocuments` and `PgTable` stores, `PgLease`, `OutboxRelay`, criteria to SQL, Apache AGE graphs (`graph`) |
 | `jenny-objects` | driven adapter | `ObjectBlobs`: `Blobs` over S3 and compatibles, local files or memory |
-| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced (`CedarAuthorizer`, policies from a `PolicySource` such as `PolicyFiles`, swapped atomically on reload), the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, generated Cedar `User` and `Certificate` types, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases), stored scopes as Cedar entity parents (`CedarAuthorizer::with_scopes`, `ScopesCheck`, ADR-025; `@delegable` templates linked within a scope, `with_policy_links`, `link_ids`), `userinfo` (`Userinfo`) and token introspection of opaque tokens (`Introspection`) with per-token caches |
-| `jenny-server` | composition root | runtime, the service identity, config, with `grpc` `register_grpc` (gRPC beside REST or on `server.grpc.address`, the `grpc_health`/`grpc_reflection` groups), the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), hosting; `events()` with configured headers, with `streams` `feed()`, `server.streams` and `stream_resource_kinds`, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), `security.identity.userinfo` and `security.identity.introspection` (`introspection()`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`), Cedar policies from `security.policies` (`policies()`), reloaded until shutdown, and stored scopes (`with_scopes` or `security.scopes`, `scope_admin`, `<framework_path>/scopes`, the `scopes` readiness check) and policy links (`with_policy_links`, `policy_delegation`, `<framework_path>/scopes/{id}/links`) |
+| `jenny-security` | driven adapter | JWT, hashed and signed API-key and client-certificate authentication (`SignedKeys`, `CertificateAuthConfig`; users' certificates from listed CAs through a `CertificateUsers` resolver, ADR-023) with a revocation list over a `Store` (`RevocationList`), the key-algorithm policy (`KeyPolicy`), Cedar authorization with a credential's scopes enforced (`CedarAuthorizer`, policies from a `PolicySource` such as `PolicyFiles`, swapped atomically on reload), the identity attribute schema (`IdentitySchema`, `IdentityAuthenticator`, generated Cedar `User` and `Certificate` types, ADR-024), stored profiles (`CachedProfiles`, the `UserProfiles` use cases), stored scopes as Cedar entity parents (`CedarAuthorizer::with_scopes`, `ScopesCheck`, ADR-025; `@delegable` templates linked within a scope, `with_policy_links`, `link_ids`), `userinfo` (`Userinfo`) and token introspection of opaque tokens (`Introspection`) with per-token caches |
+| `jenny-server` | composition root | runtime, the service identity, config, with `grpc` `register_grpc` (gRPC beside REST or on `server.grpc.address`, the `grpc_health`/`grpc_reflection` groups), the framework's endpoint groups (`server.endpoints`) on the API or a management listener (`server.management`), TLS and client certificates on either, reloaded when the files change (`server.tls`, `server.management.tls`), client certificates forwarded by trusted proxies (`server.forwarded_client_cert`), the CAs whose client certificates are users' (`security.certificates`, `certificates()`), hosting; `events()` with configured headers, with `streams` `feed()`, `server.streams` and `stream_resource_kinds`, bus handlers (`handle`), JetStream consumers, tasks and handlers as system principals (`with_authorizer`), task leases (`tasks.lease`, `lease()`); the Postgres pool, the NATS connection (`nats_options`) and the object store it builds; with `security`, signing keys (`security.signed_keys`), their JWKS, the mint and revoke endpoints, `keys mint` and `keys revoke`, and the revocation list's store and refresh; `security.identity.attributes` (`identity_schema`, `identity_authenticator`), `security.identity.userinfo` and `security.identity.introspection` (`introspection()`), stored profiles (`with_profiles`, `user_profiles`, `<framework_path>/me/profile`), Cedar policies from `security.policies` (`policies()`), reloaded until shutdown, and stored scopes (`with_scopes` or `security.scopes`, `scope_admin`, `<framework_path>/scopes`, the `scopes` readiness check) and policy links (`with_policy_links`, `policy_delegation`, `<framework_path>/scopes/{id}/links`) |
 | `jenny-macros` | — | `Dto` (validation; the OpenAPI schema with `openapi`; with `protobuf`, a `prost::Message` and descriptor, ADR-021), `QueryFormat`, `Aggregate`, `DomainEvent`, `#[use_cases]` |
 | `cargo-jenny` | — | `cargo jenny` scaffolding, and `cargo jenny dev` |
 
@@ -922,7 +922,7 @@ server.with_authenticator(auth.clone());              // for `/j/keys`: mint and
 
 Keys are minted offline by the service's own binary, with nothing but those keys, or
 over `POST /j/keys` by a caller who authenticated otherwise than with a signed key or a
-client certificate (and is not the service itself), when Cedar permits `Action::"mint-key"` on
+machine certificate (and is not the service itself), when Cedar permits `Action::"mint-key"` on
 `Service::"<service_name>"`. The public keys are at `/j/jwks.json`:
 
 ```sh
@@ -997,9 +997,9 @@ The principal's id is the first URI SAN, so a SPIFFE id, else the subject's comm
 new connections. Without `with_certificates_enabled`, a connection that presents a
 certificate and no header is answered 401, not served anonymously.
 
-In Cedar the caller is `Certificate::"<id>"`, never a `User` (ADR-023, Decisions 4): a
-certificate named `admin` matches no `principal == User::"admin"` policy, and can mint no
-signed key. Nor is it the user `admin` anywhere else (Decisions 5): it is a scope member
+In Cedar such a machine certificate is `Certificate::"<id>"`, never a `User` (ADR-023,
+Decisions 4): a certificate named `admin` matches no `principal == User::"admin"` policy,
+and can mint no signed key. Nor is it the user `admin` anywhere else (Decisions 5): it is a scope member
 of its own (`?kind=certificate`, keyed `certificate.<id>`), has no stored profile (`/me/profile`
 answers 403, and `profile` sources do not apply to it), and the events it raises carry
 `caller-subject: Certificate[<id>]`, which an `envelope` handler restores as the
@@ -1009,6 +1009,44 @@ request it makes is denied (`docs/data/cedar/http.cedarschema` does):
 ```cedar
 permit (principal == Certificate::"spiffe://cluster.local/ns/shop/sa/orders", action, resource);
 ```
+
+An internal CA may issue certificates *to people*, as one more credential of a user the
+service knows (ADR-023, Decisions 6). List those CAs in `security.certificates`, and a
+certificate whose leaf verifies against one of them (with the intermediates it came
+with) is the user your resolver names: `User::"<id>"` in Cedar, the member `user.<id>`,
+their profile and `/me/profile`, `caller-subject: User[<id>]`, and it may mint keys.
+Certificates from any other CA in `client_ca` stay machine certificates:
+
+```yaml
+security:
+  certificates:
+    principal_id: uri_san_or_common_name   # machine certificates, as above
+    user_issuers: [/etc/pki/people-ca.pem]  # certificates from these CAs are users'
+```
+
+```rust,ignore
+struct Directory; // email SAN → user id, from wherever the service knows its users
+#[async_trait]
+impl CertificateUsers for Directory {
+    async fn user(&self, fields: &CertificateFields, _: &ClientCertificate)
+        -> Result<Option<CertificateUser>, DomainError> {
+        Ok(lookup(fields.san_email.first()).await?.map(CertificateUser::new))
+    }
+}
+
+if let Some(certificates) = server.certificates()? {   // the CA files, read once
+    auth = auth.with_certificates_enabled(certificates.with_users(Arc::new(Directory)));
+}
+```
+
+The resolver's `None` refuses the certificate (401), never falling back to a machine
+certificate; its error answers 503 (with `DomainError::Unavailable`'s `retry_after`, else
+5 s); listed CAs without a resolver refuse such certificates (401). The leaf is verified
+against the listed CAs, not matched by issuer name, so a sub-CA of the same name from
+another trusted CA does not pass, and a leaf whose chain does not verify (a root listed,
+its intermediate not sent) is a machine certificate like any other. A proxy may forward
+the leaf alone: list the CA that issues the leaves. A missing or unparseable file stops
+the service, naming it.
 
 When TLS ends at an ingress or a mesh sidecar instead, the proxy forwards the client's
 certificate in a header, and `server.forwarded_client_cert` reads it from the proxies
@@ -1056,7 +1094,7 @@ cx.authorize(&AccessRequest::new("archive",
     Resource::new("Note", note.id()).with_attribute("owner", note.owner()))).await?;
 ```
 
-`principal is User` matters whenever an id is compared: a client certificate named
+`principal is User` matters whenever an id is compared: a machine certificate named
 `admin` is `Certificate::"admin"`, a different principal (ADR-023), yet its `id` is
 `admin` too, so `resource.owner == principal.id` alone would let it archive the user
 `admin`'s notes. An owner recorded from `principal.id()` cannot tell the two apart
@@ -1226,7 +1264,7 @@ security:
 ```
 
 A `certificate` source reads a field of the client certificate the request
-authenticated with (`subject`, `issuer`, `serial`, `san_dns`, `san_email`, `san_uri`,
+authenticated with, a machine's or a user's (`subject`, `issuer`, `serial`, `san_dns`, `san_email`, `san_uri`,
 `not_before`, `not_after`); a SAN list fills a `set`, or a `string` with its first
 entry. For an API key, each attribute's `on_api_key` decides what stands: `snapshot`
 (the default) keeps what the key carries, a signed key's snapshot from minting, which
@@ -1251,7 +1289,7 @@ let auth = server.identity_authenticator(Arc::new(auth));
 
 Users read and set their own `user_editable` attributes at `GET`/`PATCH
 <framework_path>/me/profile` (with `ETag`/`If-Match`; refused for system principals,
-signed keys and client certificates), gated by Cedar's `"read-own-profile"`/`"write-own-profile"` on
+signed keys and machine certificates), gated by Cedar's `"read-own-profile"`/`"write-own-profile"` on
 `Profile::"<id>"`; admins write either map through `server.user_profiles()` from routes
 of their own, gated by `"write-profile"`.
 

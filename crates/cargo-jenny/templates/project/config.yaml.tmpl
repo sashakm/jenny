@@ -68,7 +68,13 @@ server:
   # optional (anonymous connections are served too) | required (refused without one).
   # A verified certificate authenticates a request that sends no Authorization header
   # (AuthenticationConfig::with_certificates_enabled, with the security feature).
-  # Cedar sees that caller as Certificate::"<id>", never as a User.
+  # Cedar sees that caller as Certificate::"<id>", never as a User, unless a CA listed
+  # in security.certificates.user_issuers issued it: then it is the User your
+  # CertificateUsers resolver names (JennyServer::certificates() in main; ADR-023):
+  #   security:
+  #     certificates:
+  #       principal_id: uri_san_or_common_name   # machine certificates
+  #       user_issuers: [/etc/pki/people-ca.pem]  # certificates from these CAs are users'
   # tls:
   #   cert: /etc/tls/tls.crt
   #   key: /etc/tls/tls.key

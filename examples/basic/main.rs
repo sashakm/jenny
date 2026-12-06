@@ -403,7 +403,10 @@ fn security(server: &mut JennyServer, config: &NotesConfig) -> anyhow::Result<Op
         return Ok(None);
     };
     // With `server.tls` and `client_auth`, add `.with_certificates_enabled(…)` too, or a
-    // client that presents a certificate and no header is answered 401.
+    // client that presents a certificate and no header is answered 401: the
+    // `server.certificates()?` from `security.certificates`, with a `CertificateUsers`
+    // resolver attached (`with_users`) when its `user_issuers` list CAs whose
+    // certificates are people's (ADR-023 Decisions 6).
     let mut authentication = AuthenticationConfig::default().with_signed_keys_enabled(keys);
     if let Some(api_keys) = &config.api_keys {
         authentication = authentication.with_api_key_enabled(api_keys.auth_context_config()?);
