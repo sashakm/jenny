@@ -342,13 +342,16 @@ The questions this ADR left open, as answered on acceptance:
    whose `sub` is `admin` became, and Cedar could not tell them apart: every
    `principal == User::"…"` policy could be satisfied by any CA in `client_ca`, and
    every certificate grant by any token issuer. `CedarAuthorizer` now picks the entity
-   type from the credential's kind: `Certificate::"<id>"` for a
-   `CredentialKind::Certificate`, `System` for a system principal, `User` for every
+   type from the principal's kind: `Certificate::"<id>"` for a machine certificate
+   (`PrincipalKind::Certificate`), `System` for a system principal, `User` for every
    other caller. This is ADR-033's answer for system principals, for the same reason:
-   no token can forge a type. `PrincipalKind` stays `User | System` (an outside caller
-   or the service); how the caller authenticated is the descriptor's, which is never
-   serialised, so a principal restored from an event or a record is a `User` (except
-   an event's `Certificate[<id>]` subject, since Decisions 5).
+   no token can forge a type. As first built, `PrincipalKind` stayed `User | System`
+   and the type was read off the credential's kind (`CredentialKind::Certificate`);
+   #128 appended `PrincipalKind::Certificate`, so that a certificate a listed CA issued
+   to a person can be a `User` (Decisions 6), and the credential's kind now says only
+   how the caller authenticated. The kind is never serialised, so a principal restored
+   from an event or a record is a `User` (except an event's `Certificate[<id>]`
+   subject, since Decisions 5).
    - Like a user, it is a member of `Role::"<name>"` for each of its roles; its
      attributes are its own plus `id`. With a schema, `Certificate` must be declared
      (`docs/data/cedar/http.cedarschema` does, with the certificate's fields, and lists
@@ -359,7 +362,7 @@ The questions this ADR left open, as answered on acceptance:
      `Certificate` is generated beside `User` with the same attributes but no
      `claimed`, and a certificate principal is shown to Cedar through the identity
      schema like a user, without claimed values.
-   - **Minting refuses a certificate caller** (`MintError::CertificateCaller`, 403,
+   - **Minting refuses a machine certificate** (`MintError::CertificateCaller`, 403,
      before Cedar is asked): the key would be owned by the same id and authenticate
      as `User::"<id>"`, which is the forgery this closes.
    - Rejected: a prefix in the id (`cert:admin`): a token whose `sub` is `cert:admin`
@@ -368,15 +371,15 @@ The questions this ADR left open, as answered on acceptance:
      `principal == User::"…"` policy would need a guard its author could forget.
      Exposing the kind to Cedar for the other credentials (JWT, API key) is a separate,
      additive change.
-5. **A certificate caller shares nothing with the user of its id outside Cedar
+5. **A machine certificate shares nothing with the user of its id outside Cedar
    either** (#125, completing 4). Decision 4 separated them in policies only: a
    certificate `CN=admin` was still the user `admin` wherever jenny keyed state or
-   identity on the bare id. Every place now keys on the credential's kind, as Cedar
-   does (`Principal::is_certificate`: a `User` whose descriptor is a
-   `CredentialKind::Certificate`), and `Principal` gets no new kind:
+   identity on the bare id. Every place now keys on the principal's kind, as Cedar
+   does (`Principal::is_certificate`: `PrincipalKind::Certificate`; as #125 built it,
+   a `User` whose descriptor was a `CredentialKind::Certificate`, until #128):
    - **Scope memberships** (ADR-025): `MemberKind::Certificate`, keyed
      `certificate.<id>` (or `certificate=<hex>`), beside `user.` and `system.`.
-     `Member::of` picks it from the credential, so `Certificate::"admin"` is in the
+     `Member::of` picks it from the principal's kind, so `Certificate::"admin"` is in the
      scopes `Member::certificate("admin")` is in, never those of `Member::user("admin")`.
      The scopes endpoint takes `?kind=certificate`, and a policy link's grantee may be
      `{"kind": "certificate", "id": …}`, filling `?principal` with
@@ -392,11 +395,12 @@ The questions this ADR left open, as answered on acceptance:
      `Certificate[<id>]`, beside `User[<id>]` and `System[<id>]`, so a consumer never
      reads a certificate's events as the user's. An inbound handler with the `envelope`
      principal policy restores such a subject as the certificate `<id>`
-     (`EventCaller::certificate`): a principal carrying a `Certificate` descriptor
-     without an id, so Cedar, memberships and profiles treat it as the certificate.
-     The descriptor is otherwise never deserialised; this one comes from a header the
-     transport is trusted for, and carries nothing else: no id, scopes, actions, roles
-     or profile, and a certificate mints no keys. Every subject is tagged with its kind
+     (`EventCaller::certificate`): a `PrincipalKind::Certificate` principal (built by
+     `PrincipalBuilder::build_certificate`, without a credential since #128), so Cedar,
+     memberships and profiles treat it as the certificate. The kind is otherwise never
+     deserialised; this one comes from a header the transport is trusted for, and
+     carries nothing else: no credential, roles or profile, and a machine certificate
+     mints no keys. Every subject is tagged with its kind
      and the id is written as it is, so the kind comes from the tag alone (#127): a
      user whose id is literally `Certificate[admin]` (a token's `sub`, an introspected
      subject, a key's owner) is `User[Certificate[admin]]` and restored as that user,

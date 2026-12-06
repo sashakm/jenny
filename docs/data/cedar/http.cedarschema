@@ -101,8 +101,9 @@ action "POST", "PUT", "PATCH", "DELETE" in [write]
 // must declare `Scope`, nested in itself (as above), and the principals as members of
 // it, or the policies do not load. Then declare `User in [Role, Scope]`,
 // `System in [Role, Scope]` and `Certificate in [Role, Scope]` above (the types generated
-// from identity attributes are already). A certificate caller is a member of the scopes
-// the user with the same id is a member of. A resource names its
+// from identity attributes are already). A machine certificate is a member of the scopes
+// `certificate.<id>` is in, never those of the user with the same id (ADR-023 Decisions
+// 5); a user's certificate from a listed CA is that user (Decisions 6). A resource names its
 // scope as a parent, `Resource::within(Resource::new("Scope", id))`, so its type is
 // `in [Scope]`; jenny adds the scope's stored ancestors, and the principal's
 // memberships, to every request. The `scopes` endpoint group and `ScopeAdmin` ask about

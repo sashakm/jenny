@@ -808,8 +808,9 @@ mod tests {
     #[test]
     fn a_certificate_has_slots_apart_from_the_user_of_its_id() {
         let limits = StreamLimits::new(10, 1);
-        let certificate =
-            user("admin").with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        let certificate = Principal::builder("admin")
+            .build_certificate()
+            .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
         let _certificate = limits.acquire(&certificate).unwrap();
         // The user admin still has its slot, and the certificate has used its own.
         let _user = limits.acquire(&user("admin")).unwrap();

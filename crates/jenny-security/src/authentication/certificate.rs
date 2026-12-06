@@ -152,7 +152,7 @@ impl CertificateAuthConfig {
             .with_attribute("serial", fields.serial)
             .with_attribute("not_before", fields.not_before)
             .with_attribute("not_after", fields.not_after)
-            .build()
+            .build_certificate()
             .with_credential(credential))
     }
 }

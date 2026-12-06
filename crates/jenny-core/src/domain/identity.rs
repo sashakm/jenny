@@ -343,11 +343,12 @@ impl Display for CredentialKind {
 /// `CedarAuthorizer` refuses every request outside a credential's
 /// [`scopes`](Self::scopes) or [`actions`](Self::actions), whatever the service's
 /// policies permit. `None` for either means unrestricted; an empty list allows nothing.
-/// It also picks the principal's entity type from the [`kind`](Self::kind): a
-/// [`Certificate`](CredentialKind::Certificate) is `Certificate::"<id>"`, every other
-/// kind a `User`. Since it is never serialised, a principal restored from an event or a
-/// record has none, and is a `User`, except an event's `Certificate[<id>]` subject,
-/// which inbound `envelope` restores with a `Certificate` descriptor (ADR-023 Decisions 5).
+/// Its [`kind`](Self::kind) says how the caller authenticated, never who it is: a
+/// [`Certificate`](CredentialKind::Certificate) credential belongs to a machine
+/// certificate ([`PrincipalKind::Certificate`]) or to a user whose certificate a listed
+/// CA issued ([`PrincipalKind::User`], ADR-023 Decisions 6). The principal's kind, not
+/// the credential's, picks its entity type. Since it is never serialised, a principal
+/// restored from an event or a record has none.
 ///
 /// It holds no secret: never the key or token itself.
 ///
@@ -472,18 +473,24 @@ impl CredentialDescriptor {
 ///
 /// The kind is not part of the id, because an id is a string any credential can carry:
 /// a JWT whose `sub` is `System[my-notes/tasks]` is still a user. Policy engines see the
-/// kind as a separate entity type (`User`, `System` in Cedar), which no token can forge.
-/// A `User` that authenticated with a client certificate is `Certificate` in Cedar; see
-/// [`CredentialDescriptor`].
+/// kind as a separate entity type (`User`, `System`, `Certificate` in Cedar), which no
+/// token can forge (ADR-033).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PrincipalKind {
     /// Someone or something that authenticated: a token's subject, an API key's owner,
-    /// or a caller restored from an event. Every authenticator builds these.
+    /// a user whose client certificate a listed CA issued (ADR-023 Decisions 6), or a
+    /// caller restored from an event. Every authenticator builds these.
     #[default]
     User,
     /// The service itself, acting on its own: a scheduled task, an inbound event
     /// handler. Only [`Principal::system`] builds one.
     System,
+    /// A machine that authenticated with a client certificate: named by the
+    /// certificate, never the user of its id (ADR-023 Decisions 4 and 5). Only
+    /// [`PrincipalBuilder::build_certificate`] builds one, which the certificate
+    /// authenticator and inbound `envelope` call (and identity resolution, rebuilding
+    /// a machine certificate with its resolved attributes).
+    Certificate,
 }
 
 /// An identity interacting with the service.
@@ -492,14 +499,14 @@ pub enum PrincipalKind {
 /// claims, API-key metadata, tenant assignments. Domain code reads attributes by name
 /// and type; nothing forces a shape on them.
 ///
-/// It also has a [`kind`](Self::kind): a [`User`](PrincipalKind::User), as every
-/// authenticator and [`PrincipalBuilder`] builds, or the service itself
-/// ([`Principal::system`]). The kind is never serialised or deserialised, so a stored
-/// API-key record or a JWT always yields a user.
+/// It also has a [`kind`](Self::kind): a [`User`](PrincipalKind::User), as most
+/// authenticators and [`PrincipalBuilder::build`] build, the service itself
+/// ([`Principal::system`]), or a machine certificate
+/// ([`PrincipalBuilder::build_certificate`]). The kind is never serialised or
+/// deserialised, so a stored API-key record or a JWT always yields a user.
 ///
 /// The [`credential`](Self::credential) it authenticated with is not serialised either:
-/// an authenticator sets it, and a principal restored from anywhere else has none,
-/// except an event's `Certificate[<id>]` subject (see [`CredentialDescriptor`]).
+/// an authenticator sets it, and a principal restored from anywhere else has none.
 ///
 /// ### Attributes and claimed values
 ///
@@ -640,26 +647,23 @@ impl Principal {
         self.kind == PrincipalKind::System
     }
 
-    /// `true` for a user that authenticated with a client certificate: its
-    /// [credential](Self::credential) is a [`Certificate`](CredentialKind::Certificate).
+    /// `true` for a machine certificate: its [`kind`](Self::kind) is
+    /// [`Certificate`](PrincipalKind::Certificate).
     ///
     /// Such a caller shares nothing with the user of the same id (ADR-023): it is
     /// `Certificate` in Cedar, a [`MemberKind::Certificate`](super::scope::MemberKind)
     /// member of scopes, has no stored profile, and its [`subject`](Self::subject) is
-    /// `Certificate[<id>]`.
+    /// `Certificate[<id>]`. A user who authenticated with a certificate a listed CA
+    /// issued is a [`User`](PrincipalKind::User), not one of these, though its
+    /// credential is a [`Certificate`](CredentialKind::Certificate) too.
     pub fn is_certificate(&self) -> bool {
-        self.kind == PrincipalKind::User
-            && self
-                .credential
-                .as_ref()
-                .is_some_and(|credential| credential.kind == CredentialKind::Certificate)
+        self.kind == PrincipalKind::Certificate
     }
 
     /// How the principal is named as the caller of something, such as in an event's
     /// `caller-subject` header: always its kind and its [`id`](Self::id), as
     /// `User[<id>]`, `System[<id>]` for the service itself, or `Certificate[<id>]` for a
-    /// caller that authenticated with a client certificate
-    /// ([`is_certificate`](Self::is_certificate)). The id is written as it is: the kind
+    /// machine certificate ([`is_certificate`](Self::is_certificate)). The id is written as it is: the kind
     /// is read from the tag alone, so no id can name another kind (ADR-023 Decisions 5).
     ///
     /// ```
@@ -676,7 +680,7 @@ impl Principal {
     pub fn subject(&self) -> String {
         match self.kind {
             PrincipalKind::System => format!("System[{}]", self.id),
-            PrincipalKind::User if self.is_certificate() => format!("Certificate[{}]", self.id),
+            PrincipalKind::Certificate => format!("Certificate[{}]", self.id),
             PrincipalKind::User => format!("User[{}]", self.id),
         }
     }
@@ -804,11 +808,34 @@ impl PrincipalBuilder {
     }
 
     /// Always a [`User`](PrincipalKind::User): only [`Principal::system`] makes the
-    /// service itself.
+    /// service itself, and only [`build_certificate`](Self::build_certificate) a
+    /// machine certificate.
     pub fn build(self) -> Principal {
+        self.build_as(PrincipalKind::User)
+    }
+
+    /// A machine certificate ([`PrincipalKind::Certificate`]): `Certificate::"<id>"` in
+    /// Cedar, never the user of its id (ADR-023 Decisions 4 and 5). Only the client
+    /// certificate authenticator, for a certificate no listed CA issued, and inbound
+    /// `envelope`, for an event's `Certificate[<id>]` caller, make one; identity
+    /// resolution calls it to keep a machine certificate one.
+    ///
+    /// ```
+    /// use jenny_core::domain::{Principal, PrincipalKind};
+    ///
+    /// let orders = Principal::builder("orders").build_certificate();
+    /// assert_eq!(orders.kind(), PrincipalKind::Certificate);
+    /// assert!(orders.is_certificate());
+    /// assert_eq!(orders.subject(), "Certificate[orders]");
+    /// ```
+    pub fn build_certificate(self) -> Principal {
+        self.build_as(PrincipalKind::Certificate)
+    }
+
+    fn build_as(self, kind: PrincipalKind) -> Principal {
         Principal {
             id: self.id,
-            kind: PrincipalKind::User,
+            kind,
             credential: None,
             attributes: self.attributes,
             claimed: self.claimed,
@@ -884,13 +911,21 @@ mod tests {
     #[test]
     fn a_certificate_caller_has_a_subject_of_its_own() {
         let certificate = Principal::builder("admin")
-            .build()
+            .build_certificate()
             .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
         assert!(certificate.is_certificate());
-        assert_eq!(certificate.kind(), PrincipalKind::User);
+        assert_eq!(certificate.kind(), PrincipalKind::Certificate);
         assert_eq!(certificate.subject(), "Certificate[admin]");
+        // Serialised, it is a plain record, and deserialised a user.
+        let json = serde_json::to_value(&certificate).unwrap();
+        assert_eq!(json, serde_json::json!({ "id": "admin" }));
+        let restored: Principal = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.kind(), PrincipalKind::User);
 
+        // The kind, not the credential, makes a machine certificate: a user whose
+        // certificate a listed CA issued is a user (ADR-023 Decisions 6).
         for kind in [
+            CredentialKind::Certificate,
             CredentialKind::JsonWebToken,
             CredentialKind::ApiKey,
             CredentialKind::SignedKey,

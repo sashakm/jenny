@@ -45,9 +45,10 @@
 //!
 //! ### Client certificates: `Certificate`
 //!
-//! A caller that authenticated with a [client certificate](crate::authentication::certificate)
-//! (its [credential](Principal::credential)'s kind is
-//! [`Certificate`](CredentialKind::Certificate)) is the entity `Certificate::"<id>"`,
+//! A machine certificate, a caller that authenticated with a
+//! [client certificate](crate::authentication::certificate) no listed CA issued (its
+//! [kind](Principal::kind) is [`Certificate`](PrincipalKind::Certificate)), is the
+//! entity `Certificate::"<id>"`,
 //! whatever field of the certificate named it. A certificate whose common name is
 //! `admin` is `Certificate::"admin"`, and a token whose `sub` is `admin` is
 //! `User::"admin"`: no policy that names a principal or its type matches the other, so
@@ -66,7 +67,7 @@
 //! a certificate caller to be authorized at all, and only the attributes declared for it
 //! are kept. With an [identity schema](self#identity-attributes), it shows Cedar what a
 //! user would (filled from the schema's `certificate` sources) except `claimed`, and the
-//! `Certificate` type is generated beside `User`. The credential is never serialised, so
+//! `Certificate` type is generated beside `User`. The kind is never serialised, so
 //! a principal restored from a stored record is a `User` again, as it is never a
 //! `System` (ADR-033); only an event's `Certificate[<id>]` subject is restored as a
 //! certificate, by inbound `envelope`. Outside Cedar too, a certificate principal shares
@@ -334,7 +335,7 @@ use thiserror::Error;
 use tracing::{debug, error, info, warn};
 
 use jenny_core::domain::scope::Member;
-use jenny_core::domain::{AuthorizationError, CredentialKind, Principal, PrincipalKind};
+use jenny_core::domain::{AuthorizationError, Principal, PrincipalKind};
 use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
 use jenny_core::port::{PolicyLinks, ScopeListener, Scopes};
 
@@ -356,9 +357,8 @@ pub const PRINCIPAL_TYPE: &str = "User";
 /// The entity type of the calling [`Principal`] when it is the service itself
 /// ([`PrincipalKind::System`]).
 pub const SYSTEM_TYPE: &str = "System";
-/// The entity type of the calling [`Principal`] when it authenticated with a client
-/// certificate (its [credential](Principal::credential)'s kind is
-/// [`Certificate`](CredentialKind::Certificate)). See
+/// The entity type of the calling [`Principal`] when it is a machine certificate
+/// ([`PrincipalKind::Certificate`]). See
 /// [Client certificates](self#client-certificates-certificate).
 pub const CERTIFICATE_TYPE: &str = "Certificate";
 /// The entity type of each of the principal's roles.
@@ -426,9 +426,9 @@ pub enum PolicyError {
 /// let archive = AccessRequest::new("archive", own_note);
 /// assert!(authorizer.authorize(&dispatcher, &archive).await.is_ok());
 ///
-/// // A client certificate named `u-1` is `Certificate::"u-1"`, not the owner.
+/// // A machine certificate named `u-1` is `Certificate::"u-1"`, not the owner.
 /// let certificate = Principal::builder("u-1")
-///     .build()
+///     .build_certificate()
 ///     .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
 /// assert!(authorizer.authorize(&certificate, &archive).await.is_err());
 /// # Ok(())
@@ -1456,21 +1456,15 @@ impl Snapshot {
         ))
     }
 
-    /// `System` for the service itself, `Certificate` for a caller that authenticated
-    /// with a client certificate, `User` for every other caller. The credential is never
-    /// serialised, so a principal restored from a record has none and is a `User`
-    /// (ADR-033); inbound `envelope` gives one only to an event's `Certificate[<id>]`
-    /// subject (ADR-023 Decisions 5).
+    /// The principal's kind (ADR-033): `System` for the service itself, `Certificate`
+    /// for a machine certificate, `User` for every other caller, a user's certificate
+    /// included (ADR-023 Decisions 6). The kind is never serialised, so a principal
+    /// restored from a record is a `User`; inbound `envelope` makes a `Certificate` only
+    /// of an event's `Certificate[<id>]` subject (ADR-023 Decisions 5).
     fn principal_type(principal: &Principal) -> PrincipalType {
         match principal.kind() {
             PrincipalKind::System => PrincipalType::System,
-            PrincipalKind::User
-                if principal
-                    .credential()
-                    .is_some_and(|credential| credential.kind() == CredentialKind::Certificate) =>
-            {
-                PrincipalType::Certificate
-            }
+            PrincipalKind::Certificate => PrincipalType::Certificate,
             PrincipalKind::User => PrincipalType::User,
         }
     }
@@ -2229,7 +2223,7 @@ fn expression(value: &Value) -> Option<cedar::RestrictedExpression> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jenny_core::domain::CredentialDescriptor;
+    use jenny_core::domain::{CredentialDescriptor, CredentialKind};
 
     fn principal(id: &str, roles: &[&str]) -> Principal {
         Principal::builder(id)
@@ -2402,7 +2396,7 @@ mod tests {
         assert!(!allows(&without, &Principal::system("my-notes", "tasks"), archive).await);
     }
 
-    /// A principal as the certificate authenticator builds it.
+    /// A machine certificate as the certificate authenticator builds it.
     fn certificate(id: &str, roles: &[&str]) -> Principal {
         Principal::builder(id)
             .with_attribute("roles", roles)
@@ -2410,7 +2404,21 @@ mod tests {
             .with_attribute("serial", "01:A4")
             .with_attribute("san_dns", Vec::<String>::new())
             .with_attribute("not_after", 4_102_444_800_u64)
-            .build()
+            .build_certificate()
+            .with_credential(CredentialDescriptor::new(CredentialKind::Certificate))
+    }
+
+    /// `principal` as a machine certificate of the same id, attributes and claimed values.
+    fn as_machine(principal: &Principal) -> Principal {
+        let mut builder = Principal::builder(principal.id());
+        for (name, value) in principal.attributes() {
+            builder = builder.with_attribute(name.clone(), value.clone());
+        }
+        for (name, value) in principal.claimed() {
+            builder = builder.with_claimed(name.clone(), value.clone());
+        }
+        builder
+            .build_certificate()
             .with_credential(CredentialDescriptor::new(CredentialKind::Certificate))
     }
 
@@ -2430,9 +2438,11 @@ mod tests {
         .unwrap();
         let archive = || AccessRequest::new("archive", Resource::new("Note", 7));
 
-        // Every credential but a certificate, and none at all, is a user.
+        // Every credential, and none at all, is a user's, a user's certificate
+        // included (ADR-023 Decisions 6): the principal's kind decides, not the credential's.
         let users = [
             principal("admin", &[]),
+            with_credential("admin", CredentialKind::Certificate),
             with_credential("admin", CredentialKind::JsonWebToken),
             with_credential("admin", CredentialKind::OpaqueToken),
             with_credential("admin", CredentialKind::ApiKey),
@@ -3243,8 +3253,7 @@ mod tests {
             .unwrap()
             .with_schema(SCHEMA_WITHOUT_USER_FOR_CERTIFICATES)
             .unwrap();
-        let alice =
-            identified().with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        let alice = as_machine(&identified());
         for authorizer in [&without, &with] {
             // Typed attributes as a user's, but no claimed values.
             assert_eq!(
@@ -3268,6 +3277,14 @@ mod tests {
         };
         assert!(allows(&only_users, &identified(), get()).await);
         assert!(!allows(&only_users, &alice, get()).await);
+        // A user's certificate is that user, claimed values and all.
+        let users_certificate =
+            identified().with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        assert!(allows(&only_users, &users_certificate, get()).await);
+        assert_eq!(
+            identity_decisions(&without, &users_certificate).await,
+            identity_decisions(&without, &identified()).await
+        );
 
         // A certificate's `claimed` is not declared, so a policy reading it fails validation.
         let error = CedarAuthorizer::new(
@@ -4123,6 +4140,7 @@ mod tests {
         assert!(reads(&authorizer, &certificate("ops", &[]), "partners").await);
         assert!(!reads(&authorizer, &principal("ops", &[]), "partners").await);
         for kind in [
+            CredentialKind::Certificate,
             CredentialKind::JsonWebToken,
             CredentialKind::ApiKey,
             CredentialKind::SignedKey,

@@ -42,7 +42,7 @@
 //! `scopes` and `actions` are optional; `expires_in` takes `30d`, `12h`, `90m` or
 //! seconds, at most `security.signed_keys.max_ttl`. The caller must authenticate with
 //! the authenticator given to [`with_authenticator`](crate::JennyServer::with_authenticator),
-//! with something other than a signed key or a client certificate, and Cedar must
+//! with something other than a signed key or a machine client certificate, and Cedar must
 //! permit the action
 //! `"mint-key"` on `Service::"<service_name>"`:
 //!
@@ -120,7 +120,7 @@
 //!
 //! With the key, its `exp` and owner come from the key, which must have been signed by
 //! this service, must not have expired, and must carry the `jti` of the path. Its owner
-//! may always revoke it; a client certificate of the owner's id counts as the owner here
+//! may always revoke it; a machine certificate of the owner's id counts as the owner here
 //! (ADR-023 Decisions 5), which grants nothing the key in hand does not. Anyone else,
 //! and any request with `expires_at` only, needs
 //! Cedar to permit `Action::"revoke-key"` on `Service::"<service_name>"`, and a
@@ -303,16 +303,16 @@ async fn mint(
         Ok(duration) => duration,
         Err(e) => return Problem::invalid(format!("`expires_in`: {e}")).into_response(),
     };
-    // Before policies are asked: no policy can let a signed key or a client
-    // certificate mint (ADR-023).
-    match caller.credential().map(|credential| credential.kind()) {
-        Some(CredentialKind::SignedKey) => {
-            return Problem::forbidden(MintError::SignedKeyCaller.to_string()).into_response();
-        }
-        Some(CredentialKind::Certificate) => {
-            return Problem::forbidden(MintError::CertificateCaller.to_string()).into_response();
-        }
-        _ => {}
+    // Before policies are asked: no policy can let a signed key or a machine
+    // certificate mint (ADR-023). A user's certificate mints (Decisions 6).
+    if caller
+        .credential()
+        .is_some_and(|credential| credential.kind() == CredentialKind::SignedKey)
+    {
+        return Problem::forbidden(MintError::SignedKeyCaller.to_string()).into_response();
+    }
+    if caller.kind() == PrincipalKind::Certificate {
+        return Problem::forbidden(MintError::CertificateCaller.to_string()).into_response();
     }
     let request = AccessRequest::new(
         MINT_ACTION,
@@ -420,7 +420,11 @@ async fn revoke_key(
                 ))
                 .into_response();
             }
-            let owned = caller.kind() == PrincipalKind::User && caller.id() == claims.sub;
+            // A machine certificate of the owner's id too: it holds the key anyway.
+            let owned = matches!(
+                caller.kind(),
+                PrincipalKind::User | PrincipalKind::Certificate
+            ) && caller.id() == claims.sub;
             (claims.exp, owned)
         }
         (None, Some(expires_at)) => {

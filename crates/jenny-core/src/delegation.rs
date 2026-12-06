@@ -570,7 +570,7 @@ mod tests {
         let cx = Context::new()
             .with_principal(
                 Principal::builder("delegate")
-                    .build()
+                    .build_certificate()
                     .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
             )
             .with_authorizer(f.authorizer.clone());

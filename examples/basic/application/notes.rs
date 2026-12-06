@@ -132,7 +132,8 @@ impl Notes {
             .change(&id, Note::archive)
             .raising(&self.events, cx)
             .await?;
-        // A label from a set of two, never the note's id or the caller's.
+        // A label from a set of two, never the note's id or the caller's; a machine
+        // certificate counts as "user" here.
         let by = match cx.principal().map(|p| p.kind()) {
             Some(PrincipalKind::System) => "system",
             _ => "user",

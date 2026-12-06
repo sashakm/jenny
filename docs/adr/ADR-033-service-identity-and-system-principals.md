@@ -56,11 +56,20 @@ the other.
 
 ### `PrincipalKind`: the service is a different kind of principal
 
-`Principal` gets a kind, `PrincipalKind::{User, System}`. `Principal::system(service,
-component)` is the only constructor of a system principal; every authenticator and
-`PrincipalBuilder::build` make users. The kind is `#[serde(skip)]`, so deserialising a
+`Principal` gets a kind, `PrincipalKind::{User, System}` (a third, `Certificate`, since
+#128, below). `Principal::system(service, component)` is the only constructor of a system
+principal; every other authenticator and `PrincipalBuilder::build` make users. The kind is `#[serde(skip)]`, so deserialising a
 principal (a JWT's claims, a stored API-key record) always yields a user, whatever it
 claims, and the serde shape did not change.
+
+A third kind, `PrincipalKind::Certificate`, was appended by #128: a machine that
+authenticated with a client certificate (ADR-023 Decisions 4 to 6). Like `System`, it is
+never serialised, and only one constructor makes it, `PrincipalBuilder::build_certificate`,
+which the certificate authenticator calls for a certificate no listed CA issued and
+inbound `envelope` for an event's `Certificate[<id>]` caller. Before #128 a certificate
+caller was a `User` told apart by its credential's kind; that could not express a user
+who authenticates with a certificate, so the kind now says who the caller is and the
+credential only how it authenticated.
 
 A system principal's `id()` is `<service>/<component>`. It displays, and is named as a
 caller (`Principal::subject`, the `caller-subject` header), as
@@ -78,8 +87,9 @@ forgeable; a convention would be one more string a token could carry.
 
 `CedarAuthorizer` maps a system principal to `System::"<service>/<component>"`
 (`SYSTEM_TYPE`) and a user to `User::"<id>"` as before. On the same principle, ADR-023
-(Decisions 4, #69) maps a user that authenticated with a client certificate to
-`Certificate::"<id>"`. Roles are `Role` parents for both.
+(Decisions 4, #69) maps a machine certificate (`PrincipalKind::Certificate` since #128)
+to `Certificate::"<id>"`; a user's certificate (Decisions 6) is a `User`. Roles are
+`Role` parents for each kind.
 With a schema, `System` keeps the attributes the schema declares for it, and has to be
 declared for a system principal to be authorized at all; anything else cannot be
 evaluated and denies (ADR-011). A test shows that users with the ids `my-notes/tasks` and
