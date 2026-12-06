@@ -393,8 +393,10 @@ impl SignedKeys {
     /// multiply itself (ADR-023, Decisions 3), for any caller whose credential is
     /// restricted to scopes or actions, which a new key could escape, for the
     /// service's own system principals, which a key would turn into a user of the same
-    /// id, and for the same reason for a caller that authenticated with a client
-    /// certificate, which Cedar sees as a `Certificate`, never a `User`.
+    /// id, and for the same reason for a machine certificate
+    /// ([`PrincipalKind::Certificate`]), which Cedar sees as a `Certificate`, never a
+    /// `User`. A user who authenticated with a certificate a listed CA issued mints like
+    /// any user (ADR-023 Decisions 6): the key is theirs.
     pub fn mint_for(
         &self,
         caller: &Principal,
@@ -410,10 +412,7 @@ impl SignedKeys {
         }) {
             return Err(MintError::SignedKeyCaller);
         }
-        if caller
-            .credential()
-            .is_some_and(|credential| credential.kind() == CredentialKind::Certificate)
-        {
+        if caller.kind() == PrincipalKind::Certificate {
             return Err(MintError::CertificateCaller);
         }
         let mut attributes: Map<String, Value> = caller
@@ -864,9 +863,9 @@ pub enum MintError {
     SystemCaller,
     #[error("could not sign the key: {0}")]
     Sign(jsonwebtoken::errors::Error),
-    /// The caller authenticated with a client certificate: a key would make it a `User`
+    /// The caller is a machine certificate: a key would make it a `User`
     /// of the same id, which its own entity type `Certificate` keeps it apart from.
-    #[error("a client certificate cannot mint keys: authenticate otherwise")]
+    #[error("a machine client certificate cannot mint keys: authenticate otherwise")]
     CertificateCaller,
 }
 
@@ -1459,7 +1458,7 @@ mod tests {
         let certificate = Principal::builder("admin")
             .with_attribute("roles", ["Admin"])
             .with_attribute("subject", "CN=admin")
-            .build()
+            .build_certificate()
             .with_credential(
                 CredentialDescriptor::new(CredentialKind::Certificate).with_id("CN=ca/01"),
             );
@@ -1477,6 +1476,21 @@ mod tests {
             .build()
             .with_credential(CredentialDescriptor::new(CredentialKind::JsonWebToken));
         assert!(keys.mint_for(&token, None, None, hour()).is_ok());
+
+        // So does the user admin with a certificate a listed CA issued (ADR-023
+        // Decisions 6), and the key is the user's.
+        let users_certificate = Principal::builder("admin")
+            .with_attribute("subject", "CN=Admin,O=People")
+            .build()
+            .with_credential(
+                CredentialDescriptor::new(CredentialKind::Certificate).with_id("CN=people/02"),
+            );
+        let minted = keys
+            .mint_for(&users_certificate, None, None, hour())
+            .unwrap();
+        let principal = keys.verify(minted.key()).unwrap().into_principal();
+        assert_eq!(principal.kind(), PrincipalKind::User);
+        assert_eq!(principal.id(), "admin");
     }
 
     #[test]

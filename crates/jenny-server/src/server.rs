@@ -108,6 +108,9 @@ pub struct JennyServer {
     /// From `security.identity.introspection`, with its secret read.
     #[cfg(feature = "security")]
     introspection: Option<Arc<jenny_security::Introspection>>,
+    /// From `security.certificates`, with the user issuers' files read.
+    #[cfg(feature = "security")]
+    certificates: Option<jenny_security::authentication::certificate::CertificateAuthConfig>,
     /// Whether `identity_authenticator` has wrapped an authenticator, which took the
     /// profiles as they were.
     #[cfg(feature = "security")]
@@ -695,6 +698,15 @@ impl JennyServer {
             .transpose()
             .map_err(|e| anyhow::anyhow!("invalid `security.identity.introspection`: {e}"))?
             .map(Arc::new);
+        // Read once, at startup: a file that does not load stops the service.
+        #[cfg(feature = "security")]
+        let certificates = config
+            .security
+            .certificates
+            .as_ref()
+            .map(|certificates| certificates.load())
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("invalid `security.certificates.user_issuers`: {e}"))?;
         // Built now, so the service can hand it to its REST layers while wiring; loaded
         // in `bind`, which fails when it does not load.
         #[cfg(feature = "security")]
@@ -764,6 +776,8 @@ impl JennyServer {
             userinfo,
             #[cfg(feature = "security")]
             introspection,
+            #[cfg(feature = "security")]
+            certificates,
             #[cfg(feature = "security")]
             identity_resolved: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "security")]
@@ -1257,6 +1271,37 @@ impl JennyServer {
     #[cfg(feature = "security")]
     pub fn introspection(&self) -> Option<Arc<jenny_security::Introspection>> {
         self.introspection.clone()
+    }
+
+    /// How client certificates authenticate, from `security.certificates` (ADR-023), or
+    /// `None` without the section: the field that names a machine certificate, and the
+    /// CAs in `user_issuers`, whose files were read and parsed once, when the server was
+    /// built (one that did not load stopped it, naming the file). Attach the service's
+    /// [`CertificateUsers`](jenny_security::authentication::certificate::CertificateUsers)
+    /// resolver, then give it to
+    /// [`AuthenticationConfig::with_certificates_enabled`](jenny_security::AuthenticationConfig::with_certificates_enabled):
+    ///
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use jenny_security::AuthenticationConfig;
+    /// # use jenny_security::authentication::certificate::CertificateUsers;
+    /// # fn wire(server: &jenny_server::JennyServer, directory: Arc<dyn CertificateUsers>) -> anyhow::Result<()> {
+    /// let mut authentication = AuthenticationConfig::default();
+    /// if let Some(certificates) = server.certificates()? {
+    ///     authentication =
+    ///         authentication.with_certificates_enabled(certificates.with_users(directory));
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// With `user_issuers` and no resolver attached, a certificate those CAs issued is
+    /// refused (401): this section cannot see whether the service attached one.
+    #[cfg(feature = "security")]
+    pub fn certificates(
+        &self,
+    ) -> anyhow::Result<Option<jenny_security::authentication::certificate::CertificateAuthConfig>>
+    {
+        Ok(self.certificates.clone())
     }
 
     /// Where principals' stored profiles live (ADR-024): a
@@ -2256,6 +2301,8 @@ impl JennyServer {
                 userinfo: _,
             #[cfg(feature = "security")]
                 introspection: _,
+            #[cfg(feature = "security")]
+                certificates: _,
             #[cfg(feature = "security")]
                 identity_resolved: _,
             #[cfg(feature = "security")]

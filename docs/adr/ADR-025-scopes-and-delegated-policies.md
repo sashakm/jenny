@@ -41,9 +41,10 @@ endpoint group in jenny-server. Three details were settled while building it:
 - A membership is keyed by the principal's kind as well as its id (`user.<id>`,
   `system.<id>`, `certificate.<id>`, or `user=<hex>`, `system=<hex>`, `certificate=<hex>`
   where the id is not key-safe), so no user id can claim a system principal's
-  memberships (ADR-033), and any principal id is a NATS key. A caller that
-  authenticated with a client certificate is the member `certificate.<id>`, never the
-  user of its id (`Member::of` reads the credential's kind; ADR-023 Decisions 5, #125).
+  memberships (ADR-033), and any principal id is a NATS key. A machine certificate is
+  the member `certificate.<id>`, never the user of its id (`Member::of` reads the
+  principal's kind, `PrincipalKind::Certificate` since #128; ADR-023 Decisions 5, #125),
+  while a user's certificate from a listed CA is the member `user.<id>` (Decisions 6).
 - Adding or removing a parent asks `"update-scope"` on that parent as well as on the
   scope: it moves the scope's members into or out of the parent, and its resources out
   from under the parent's `forbid`s. Reading a scope asks `"read-scope"`.

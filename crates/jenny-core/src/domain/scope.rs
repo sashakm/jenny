@@ -356,8 +356,9 @@ impl Member {
         }
     }
 
-    /// The client certificate `id`: a caller whose credential is a
-    /// [`Certificate`](super::CredentialKind::Certificate), never the user `id`.
+    /// The machine certificate `id`
+    /// ([`PrincipalKind::Certificate`]), never the
+    /// user `id`.
     pub fn certificate(id: impl Into<String>) -> Self {
         Self {
             kind: MemberKind::Certificate,
@@ -365,13 +366,14 @@ impl Member {
         }
     }
 
-    /// The member `principal` is: by its kind, and for a user by the kind of credential
-    /// it authenticated with, so a certificate never gets the same-id user's memberships.
+    /// The member `principal` is, by its kind: a machine certificate never gets the
+    /// same-id user's memberships, while a user who authenticated with a certificate a
+    /// listed CA issued is that user (ADR-023 Decisions 6).
     pub fn of(principal: &Principal) -> Self {
         Self {
             kind: match principal.kind() {
                 PrincipalKind::System => MemberKind::System,
-                PrincipalKind::User if principal.is_certificate() => MemberKind::Certificate,
+                PrincipalKind::Certificate => MemberKind::Certificate,
                 PrincipalKind::User => MemberKind::User,
             },
             id: principal.id().to_string(),
@@ -669,10 +671,15 @@ mod tests {
         );
 
         let certificate = Principal::builder("admin")
-            .build()
+            .build_certificate()
             .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
         assert_eq!(Member::of(&certificate), Member::certificate("admin"));
         assert_eq!(Member::of(&certificate).kind(), MemberKind::Certificate);
+        // A user's certificate is the user (ADR-023 Decisions 6).
+        let users = Principal::builder("admin")
+            .build()
+            .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        assert_eq!(Member::of(&users), Member::user("admin"));
         let token = Principal::builder("admin")
             .build()
             .with_credential(CredentialDescriptor::new(CredentialKind::JsonWebToken));

@@ -69,7 +69,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use jenny_core::domain::{CredentialDescriptor, CredentialKind, DomainError, Principal};
+use jenny_core::domain::{DomainError, Principal};
 use jenny_core::port::outbound::Authorizer;
 use jenny_core::port::{
     CALLER_ACTOR, CALLER_SUBJECT, Context, EventCaller, InboundEvent, RestoredCaller,
@@ -99,7 +99,7 @@ pub enum PrincipalPolicy {
     /// `act: { sub: caller-actor }`), marked [`RestoredCaller`], so the service's policies
     /// apply to whoever the event was raised for. It carries no roles or claims. A
     /// `User[<id>]` subject is restored as the user `<id>` ([`EventCaller::user`]), a
-    /// `Certificate[<id>]` one as the client certificate `<id>`
+    /// `Certificate[<id>]` one as the machine certificate `<id>`
     /// ([`EventCaller::certificate`]), never as the user `<id>`.
     ///
     /// Falls back to the system principal when there is no `caller-subject`, or when it
@@ -698,7 +698,7 @@ impl topmesys::EventConsumer for BusHandler {
 /// Who an `envelope` handler runs as, read from the subject's tag alone.
 enum Restored {
     /// A thin user with the `User[<id>]` subject's id, or for a `Certificate[<id>]`
-    /// subject the certificate `<id>`, never the user `<id>` (ADR-023); with `act` when
+    /// subject the machine certificate `<id>`, never the user `<id>` (ADR-023); with `act` when
     /// someone acted for them.
     Caller(Box<Principal>),
     /// A `System[<id>]` subject: the service itself, never restored from a header.
@@ -715,22 +715,21 @@ fn restore(caller: &EventCaller) -> Restored {
         _ => return Restored::Refused,
     };
     let builder = Principal::builder(id);
-    let principal = match &caller.actor {
+    let builder = match &caller.actor {
         Some(actor) => builder.with_attribute("act", serde_json::json!({ "sub": actor })),
         None => builder,
-    }
-    .build();
+    };
     Restored::Caller(Box::new(if certificate {
-        principal.with_credential(CredentialDescriptor::new(CredentialKind::Certificate))
+        builder.build_certificate()
     } else {
-        principal
+        builder.build()
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jenny_core::domain::PrincipalKind;
+    use jenny_core::domain::{CredentialDescriptor, CredentialKind, PrincipalKind};
     use jenny_core::port::{Caller, Enrich, Events};
     use jenny_core::testing::RecordedEvents;
     use std::sync::Mutex;
@@ -872,7 +871,7 @@ mod tests {
         // What a certificate caller's event carries, written by `Caller`.
         let raised = Context::new().with_principal(
             Principal::builder("admin")
-                .build()
+                .build_certificate()
                 .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
         );
         let mut written = jenny_core::port::Headers::new();
@@ -889,7 +888,8 @@ mod tests {
         let principal = cx.principal().unwrap();
         assert_eq!(principal.id(), "admin");
         assert!(principal.is_certificate());
-        assert_eq!(principal.kind(), PrincipalKind::User);
+        assert_eq!(principal.kind(), PrincipalKind::Certificate);
+        assert_eq!(principal.credential(), None, "the kind alone says it");
         assert_eq!(principal.subject(), "Certificate[admin]");
         assert_eq!(
             principal.raw_attribute("act"),
@@ -983,12 +983,28 @@ mod tests {
         // And a certificate whose id looks tagged is still that certificate.
         let (subject, restored) = round_trip(
             Principal::builder("User[x]")
-                .build()
+                .build_certificate()
                 .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
         );
         assert_eq!(subject, "Certificate[User[x]]");
         assert!(restored.is_certificate());
         assert_eq!(restored.id(), "User[x]");
+    }
+
+    #[test]
+    fn a_user_who_authenticated_with_a_certificate_is_restored_as_that_user() {
+        // A listed CA's certificate is a user's credential (ADR-023 Decisions 6).
+        let (subject, restored) = round_trip(
+            Principal::builder("ada")
+                .build()
+                .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
+        );
+        assert_eq!(subject, "User[ada]");
+        assert_eq!(restored.kind(), PrincipalKind::User);
+        assert_eq!(
+            jenny_core::domain::scope::Member::of(&restored),
+            jenny_core::domain::scope::Member::user("ada")
+        );
     }
 
     #[tokio::test]

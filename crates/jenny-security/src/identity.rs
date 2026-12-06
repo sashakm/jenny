@@ -101,7 +101,8 @@
 //!
 //! A `certificate` source (`{ certificate: san_email }`) applies when the principal
 //! authenticated with a client certificate (its credential's kind is
-//! [`Certificate`](jenny_core::domain::CredentialKind::Certificate)) and the
+//! [`Certificate`](jenny_core::domain::CredentialKind::Certificate)), a machine's or a
+//! user's (ADR-023 Decisions 6), and the
 //! [field](crate::authentication::certificate) it names has a value that matches the
 //! declared type. The fields are `subject`, `issuer`, `serial` (strings), `san_dns`,
 //! `san_email`, `san_uri` (lists) and `not_before`, `not_after` (`long`s, seconds
@@ -612,7 +613,8 @@ impl IdentitySchema {
         if principal.is_system() {
             return principal;
         }
-        // The profile under a certificate's id is the same-id user's (ADR-023).
+        // The profile under a machine certificate's id is the same-id user's (ADR-023).
+        // A user's certificate is the user (Decisions 6).
         let profile = profile.filter(|_| !principal.is_certificate());
         let kind = principal.credential().map(|credential| credential.kind());
         let api_key = matches!(
@@ -708,7 +710,12 @@ impl IdentitySchema {
                 }
             }
         }
-        let resolved = resolved.build();
+        // The kind stays: a machine certificate resolves to a machine certificate.
+        let resolved = if principal.is_certificate() {
+            resolved.build_certificate()
+        } else {
+            resolved.build()
+        };
         match principal.credential() {
             // What it carries now is resolved: a key minted for it is a resolved snapshot.
             Some(credential) => {
@@ -734,7 +741,7 @@ impl IdentitySchema {
     /// ```
     ///
     /// Each attribute Cedar sees is optional, `user_editable` ones in `claimed`. A
-    /// principal that authenticated with a client certificate is a `Certificate`
+    /// machine certificate is a `Certificate`
     /// (see [`CedarAuthorizer`](crate::CedarAuthorizer#client-certificates-certificate)):
     /// it has the same attributes, filled from its `certificate` sources, but no
     /// `claimed`, which a user sets in a stored profile. Entity types and `Role` resolve
@@ -1132,7 +1139,8 @@ impl Authenticator for IdentityAuthenticator {
             self.schema.needs_profiles()
         };
         let profile = match &self.profiles {
-            // A certificate has no profile of its own; the one under its id is a user's.
+            // A machine certificate has no profile of its own; the one under its id is a
+            // user's.
             Some(profiles)
                 if !principal.is_system() && !principal.is_certificate() && needs_profile =>
             {
@@ -1761,6 +1769,14 @@ mod tests {
         principal.with_credential(CredentialDescriptor::new(kind))
     }
 
+    /// `principal` as a machine certificate, as the certificate authenticator makes one.
+    fn machine(principal: Principal) -> Principal {
+        Principal::builder(principal.id())
+            .with_attributes(principal.attributes().clone())
+            .build_certificate()
+            .with_credential(CredentialDescriptor::new(CredentialKind::Certificate))
+    }
+
     #[test]
     fn certificate_fields_fill_string_and_set_attributes() {
         let schema = schema(json!({
@@ -1803,6 +1819,14 @@ mod tests {
             schema.attribute("email").unwrap().sources()[0].to_string(),
             "certificate:san_email"
         );
+        // A machine certificate's fields too, and it stays a machine certificate.
+        let machine = schema.resolve(machine(principal(fields.clone())));
+        assert!(machine.is_certificate());
+        assert_eq!(machine.attributes(), resolved.attributes());
+        assert!(
+            !resolved.is_certificate(),
+            "a user's certificate stays a user"
+        );
 
         // A token's claims of the same names are no certificate's fields.
         for kind in [
@@ -1834,10 +1858,9 @@ mod tests {
             json!({ "email": "stored@x", "team": "Ops", "roles": ["Admin"] }),
             json!({ "display_name": "U One" }),
         );
-        let certificate =
-            |fields: Value| with_credential(principal(fields), CredentialKind::Certificate);
+        let certificate = |fields: Value| machine(principal(fields));
 
-        // The certificate u-1 is not the user u-1 (ADR-023): its sources only.
+        // The machine certificate u-1 is not the user u-1 (ADR-023): its sources only.
         let resolved = schema.resolve_with(
             certificate(json!({ "san_email": ["cert@x"], "subject": "CN=a" })),
             Some(&profile),
@@ -1852,6 +1875,7 @@ mod tests {
         );
         assert!(resolved.roles().is_empty(), "{resolved:?}");
         assert!(resolved.claimed().is_empty(), "{resolved:?}");
+        assert!(resolved.is_certificate());
         // No email SAN: absent, not the profile's.
         let resolved = schema.resolve_with(
             certificate(json!({ "san_email": [], "subject": "CN=a" })),
@@ -1879,6 +1903,27 @@ mod tests {
                 Some(&json!("U One"))
             );
         }
+
+        // A certificate a listed CA issued to u-1 is the user u-1 (ADR-023 Decisions 6):
+        // its profile and its certificate's fields, each in the declared order.
+        let resolved = schema.resolve_with(
+            with_credential(
+                principal(json!({ "san_email": ["cert@x"], "subject": "CN=a" })),
+                CredentialKind::Certificate,
+            ),
+            Some(&profile),
+        );
+        assert!(!resolved.is_certificate());
+        assert_eq!(
+            resolved.attribute::<String>("email").as_deref(),
+            Some("cert@x")
+        );
+        assert_eq!(resolved.attribute::<String>("team").as_deref(), Some("Ops"));
+        assert_eq!(resolved.roles(), ["Admin"]);
+        assert_eq!(
+            resolved.claimed().get("display_name"),
+            Some(&json!("U One"))
+        );
     }
 
     fn api_key_schema() -> IdentitySchema {

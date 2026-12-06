@@ -110,9 +110,10 @@ impl EventCaller {
 /// A `User[<id>]` subject is restored as a plain user with that id, and `act` when there
 /// was an actor, and nothing else: no roles, no claims. Role-based policies therefore
 /// deny it, which is intended until identities carry their provenance (ADR-024). A
-/// `Certificate[<id>]` subject is restored as the certificate `<id>`: a principal whose
-/// credential is a [`Certificate`](crate::domain::CredentialKind::Certificate) (without
-/// an id), so it is `Certificate::"<id>"` in Cedar and never the user `<id>` (ADR-023).
+/// `Certificate[<id>]` subject is restored as the machine certificate `<id>`
+/// ([`PrincipalKind::Certificate`](crate::domain::PrincipalKind::Certificate), without a
+/// credential), so it is `Certificate::"<id>"` in Cedar and never the user `<id>`
+/// (ADR-023).
 /// Nothing else is restored: the kind comes from the subject's tag alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RestoredCaller;

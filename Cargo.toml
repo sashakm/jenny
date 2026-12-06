@@ -127,6 +127,11 @@ uuid = { version = "1.29", features = ["serde", "v4"] }
 # X.509 fields of client certificates (jenny-security); on the `der` 0.8 jsonwebtoken's
 # RustCrypto keys already bring.
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+# Verifying a client certificate against `security.certificates.user_issuers`
+# (jenny-security, ADR-023 Decisions 6): rustls' own webpki and pki-types, on the
+# aws-lc-rs algorithms rustls already brings.
+rustls-webpki = { version = "0.103", default-features = false, features = ["std", "aws-lc-rs"] }
+rustls-pki-types = { version = "1.12", default-features = false, features = ["std"] }
 # TLS termination (jenny-server) and the NATS client's provider (jenny-messaging).
 # Without default features, so the provider is named: aws-lc-rs, with the post-quantum
 # X25519MLKEM768 key exchange preferred (rustls deprecated ring's provider for lacking

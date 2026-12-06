@@ -1,6 +1,6 @@
 # ADR-023: Credentials — Signed API Keys, Key Algorithms and mTLS
 
-**Status:** Accepted — implemented: the key-algorithm policy, signed API keys, their revocation list, TLS with client certificates, and client certificates forwarded by trusted proxies (*Not built yet* lists what is left)
+**Status:** Accepted — implemented: the key-algorithm policy, signed API keys, their revocation list, TLS with client certificates, client certificates forwarded by trusted proxies, and users' certificates from listed CAs (#128) (*Not built yet* lists what is left)
 **Date:** 2026-11-20 (accepted 2026-11-29)
 
 ## Context
@@ -342,13 +342,16 @@ The questions this ADR left open, as answered on acceptance:
    whose `sub` is `admin` became, and Cedar could not tell them apart: every
    `principal == User::"…"` policy could be satisfied by any CA in `client_ca`, and
    every certificate grant by any token issuer. `CedarAuthorizer` now picks the entity
-   type from the credential's kind: `Certificate::"<id>"` for a
-   `CredentialKind::Certificate`, `System` for a system principal, `User` for every
+   type from the principal's kind: `Certificate::"<id>"` for a machine certificate
+   (`PrincipalKind::Certificate`), `System` for a system principal, `User` for every
    other caller. This is ADR-033's answer for system principals, for the same reason:
-   no token can forge a type. `PrincipalKind` stays `User | System` (an outside caller
-   or the service); how the caller authenticated is the descriptor's, which is never
-   serialised, so a principal restored from an event or a record is a `User` (except
-   an event's `Certificate[<id>]` subject, since Decisions 5).
+   no token can forge a type. As first built, `PrincipalKind` stayed `User | System`
+   and the type was read off the credential's kind (`CredentialKind::Certificate`);
+   #128 appended `PrincipalKind::Certificate`, so that a certificate a listed CA issued
+   to a person can be a `User` (Decisions 6), and the credential's kind now says only
+   how the caller authenticated. The kind is never serialised, so a principal restored
+   from an event or a record is a `User` (except an event's `Certificate[<id>]`
+   subject, since Decisions 5).
    - Like a user, it is a member of `Role::"<name>"` for each of its roles; its
      attributes are its own plus `id`. With a schema, `Certificate` must be declared
      (`docs/data/cedar/http.cedarschema` does, with the certificate's fields, and lists
@@ -359,7 +362,7 @@ The questions this ADR left open, as answered on acceptance:
      `Certificate` is generated beside `User` with the same attributes but no
      `claimed`, and a certificate principal is shown to Cedar through the identity
      schema like a user, without claimed values.
-   - **Minting refuses a certificate caller** (`MintError::CertificateCaller`, 403,
+   - **Minting refuses a machine certificate** (`MintError::CertificateCaller`, 403,
      before Cedar is asked): the key would be owned by the same id and authenticate
      as `User::"<id>"`, which is the forgery this closes.
    - Rejected: a prefix in the id (`cert:admin`): a token whose `sub` is `cert:admin`
@@ -368,15 +371,15 @@ The questions this ADR left open, as answered on acceptance:
      `principal == User::"…"` policy would need a guard its author could forget.
      Exposing the kind to Cedar for the other credentials (JWT, API key) is a separate,
      additive change.
-5. **A certificate caller shares nothing with the user of its id outside Cedar
+5. **A machine certificate shares nothing with the user of its id outside Cedar
    either** (#125, completing 4). Decision 4 separated them in policies only: a
    certificate `CN=admin` was still the user `admin` wherever jenny keyed state or
-   identity on the bare id. Every place now keys on the credential's kind, as Cedar
-   does (`Principal::is_certificate`: a `User` whose descriptor is a
-   `CredentialKind::Certificate`), and `Principal` gets no new kind:
+   identity on the bare id. Every place now keys on the principal's kind, as Cedar
+   does (`Principal::is_certificate`: `PrincipalKind::Certificate`; as #125 built it,
+   a `User` whose descriptor was a `CredentialKind::Certificate`, until #128):
    - **Scope memberships** (ADR-025): `MemberKind::Certificate`, keyed
      `certificate.<id>` (or `certificate=<hex>`), beside `user.` and `system.`.
-     `Member::of` picks it from the credential, so `Certificate::"admin"` is in the
+     `Member::of` picks it from the principal's kind, so `Certificate::"admin"` is in the
      scopes `Member::certificate("admin")` is in, never those of `Member::user("admin")`.
      The scopes endpoint takes `?kind=certificate`, and a policy link's grantee may be
      `{"kind": "certificate", "id": …}`, filling `?principal` with
@@ -392,11 +395,12 @@ The questions this ADR left open, as answered on acceptance:
      `Certificate[<id>]`, beside `User[<id>]` and `System[<id>]`, so a consumer never
      reads a certificate's events as the user's. An inbound handler with the `envelope`
      principal policy restores such a subject as the certificate `<id>`
-     (`EventCaller::certificate`): a principal carrying a `Certificate` descriptor
-     without an id, so Cedar, memberships and profiles treat it as the certificate.
-     The descriptor is otherwise never deserialised; this one comes from a header the
-     transport is trusted for, and carries nothing else: no id, scopes, actions, roles
-     or profile, and a certificate mints no keys. Every subject is tagged with its kind
+     (`EventCaller::certificate`): a `PrincipalKind::Certificate` principal (built by
+     `PrincipalBuilder::build_certificate`, without a credential since #128), so Cedar,
+     memberships and profiles treat it as the certificate. The kind is otherwise never
+     deserialised; this one comes from a header the transport is trusted for, and
+     carries nothing else: no credential, roles or profile, and a machine certificate
+     mints no keys. Every subject is tagged with its kind
      and the id is written as it is, so the kind comes from the tag alone (#127): a
      user whose id is literally `Certificate[admin]` (a token's `sub`, an introspected
      subject, a key's owner) is `User[Certificate[admin]]` and restored as that user,
@@ -415,6 +419,55 @@ The questions this ADR left open, as answered on acceptance:
      revoking it gives them nothing more.
    - Rejected: prefixing certificate ids (`cert:admin`), as in 4, for the same
      reasons.
+
+6. **A certificate a listed CA issued is a user's** (#128). Organisations with an
+   internal CA issue certificates *to people*, as one more credential of a user they
+   know; Decisions 4 and 5 made every certificate a machine. The operator lists those
+   CAs (`CertificateAuthConfig::with_user_issuer`, or `security.certificates.user_issuers`:
+   PEM files of one or more CA certificates, read once at startup by
+   `JennyServer::certificates`, a missing, unreadable or empty file stopping it), and the
+   service attaches a resolver, `CertificateUsers` (`jenny_security::authentication::
+   certificate`, beside `PolicySource`, since its input is that module's parsed
+   `CertificateFields`), with `CertificateAuthConfig::with_users` in `main`.
+   - A presented certificate (from the handshake or a trusted proxy) whose leaf
+     verifies, with the intermediates it came with, against one of the listed CAs as
+     trust anchors (`rustls-webpki`, rustls' own, on its aws-lc-rs algorithms;
+     client-auth usage, the current time) is a user's. The resolver is asked and
+     answers a `CertificateUser` (an id; `#[non_exhaustive]`, to carry more later). The
+     principal is that `User`: `User::"<id>"` in Cedar, the member `user.<id>`, their
+     profile and `profile` sources (and the `certificate` sources, ADR-024),
+     `caller-subject: User[<id>]`, and it mints keys like a user with a token (the key
+     is theirs). It keeps the certificate's attributes, and its credential is the same
+     `Certificate` one (`<issuer>/<serial>`, the leaf's expiry): a certificate is a
+     certificate, and the principal's kind says who it is.
+   - The resolver's `None` refuses the certificate (401, reason `other`, a `warn!` with
+     no personal data); it never falls back to a machine certificate, since listing a
+     CA says its certificates are people's. Its error refuses it as unavailable (503):
+     `DomainError::Unavailable`'s `retry_after`, else 5 s, since the resolver's store is
+     the problem, not the credential. With listed CAs and no resolver, such a
+     certificate is refused (401, naming the missing resolver): `JennyServer` cannot see
+     whether one was attached, so the mistake fails closed rather than at startup.
+   - A certificate that does not verify against a listed CA is a machine certificate,
+     exactly as in Decisions 4 and 5. That includes a people CA's leaf whose chain does
+     not verify: with a root listed and its intermediate not sent (a proxy that forwards
+     the leaf alone, a client that leaves it out), or an extended key usage without
+     `clientAuth`. Such a leaf is named by `principal_id`, so its subject could match a
+     machine's id; list the CA that issues the leaves, or make sure the intermediates
+     are sent. Refusing a leaf whose issuer *name* matches a listed CA was considered and
+     left out: the issue's rule is that only verification decides, and a same-name
+     issuer of another key stays a machine certificate.
+   - For a forwarded certificate the proxy may send no intermediates, so list the CA
+     that issues the leaves (any CA certificate can be an anchor). CRLs and OCSP are not
+     checked against the listed CAs beyond what the handshake applies, and the files
+     are not reloaded while the service runs.
+   - Rejected: matching the leaf's issuer name against the listed CAs, which any other
+     CA in `client_ca` could pass by issuing a sub-CA of the same name; a new
+     `CredentialKind` or a flag on `CredentialDescriptor` (a certificate is a
+     certificate; the principal's kind says who it is), which also reverses #125's "no
+     new `PrincipalKind`", made when every certificate was a machine; and configuring
+     the field-to-user mapping in YAML (an email SAN as `sub`, say), which would assume
+     how services identify their users. The resolver returns an id only: attributes
+     come from the identity schema and the profile, as for any user.
 
 A key's scopes are `Scope::"…"` entity references, enforced by the `forbid` above. Without
 a store of scopes, a resource is in a scope only as the request or a static entity says;
@@ -435,7 +488,9 @@ their stored ancestors, so a key's scope also covers resources in scopes nested 
 
 ## Not built yet
 
-- Letting a certificate caller mint keys that keep the `Certificate` type.
+- Letting a machine certificate mint keys that keep the `Certificate` type.
+- Reloading `security.certificates.user_issuers` while the service runs: the files are
+  read once, at startup.
 - Push-based invalidation of the revocation list (`LISTEN/NOTIFY`, a KV watch): every
   replica polls.
 - Re-verifying a forwarded certificate's chain against a `client_ca` of the

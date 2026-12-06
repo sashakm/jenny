@@ -1097,4 +1097,236 @@ mod authentication {
         let answer = get_with(addr, &server_ca, &proxy, &[]).await;
         assert_eq!(answer.body, "anonymous");
     }
+
+    /// Users' certificates (ADR-023 Decisions 6): the handshake trusts a people CA and a
+    /// machine CA; `security.certificates.user_issuers` lists the people CA only.
+    #[tokio::test]
+    async fn a_listed_cas_certificate_is_the_user_and_a_machine_ones_of_the_same_cn_is_not() {
+        use jenny_core::domain::scope::Member;
+        use jenny_core::domain::{DomainError, Profile};
+        use jenny_core::memory::Memory;
+        use jenny_core::port::{Store, StoreProfiles};
+        use jenny_security::CedarAuthorizer;
+        use jenny_security::authentication::certificate::{
+            CertificateFields, CertificateUser, CertificateUsers,
+        };
+
+        /// People are known by their common name, as the machine certificate of the same
+        /// CN is named; `nobody` is no one.
+        struct Directory;
+        #[async_trait::async_trait]
+        impl CertificateUsers for Directory {
+            async fn user(
+                &self,
+                fields: &CertificateFields,
+                _: &ClientCertificate,
+            ) -> Result<Option<CertificateUser>, DomainError> {
+                Ok(fields
+                    .common_name
+                    .as_deref()
+                    .filter(|cn| *cn != "nobody")
+                    .map(CertificateUser::new))
+            }
+        }
+
+        let (server_ca, people, machines) = (
+            Ca::new("server CA"),
+            Ca::new("People CA"),
+            Ca::new("Machine CA"),
+        );
+        let files = Files::new(&server_ca, None);
+        put(
+            &files.path("ca.crt"),
+            &format!("{}{}", people.pem(), machines.pem()),
+        );
+        put(&files.path("people.pem"), &people.pem());
+        let yaml = format!(
+            "server:\n  tls:\n{}security:\n  certificates:\n    principal_id: common_name\n    user_issuers: [{}]\n  identity:\n    attributes:\n      department:\n        type: string\n        from: [{{ profile: department }}]\n      email:\n        type: string\n        from: [{{ certificate: san_email }}]\n      display_name:\n        type: string\n        user_editable: true\n",
+            files.yaml(&format!("{}\nclient_auth: required", files.client_ca())),
+            files.path("people.pem").display(),
+        );
+
+        let routes = Routes::new("whoami").get("/whoami", |cx: Ctx| async move {
+            let principal = cx.principal().unwrap();
+            serde_json::json!({
+                "id": principal.id(),
+                "subject": principal.subject(),
+                "member": Member::of(principal).to_string(),
+                "attributes": principal.attributes(),
+            })
+            .to_string()
+        });
+        let file = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
+        std::fs::write(file.path(), &yaml).unwrap();
+        let args = ServerArgs {
+            address: Some("127.0.0.1:0".into()),
+            config_path: Some(file.path().to_string_lossy().into_owned()),
+            env_prefix: Some("JENNY_TEST_TLS_NONE".into()),
+            ..Default::default()
+        };
+        let source = ConfigSource::load(&args).unwrap();
+        let config = source.server_config(&args).unwrap();
+        let mut server = JennyServer::from_config(
+            config,
+            source,
+            jenny_core::Service::new("tls-test", "1.0.0"),
+        )
+        .unwrap();
+
+        // ada's stored profile.
+        let store = Memory::<Profile>::new();
+        let mut profile = Profile::new("ada");
+        profile.set_attribute("department", "Ops");
+        profile.set_claimed("display_name", "Ada");
+        Store::insert(&store, profile).await.unwrap();
+        server.with_profiles(StoreProfiles::new(store)).unwrap();
+        let certificates = server
+            .certificates()
+            .unwrap()
+            .expect("security.certificates is set");
+        assert_eq!(certificates.user_issuers(), 1);
+        let authenticator = server.identity_authenticator(Arc::new(
+            AuthenticationConfig::default()
+                .with_certificates_enabled(certificates.with_users(Arc::new(Directory))),
+        ));
+        server.with_authenticator(authenticator.clone());
+        server
+            .with_authorizer(Arc::new(
+                CedarAuthorizer::new(
+                    r#"permit (principal is User, action in [Action::"read-own-profile", Action::"write-own-profile"], resource);"#,
+                )
+                .unwrap(),
+            ))
+            .unwrap();
+        let server = server
+            .register(
+                RestAdapter::new("tls-test")
+                    .unwrap()
+                    .mount(routes.layer(Authentication::required(authenticator)))
+                    .unwrap(),
+            )
+            .unwrap();
+        let parts = server.bind().await.unwrap();
+        let addr = parts.local_addr().unwrap();
+        tokio::spawn(parts.serve());
+        let whoami = async |client: &Issued| {
+            let answer = get(addr, "/api/whoami", &server_ca, Some(client), &[])
+                .await
+                .unwrap();
+            assert_eq!(answer.status, 200, "{}", answer.body);
+            serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()
+        };
+        let person = |ca: &Ca, cn: &str| {
+            let mut params = CertificateParams::default();
+            params.distinguished_name = DistinguishedName::new();
+            params.distinguished_name.push(DnType::CommonName, cn);
+            params.subject_alt_names = vec![SanType::Rfc822Name(
+                format!("{cn}@people.example").try_into().unwrap(),
+            )];
+            ca.issue(params)
+        };
+
+        // Ada's certificate is the user ada: membership, profile and certificate
+        // sources, subject.
+        let ada = person(&people, "ada");
+        let body = whoami(&ada).await;
+        assert_eq!(body["id"], "ada");
+        assert_eq!(body["subject"], "User[ada]");
+        assert_eq!(body["member"], "user.ada");
+        assert_eq!(body["attributes"]["department"], "Ops");
+        assert_eq!(body["attributes"]["email"], "ada@people.example");
+        let profile = get(addr, "/j/me/profile", &server_ca, Some(&ada), &[])
+            .await
+            .unwrap();
+        assert_eq!(profile.status, 200, "{}", profile.body);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&profile.body).unwrap(),
+            serde_json::json!({ "display_name": "Ada" })
+        );
+
+        // A machine CA's certificate with the same CN, and so the same id, is the machine
+        // certificate `ada`: its kind alone keeps it apart.
+        let machine = person(&machines, "ada");
+        let body = whoami(&machine).await;
+        assert_eq!(body["id"], "ada");
+        assert_eq!(body["subject"], "Certificate[ada]");
+        assert_eq!(body["member"], "certificate.ada");
+        assert!(body["attributes"].get("department").is_none(), "{body}");
+        assert_eq!(body["attributes"]["email"], "ada@people.example");
+        let profile = get(addr, "/j/me/profile", &server_ca, Some(&machine), &[])
+            .await
+            .unwrap();
+        assert_eq!(profile.status, 403, "{}", profile.body);
+
+        // A people CA's certificate that names no one is refused, never a machine.
+        let nobody = get(
+            addr,
+            "/api/whoami",
+            &server_ca,
+            Some(&person(&people, "nobody")),
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(nobody.status, 401, "{}", nobody.body);
+    }
+
+    #[tokio::test]
+    async fn a_user_issuer_file_that_does_not_load_stops_the_service_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |yaml: String| match server(&yaml, peer_routes()) {
+            Ok(_) => panic!("must not load"),
+            Err(e) => format!("{e:#}"),
+        };
+        let with = |path: &Path| {
+            format!(
+                "security:\n  certificates:\n    user_issuers: [{}]\n",
+                path.display()
+            )
+        };
+
+        let missing = dir.path().join("missing.pem");
+        let err = load(with(&missing));
+        assert!(
+            err.contains("security.certificates.user_issuers") && err.contains("missing.pem"),
+            "{err}"
+        );
+        let garbage = dir.path().join("garbage.pem");
+        std::fs::write(&garbage, "-----BEGIN CERTIFICATE-----\nnot base64\n").unwrap();
+        let err = load(with(&garbage));
+        assert!(err.contains("garbage.pem"), "{err}");
+        let empty = dir.path().join("empty.pem");
+        std::fs::write(&empty, "no PEM here\n").unwrap();
+        let err = load(with(&empty));
+        assert!(
+            err.contains("empty.pem") && err.contains("no certificate"),
+            "{err}"
+        );
+
+        // Unknown keys are refused.
+        let err = load("security:\n  certificates:\n    user_issuer: []\n".to_string());
+        assert!(err.contains("user_issuer"), "{err}");
+
+        // Two CAs in one file, and the field for machines.
+        let both = dir.path().join("both.pem");
+        std::fs::write(
+            &both,
+            format!("{}{}", Ca::new("one").pem(), Ca::new("two").pem()),
+        )
+        .unwrap();
+        let server = server(
+            &format!("{}    principal_id: dns_san\n", with(&both)),
+            peer_routes(),
+        )
+        .unwrap();
+        let certificates = server.certificates().unwrap().unwrap();
+        assert_eq!(certificates.user_issuers(), 2);
+        assert_eq!(
+            certificates.principal_id,
+            jenny_security::authentication::certificate::PrincipalIdField::DnsSan
+        );
+        // Without the section, none.
+        let plain = super::server("", peer_routes()).unwrap();
+        assert!(plain.certificates().unwrap().is_none());
+    }
 }

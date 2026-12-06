@@ -978,6 +978,71 @@ pub struct SecurityConfig {
     /// to the [`security.policies`](Self::policies) authorizer, and the `scopes`
     /// endpoint group manages them. See [`jenny_security::ScopesConfig`].
     pub scopes: Option<jenny_security::ScopesConfig>,
+    /// How client certificates authenticate (ADR-023): which field names a machine
+    /// certificate, and which CAs issue users' certificates. Read by
+    /// [`JennyServer::certificates`](crate::JennyServer::certificates), which the
+    /// service hands to `AuthenticationConfig::with_certificates_enabled`; this section
+    /// alone enables nothing.
+    pub certificates: Option<CertificatesConfig>,
+}
+
+/// The `security.certificates` section, with the `security` feature (ADR-023
+/// Decisions 6). Unknown keys are refused.
+///
+/// ```yaml
+/// security:
+///   certificates:
+///     principal_id: uri_san_or_common_name   # machine certificates
+///     user_issuers: [/etc/pki/people-ca.pem]  # certificates from these CAs are users'
+/// ```
+///
+/// Each `user_issuers` file holds one or more PEM CA certificates, read once at
+/// startup; a missing, unreadable or unparseable file, or one with no certificate,
+/// stops the service, naming it. A certificate whose leaf verifies against one of them
+/// is the user the service's
+/// [`CertificateUsers`](jenny_security::authentication::certificate::CertificateUsers)
+/// resolver names; see [`jenny_security::authentication::certificate`].
+#[cfg(feature = "security")]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CertificatesConfig {
+    /// The field that names a machine certificate's principal.
+    pub principal_id: jenny_security::authentication::certificate::PrincipalIdField,
+    /// PEM files of the CAs whose certificates are users'.
+    pub user_issuers: Vec<std::path::PathBuf>,
+}
+
+#[cfg(feature = "security")]
+impl CertificatesConfig {
+    /// The authentication configuration, with every `user_issuers` file read and parsed.
+    pub fn load(
+        &self,
+    ) -> anyhow::Result<jenny_security::authentication::certificate::CertificateAuthConfig> {
+        use rustls::pki_types::CertificateDer;
+        use rustls::pki_types::pem::PemObject;
+
+        let mut config =
+            jenny_security::authentication::certificate::CertificateAuthConfig::default()
+                .with_principal_id(self.principal_id);
+        for path in &self.user_issuers {
+            let bytes = std::fs::read(path)
+                .map_err(|e| anyhow::anyhow!("reading `{}`: {e}", path.display()))?;
+            let certificates = CertificateDer::pem_slice_iter(&bytes)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| {
+                    anyhow::anyhow!("`{}` is not a PEM certificate: {e}", path.display())
+                })?;
+            if certificates.is_empty() {
+                anyhow::bail!("`{}` holds no certificate", path.display());
+            }
+            for certificate in certificates {
+                config = config
+                    .with_user_issuer(certificate.to_vec())
+                    .map_err(|e| anyhow::anyhow!("`{}`: {e}", path.display()))?;
+            }
+        }
+        Ok(config)
+    }
 }
 
 /// The `security.identity` section, with the `security` feature.

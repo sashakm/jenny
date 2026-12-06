@@ -63,7 +63,9 @@ fn keys_yaml(extra: &str) -> String {
 }
 
 /// `ApiKey admin` is an administrator, authenticated otherwise than with a signed key;
-/// `ApiKey certificate` the same administrator as a client certificate would name it;
+/// `ApiKey certificate` the same administrator as a machine client certificate would
+/// name it; `ApiKey users-certificate` the administrator with a certificate a listed CA
+/// issued (ADR-023 Decisions 6);
 /// every other credential goes to the signed keys.
 struct Admins(AuthenticationConfig);
 
@@ -83,8 +85,14 @@ impl Authenticator for Admins {
             // As the certificate authenticator would make it, with a role that may mint.
             Credentials::ApiKey(key) if key == "certificate" => Ok(Principal::builder("admin-1")
                 .with_attribute("roles", ["Admin"])
-                .build()
+                .build_certificate()
                 .with_credential(CredentialDescriptor::new(CredentialKind::Certificate))),
+            Credentials::ApiKey(key) if key == "users-certificate" => {
+                Ok(Principal::builder("admin-1")
+                    .with_attribute("roles", ["Admin"])
+                    .build()
+                    .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)))
+            }
             other => self.0.authenticate(other).await,
         }
     }
@@ -224,7 +232,7 @@ async fn the_endpoint_mints_for_the_caller_and_refuses_signed_keys_and_certifica
         "{problem}"
     );
 
-    // Nor can a client certificate, though its roles would let it: a key would turn
+    // Nor can a machine certificate, though its roles would let it: a key would turn
     // `Certificate::"admin-1"` into `User::"admin-1"`.
     let (status, problem) = mint(Some("ApiKey certificate"), json!({ "expires_in": 60 })).await;
     assert_eq!(status, 403, "{problem}");
@@ -235,6 +243,13 @@ async fn the_endpoint_mints_for_the_caller_and_refuses_signed_keys_and_certifica
             .contains("client certificate"),
         "{problem}"
     );
+    // A user's certificate mints like the user (ADR-023 Decisions 6).
+    let (status, minted) = mint(
+        Some("ApiKey users-certificate"),
+        json!({ "expires_in": 60 }),
+    )
+    .await;
+    assert_eq!(status, 201, "{minted}");
 
     // Authentication is required, Cedar decides, and max_ttl caps the lifetime.
     assert_eq!(mint(None, json!({ "expires_in": 60 })).await.0, 401);

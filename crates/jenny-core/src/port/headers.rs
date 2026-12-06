@@ -311,7 +311,7 @@ mod tests {
 
         let certificate = Context::new().with_principal(
             Principal::builder("admin")
-                .build()
+                .build_certificate()
                 .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
         );
         let token = Context::new().with_principal(

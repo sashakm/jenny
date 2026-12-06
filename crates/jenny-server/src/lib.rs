@@ -41,6 +41,9 @@
 //!   sources (`security.identity.userinfo`) and its token introspection for opaque
 //!   tokens (`security.identity.introspection`, `JennyServer::introspection`), each with
 //!   a timeout and a per-token cache.
+//!   Client certificates from `security.certificates` (`JennyServer::certificates`):
+//!   the field that names a machine certificate, and `user_issuers`, the CAs whose
+//!   certificates are users' (ADR-023 Decisions 6), read at startup.
 //! - **Stored scopes** — with `security`, scopes and memberships (ADR-025) from
 //!   `JennyServer::with_scopes` or `security.scopes.store` (memory, the Postgres tables
 //!   `jenny_scopes`/`jenny_scope_memberships`, the NATS buckets
@@ -136,7 +139,7 @@ pub use config::{
 };
 #[cfg(feature = "security")]
 #[doc(inline)]
-pub use config::{IdentityConfig, SecurityConfig};
+pub use config::{CertificatesConfig, IdentityConfig, SecurityConfig};
 #[cfg(feature = "messaging")]
 #[doc(inline)]
 pub use config::{StreamSource, StreamsConfig};

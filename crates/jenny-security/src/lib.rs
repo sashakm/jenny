@@ -46,6 +46,8 @@ pub mod remote;
 pub mod userinfo;
 
 #[doc(inline)]
+pub use authentication::certificate::{CertificateUser, CertificateUsers};
+#[doc(inline)]
 pub use authentication::introspection::{Introspection, IntrospectionConfig};
 #[doc(inline)]
 pub use authentication::*;

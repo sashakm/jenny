@@ -69,7 +69,7 @@ impl Authenticator for Keys {
                 .build()
                 .with_credential(CredentialDescriptor::new(CredentialKind::SignedKey)),
             "certificate" => Principal::builder("ada")
-                .build()
+                .build_certificate()
                 .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
             name => Principal::builder(name)
                 .with_attribute("dept", "from-the-token")
