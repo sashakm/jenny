@@ -1,0 +1,104 @@
+# Configuration for the `kitchen-sink` example.
+#
+# `service_name`, `service_version`, `system`, `tasks`, `server`, `telemetry` and (with their features) `messaging`,
+# `persistence`, `objects` and `security` are the only sections the jenny runtime interprets. Notes are kept in memory unless
+# `persistence.postgres.url` is set — best through JENNY__PERSISTENCE__POSTGRES__URL,
+# since it carries the password — or `messaging.nats.url` (JENNY__MESSAGING__NATS__URL;
+# `messaging.nats.tls` and `.auth` secure that connection, see ADR-031).
+# Attachments are kept in memory unless `objects.url` is set (with the `objects`
+# feature): `s3://bucket/prefix` with the standard AWS_* variables, or `file:///dir`.
+# Links between notes are kept in memory unless the `graph` feature is on and
+# `persistence.postgres.url` is set; that database must then have Apache AGE, or the
+# service stops at startup.
+# Everything under `applications.<name>` is passed through untouched and read by the
+# service itself — see `NotesConfig` in main.rs.
+#
+# Any value can be overridden by an environment variable
+# (JENNY__SERVER__ADDRESS=[::]:9000) or a CLI flag (--address), in that order of
+# increasing precedence.
+# Who the service is. Defaults to the package name `jenny::service!()` reads; it names
+# event topics, NATS buckets and consumers, and the system principal tasks run as.
+service_name: kitchen-sink
+server:
+  address: "[::]:8000"
+  # With the `grpc` feature the notes are served over gRPC on this port too, routed by
+  # `content-type: application/grpc` (ADR-021). `grpc.address` gives gRPC a port of its
+  # own; reflection, for `grpcurl`, is off until enabled.
+  # grpc:
+  #   address: "[::]:50051"
+  # endpoints:
+  #   grpc_reflection: { enabled: true }
+  # With the `streams` feature, the notes' event streams (ADR-022, see main.rs). With
+  # `source: bus` a stream sees only this replica's events; `{ nats: { stream: NOTES } }`
+  # shows every replica's, through the gateway, on a NATS that requires authentication.
+  # streams:
+  #   heartbeat_seconds: 15
+  #   max_per_instance: 1000
+  #   max_per_principal: 10
+  #   queue: 64
+  #   source: bus
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }  # pretty | compact | json; RUST_LOG replaces the level
+    otlp: { level: debug }                   # with telemetry-otlp: debug spans link the trace
+  # otlp:
+  #   endpoint: "http://localhost:4318"
+  #   protocol: http                         # or grpc (port 4317), the default
+  # sampling:
+  #   ratio: 1.0
+messaging:
+  events:
+    headers:
+      caller: true   # caller-subject, and caller-actor when delegated
+      source: true   # source-service, source-version
+      trace: true    # traceparent, tracestate (the default)
+  # inbound:         # how event handlers run, and what becomes of a failed message
+  #   principal: system
+  #   max_deliver: 5   # JetStream: deliveries before term; bus: calls while Unavailable
+  #   backoff: [1, 5, 30]
+  #   dead_letter: NOTES.dead
+# With the `security` feature: signed API keys (ADR-023). Once set, the notes API wants a
+# key (see main.rs). The key below is a throwaway test key; in a deployment the PEM is a
+# mounted secret, and a second key with `verify_only: true` is how a rotation starts.
+# security:
+#   signed_keys:
+#     max_ttl: 30d
+#     keys:
+#       - kid: example-1
+#         path: docs/data/test-keys/ed25519.pem
+#     revocation:               # revoke single keys by `jti`; postgres or nats across replicas
+#       store: memory
+#   policies:                   # ADR-025: Cedar, reloaded without a restart; needed with signed_keys
+#     files: [examples/kitchen-sink/policies/]   # *.cedar files, or directories of them
+#     entities: examples/kitchen-sink/policies/entities.json
+#     # schema: policies/schema.cedarschema   # illustrative: with one, strict validation
+#     reload: { interval: 10s } # polled (mounted ConfigMaps change by symlink swap); enabled: false loads once
+#   scopes:                     # ADR-025: stored scopes, beside the notes (main.rs's `scopes`)
+#     refresh_interval: 10s     # other replicas' writes; this one's apply at once
+#     max_staleness: 5m         # then every request is a 503 with Retry-After, and readiness fails
+#   identity:                   # ADR-024: only these attributes reach a principal and Cedar
+#     attributes:
+#       roles:
+#         type: { set: string }
+#         from: [{ claim: roles }, { claim: groups }]
+#       email:                  # only when verified; the `readers` policy reads it
+#         type: string
+#         from: [{ claim: email, if: email_verified }]
+#       department:             # what an admin wrote in the stored profile (PUT /api/profiles/{id})
+#         type: string
+#         from: [{ profile: department }]
+#         on_api_key: reread    # a minted key reads it at use; the others keep the key's snapshot
+#       display_name:           # what the user says (PATCH /j/me/profile): only ever principal.claimed.display_name
+#         type: string
+#         user_editable: true
+#     profiles:                 # kept in the notes' store; cached per principal
+#       cache_ttl: 60s
+#       failure_ttl: 5s
+applications:
+  my-notes:
+    greeting: "hello from config.yaml"
+    # With `messaging` and a NATS, consume archive requests from this JetStream stream,
+    # which must exist and capture `notes.requests.>`.
+    # requests_stream: NOTES
+    # With `security`: hashed API keys, for minting signed ones over HTTP.
+    # api_keys: { path: /etc/notes/api-keys.json, static_load: true }

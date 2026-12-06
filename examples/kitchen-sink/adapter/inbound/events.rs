@@ -2,7 +2,7 @@
 //!
 //! Each handler owns its DTO, converts it into the command a REST request would become,
 //! and calls the use case with the `Context` the runtime built from the event: its
-//! correlation id as request id, and `System[basic-example/events]` as the principal.
+//! correlation id as request id, and `System[kitchen-sink/events]` as the principal.
 //! The use case cannot tell an event from a request.
 
 use jenny::messaging::{MessagingAdapter, SubjectBinding};

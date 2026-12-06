@@ -30,12 +30,15 @@ fn field(declaration: &str, name: &str, number: u32) -> (Option<String>, String)
 /// The `.proto` `ProtoContract::render` writes for a new project's starter resource.
 pub fn starter(package: &str, resource: &ResourceNames) -> String {
     let (snake, pascal, plural) = (&resource.snake, &resource.pascal, &resource.plural);
+    // `a`/`an`, as the templates' `resource_a` and `resource_a_capital`.
+    let a = resource.article();
+    let a_capital = if a == "an" { "An" } else { "A" };
     let lines = |text: &[&str]| text.iter().map(ToString::to_string).collect::<Vec<_>>();
     let mut messages = vec![
         Message {
             name: format!("{pascal}Request"),
             doc: vec![
-                format!("A {snake} to create or replace."),
+                format!("{a_capital} {snake} to create or replace."),
                 String::new(),
                 "An adapter's type, never the domain's: it converts into a command, and whichever"
                     .into(),
@@ -70,7 +73,7 @@ pub fn starter(package: &str, resource: &ResourceNames) -> String {
         },
         Message {
             name: format!("{pascal}Created"),
-            doc: vec![format!("The id of a {snake} just created.")],
+            doc: vec![format!("The id of {a} {snake} just created.")],
             fields: vec![field("string", "id", 1)],
         },
         Message {
@@ -81,7 +84,7 @@ pub fn starter(package: &str, resource: &ResourceNames) -> String {
         Message {
             name: format!("Versioned{pascal}"),
             doc: vec![format!(
-                "A {snake}, with the version a `Rename` names as `expected_version`."
+                "{a_capital} {snake}, with the version a `Rename` names as `expected_version`."
             )],
             fields: vec![
                 field(&format!("{pascal}Response"), snake, 1),

@@ -43,7 +43,7 @@ saved vtable lookup and cost a type parameter on every handler.
 ## Project layout
 
 The layout a jenny service is expected to have — mirrored exactly by
-[`examples/basic`](examples/basic):
+[`examples/basic`](examples/basic), which is what `cargo jenny new` generates:
 
 ```
 src/
@@ -217,16 +217,29 @@ Run the real thing:
 cargo run --example basic --features server -- --config-path examples/basic/config.yaml
 
 curl localhost:8000/j/health/ready
-curl -X POST localhost:8000/api/notes -H 'content-type: application/json' \
-  -d '{"title": "Shopping", "body": "milk"}'
-curl 'localhost:8000/api/notes?sort=-title&filter=title:contains:shop&page_size=10'
+curl -X POST localhost:8000/api/items -H 'content-type: application/json' \
+  -d '{"name": "Shopping"}'
+curl 'localhost:8000/api/items?sort=-name&filter=name:contains:shop&page_size=10'
 ```
 
-[`examples/basic`](examples/basic) is the complete version — domain, use cases, both
-adapter directions, memory, Postgres or NATS from configuration, attachments in memory or
-an object store, links between notes in memory or an AGE graph, and an end-to-end test
-that boots the actual composition root (`just test-postgres`, `just test-nats`,
-`just test-objects` and `just test-age` run it against each backend too).
+[`examples/kitchen-sink`](examples/kitchen-sink) is the complete version of the notes
+above — domain, use cases, both adapter directions, memory, Postgres or NATS from
+configuration, attachments in memory or an object store, links between notes in memory
+or an AGE graph, and an end-to-end test that boots the actual composition root
+(`just test-postgres`, `just test-nats`, `just test-objects` and `just test-age` run it
+against each backend too). It is jenny's testbed, not a pattern to copy whole.
+
+### Examples
+
+| Example | What it shows |
+|---|---|
+| [`basic`](examples/basic) | exactly what `cargo jenny new` generates: one resource with its value-object rule, a `Memory` store, REST CRUD and a listing, and its end-to-end test |
+| [`kitchen-sink`](examples/kitchen-sink) | every backend and most of the framework in one service: Postgres, NATS, object storage, AGE, events, tasks, gRPC, streams and security |
+| [`tasks`](examples/tasks) | a `TaskScheduler` on its own, outside the server runtime |
+
+`basic` and `kitchen-sink` need the `server` feature and take
+`--config-path examples/<name>/config.yaml`; the kitchen sink's module doc lists the
+features and environment each backend needs.
 
 ### Two REST modes
 
@@ -444,7 +457,7 @@ the same credentials, Cedar (`Action::"/notes.v1.Notes/Get"` on
 `GrpcService::"notes.v1.Notes"` in `Resource::"urn:my-notes:notes"`, merged into the
 schema for you), request ids, trace context and `DomainError` statuses as requests. An
 update carries `expected_version` as a field, and a listing REST's filter syntax in
-string fields (`jenny::grpc::listing`). `examples/basic/adapter/inbound/grpc.rs` is the
+string fields (`jenny::grpc::listing`). `examples/kitchen-sink/adapter/inbound/grpc.rs` is the
 whole of it; `cargo jenny new --features grpc` generates it.
 
 ## What the runtime gives you
@@ -934,7 +947,7 @@ key with actions only those actions: `CedarAuthorizer` forbids anything else wha
 the service's policies permit. A resource is in a scope through its parents, from the
 request (`Resource::new("Note", id).within(Resource::new("Scope", "project-1"))`) or
 from a static entity, which then repeats the parents the request would give it;
-`examples/basic` puts its notes resource in `Scope::"notes"` that way. A Cedar schema
+`examples/kitchen-sink` puts its notes resource in `Scope::"notes"` that way. A Cedar schema
 declares `Service`, `action "mint-key"` and `action "revoke-key"` if the service uses
 them (`Scope` is in the reference schema already).
 

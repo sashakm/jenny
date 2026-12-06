@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::domain::event::{{resource_snake}}::{{resource_pascal}}Created;
 
-/// A {{resource_pascal}}'s identity. A newtype rather than a bare `Uuid`, so it can
+/// {{resource_a_capital}} {{resource_pascal}}'s identity. A newtype rather than a bare `Uuid`, so it can
 /// never be passed where some other id was meant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -37,7 +37,7 @@ impl std::fmt::Display for {{resource_pascal}}Id {
     }
 }
 
-/// A {{resource_pascal}}'s name, guaranteed non-empty and bounded.
+/// {{resource_a_capital}} {{resource_pascal}}'s name, guaranteed non-empty and bounded.
 ///
 /// "Make illegal states unrepresentable" at work: because the only way to obtain one is
 /// through [`new`]({{resource_pascal}}Name::new), no code downstream ever has to

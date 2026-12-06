@@ -1,104 +1,131 @@
-# Configuration for the `basic` example.
+# Configuration for basic.
 #
-# `service_name`, `service_version`, `system`, `tasks`, `server`, `telemetry` and (with their features) `messaging`,
-# `persistence`, `objects` and `security` are the only sections the jenny runtime interprets. Notes are kept in memory unless
-# `persistence.postgres.url` is set — best through JENNY__PERSISTENCE__POSTGRES__URL,
-# since it carries the password — or `messaging.nats.url` (JENNY__MESSAGING__NATS__URL;
-# `messaging.nats.tls` and `.auth` secure that connection, see ADR-031).
-# Attachments are kept in memory unless `objects.url` is set (with the `objects`
-# feature): `s3://bucket/prefix` with the standard AWS_* variables, or `file:///dir`.
-# Links between notes are kept in memory unless the `graph` feature is on and
-# `persistence.postgres.url` is set; that database must then have Apache AGE, or the
-# service stops at startup.
-# Everything under `applications.<name>` is passed through untouched and read by the
-# service itself — see `NotesConfig` in main.rs.
+# The runtime reads `service_name`, `service_version`, `system`, `tasks`, `server`, `telemetry`,
+# `messaging`, `persistence`, `objects` and `security`.
+# Everything under `applications.<name>` is yours, passed through untouched.
 #
 # Any value can be overridden by an environment variable
-# (JENNY__SERVER__ADDRESS=[::]:9000) or a CLI flag (--address), in that order of
-# increasing precedence.
-# Who the service is. Defaults to the package name `jenny::service!()` reads; it names
-# event topics, NATS buckets and consumers, and the system principal tasks run as.
-service_name: basic-example
+# (JENNY__SERVER__ADDRESS=[::]:9000) or a CLI flag (--address).
+
+# Who the service is: names event topics, NATS buckets and consumers, and the system
+# principal its scheduled tasks and event handlers run as. Defaults to the package name;
+# `service_version` (default: the package version) works the same way.
+service_name: basic
+
+# With several replicas, run each slot of a scheduled task on one of them only: the one
+# that acquires its lease. Unset, every replica runs every task. `postgres` needs the
+# persistence feature and `persistence.postgres`, `nats` the messaging feature and
+# `messaging.nats` (bucket `<namespace>-leases`); `memory` is for one replica. The ttl, in seconds, must
+# exceed the clock skew between replicas.
+# tasks:
+#   lease:
+#     backend: postgres
+#     ttl: 30
+
 server:
   address: "[::]:8000"
-  # With the `grpc` feature the notes are served over gRPC on this port too, routed by
-  # `content-type: application/grpc` (ADR-021). `grpc.address` gives gRPC a port of its
-  # own; reflection, for `grpcurl`, is off until enabled.
-  # grpc:
-  #   address: "[::]:50051"
-  # endpoints:
-  #   grpc_reflection: { enabled: true }
-  # With the `streams` feature, the notes' event streams (ADR-022, see main.rs). With
-  # `source: bus` a stream sees only this replica's events; `{ nats: { stream: NOTES } }`
-  # shows every replica's, through the gateway, on a NATS that requires authentication.
+  # Where REST adapters mount unless one chose a path in code.
+  api_path: /api
+  # The default prefix of health, metrics and OpenAPI, namespaced away from your API
+  # (a group's own `path` under `endpoints` replaces it).
+  framework_path: /j
+  # After SIGTERM, keep serving (reported not ready) this long before closing, so a
+  # load balancer can stop routing here first. About 5 on Kubernetes.
+  # shutdown_delay_seconds: 5
+  # Then wait at most this long for in-flight requests and scheduled runs.
+  # shutdown_timeout_seconds: 30
+  # With jenny's `streams` feature: event streams (`Routes::events`, Server-Sent Events,
+  # and `Routes::socket` with `websocket`, ADR-022). Past either limit a stream is refused (429); one whose queue fills ends,
+  # and its client reconnects; streams end when the listener closes at shutdown.
+  # `source: bus` streams this replica's events only. `{ nats: { stream: … } }` streams
+  # every replica's, what your NatsGateway forwards to that stream, but only from a
+  # NATS that requires authentication (the dev NATS does, unless the project was
+  # generated with `--no-dev-tls`); the service refuses to start otherwise.
   # streams:
-  #   heartbeat_seconds: 15
+  #   heartbeat_seconds: 15     # an SSE comment line, or a WebSocket ping
   #   max_per_instance: 1000
   #   max_per_principal: 10
-  #   queue: 64
-  #   source: bus
+  #   queue: 64                 # events held per stream
+  #   source: bus               # or { nats: { stream: EVENTS } }
+  # The dev environment (compose.yaml's `app`) sets these through the environment, with
+  # the dev CA's certificates, renewed hourly and reloaded:
+  # tls:
+  #   cert: .dev/certs/server/tls.crt     # for app, localhost and 127.0.0.1
+  #   key: .dev/certs/server/tls.key
+  # management:
+  #   address: "[::]:8081"
+  #   tls:
+  #     cert: .dev/certs/server/tls.crt
+  #     key: .dev/certs/server/tls.key
+  #     client_ca: .dev/certs/server/ca.crt   # the dev CA: .dev/certs/developer/ is yours
+  #     client_auth: required
+  #
+  # HTTPS on `address`, unset here so `cargo run` serves plain HTTP. Files are PEM and
+  # are reloaded when they change (cert-manager rotates them); a change that does not
+  # load keeps the previous certificate. With client_ca, client certificates: none |
+  # optional (anonymous connections are served too) | required (refused without one).
+  # A verified certificate authenticates a request that sends no Authorization header
+  # (AuthenticationConfig::with_certificates_enabled, with the security feature).
+  # Cedar sees that caller as Certificate::"<id>", never as a User, unless a CA listed
+  # in security.certificates.user_issuers issued it: then it is the User your
+  # CertificateUsers resolver names (JennyServer::certificates() in main; ADR-023):
+  #   security:
+  #     certificates:
+  #       principal_id: uri_san_or_common_name   # machine certificates
+  #       user_issuers: [/etc/pki/people-ca.pem]  # certificates from these CAs are users'
+  # tls:
+  #   cert: /etc/tls/tls.crt
+  #   key: /etc/tls/tls.key
+  #   client_ca: /etc/tls/ca.crt
+  #   client_auth: optional
+  #   crls: [/etc/tls/ca.crl]
+  #   refresh_interval: 10   # seconds between looks at the files
+  # TLS ended at an ingress or a mesh sidecar instead, which forwards the client's
+  # certificate in a header. Off by default, and the header is then refused (401, on
+  # routes behind Authentication). On,
+  # it is read only from these proxies' own addresses (the TCP peer, never
+  # X-Forwarded-For) and refused from everyone else. It is not verified again here: the
+  # proxy did that, so trusted_proxies is the security boundary. The proxy must replace
+  # whatever header a caller sent (Envoy: forward_client_cert_details: SANITIZE_SET) and
+  # include the certificate itself (set_current_client_cert_details: { cert: true }).
+  # forwarded_client_cert:
+  #   enabled: true
+  #   format: xfcc               # xfcc (Envoy, Istio: x-forwarded-client-cert) | nginx (ssl-client-cert)
+  #   # header: x-forwarded-client-cert   # the format's default
+  #   # The proxies' own addresses only: a cluster-wide range lets every pod forge it.
+  #   trusted_proxies: ["10.0.12.34/32"]
+  # A second port for health, metrics and OpenAPI, at the same paths. The API port
+  # then answers /j/... with 404, so no ingress can publish them by accident. Off
+  # here, so `cargo run` keeps one port.
+  # management:
+  #   address: "[::]:8081"
+  #   # Its own TLS, if any, with the keys of `server.tls`. `required` refuses callers
+  #   # without a certificate, kubelet probes among them: use `optional` if they probe here.
+  #   tls: { cert: /etc/tls/tls.crt, key: /etc/tls/tls.key, client_ca: /etc/tls/ca.crt, client_auth: required }
+  # Each group of the framework's endpoints (probes, status, metrics, openapi,
+  # swagger, public_status): enabled, listener (api | management), path, log_requests.
+  # Probes, status and metrics are not access-logged unless log_requests is true.
+  # endpoints:
+  #   swagger: { enabled: true }  # with the swagger-ui feature; off by default, goes where openapi is
+  #   # {"status": "up" | "degraded" | "down"}, nothing else: fit for the public.
+  #   public_status: { enabled: true, listener: api, path: /status }
+  #   metrics:
+  #     auth:
+  #       username: prometheus
+  #       password: change-me
 telemetry:
+  # service_name and service_version default to the ones above; set them here to
+  # rename the service in telemetry only.
   logs:
     stdout: { format: pretty, level: info }  # pretty | compact | json; RUST_LOG replaces the level
-    otlp: { level: debug }                   # with telemetry-otlp: debug spans link the trace
+    otlp: { level: info }                    # log records and spans sent over OTLP
+  # With the telemetry feature: traces, logs and metrics to a collector (or Alloy).
   # otlp:
-  #   endpoint: "http://localhost:4318"
-  #   protocol: http                         # or grpc (port 4317), the default
+  #   endpoint: "http://localhost:4317"
+  #   protocol: grpc                         # or http (http/protobuf, port 4318)
   # sampling:
-  #   ratio: 1.0
-messaging:
-  events:
-    headers:
-      caller: true   # caller-subject, and caller-actor when delegated
-      source: true   # source-service, source-version
-      trace: true    # traceparent, tracestate (the default)
-  # inbound:         # how event handlers run, and what becomes of a failed message
-  #   principal: system
-  #   max_deliver: 5   # JetStream: deliveries before term; bus: calls while Unavailable
-  #   backoff: [1, 5, 30]
-  #   dead_letter: NOTES.dead
-# With the `security` feature: signed API keys (ADR-023). Once set, the notes API wants a
-# key (see main.rs). The key below is a throwaway test key; in a deployment the PEM is a
-# mounted secret, and a second key with `verify_only: true` is how a rotation starts.
-# security:
-#   signed_keys:
-#     max_ttl: 30d
-#     keys:
-#       - kid: example-1
-#         path: docs/data/test-keys/ed25519.pem
-#     revocation:               # revoke single keys by `jti`; postgres or nats across replicas
-#       store: memory
-#   policies:                   # ADR-025: Cedar, reloaded without a restart; needed with signed_keys
-#     files: [examples/basic/policies/]   # *.cedar files, or directories of them
-#     entities: examples/basic/policies/entities.json
-#     # schema: policies/schema.cedarschema   # illustrative: with one, strict validation
-#     reload: { interval: 10s } # polled (mounted ConfigMaps change by symlink swap); enabled: false loads once
-#   scopes:                     # ADR-025: stored scopes, beside the notes (main.rs's `scopes`)
-#     refresh_interval: 10s     # other replicas' writes; this one's apply at once
-#     max_staleness: 5m         # then every request is a 503 with Retry-After, and readiness fails
-#   identity:                   # ADR-024: only these attributes reach a principal and Cedar
-#     attributes:
-#       roles:
-#         type: { set: string }
-#         from: [{ claim: roles }, { claim: groups }]
-#       email:                  # only when verified; the `readers` policy reads it
-#         type: string
-#         from: [{ claim: email, if: email_verified }]
-#       department:             # what an admin wrote in the stored profile (PUT /api/profiles/{id})
-#         type: string
-#         from: [{ profile: department }]
-#         on_api_key: reread    # a minted key reads it at use; the others keep the key's snapshot
-#       display_name:           # what the user says (PATCH /j/me/profile): only ever principal.claimed.display_name
-#         type: string
-#         user_editable: true
-#     profiles:                 # kept in the notes' store; cached per principal
-#       cache_ttl: 60s
-#       failure_ttl: 5s
+  #   ratio: 1.0                             # share of new traces kept; parent-based
+
 applications:
-  my-notes:
+  basic:
     greeting: "hello from config.yaml"
-    # With `messaging` and a NATS, consume archive requests from this JetStream stream,
-    # which must exist and capture `notes.requests.>`.
-    # requests_stream: NOTES
-    # With `security`: hashed API keys, for minting signed ones over HTTP.
-    # api_keys: { path: /etc/notes/api-keys.json, static_load: true }

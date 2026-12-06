@@ -223,6 +223,12 @@ fn with_resource(bindings: Bindings, resource: &ResourceNames) -> Bindings {
         .set("resource_pascal", resource.pascal.clone())
         .set("resource_plural", resource.plural.clone())
         .set("resource_screaming", resource.screaming.clone())
+        // `a`/`an` and `A`/`An` before the singular in doc comments.
+        .set("resource_a", resource.article().to_string())
+        .set("resource_a_capital", {
+            let article = resource.article();
+            article[..1].to_uppercase() + &article[1..]
+        })
 }
 
 macro_rules! project_template {

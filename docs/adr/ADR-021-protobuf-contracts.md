@@ -318,7 +318,7 @@ by number, every field's `json_name`, doc comments as comments, `reserved` lines
 `check_compatible(committed)` reads only what `render` writes and lists breaking
 changes; a removed field or enum value needs both its number and its name reserved, as
 `buf breaking` asks, since JSON reads by name; `assert_committed(path)` is the test, with `UPDATE_PROTO=1` to rewrite the
-file. `examples/basic/proto/notes.v1.proto` (and `profiles.v1.proto` with `security`)
+file. `examples/kitchen-sink/proto/notes.v1.proto` (and `profiles.v1.proto` with `security`)
 are committed and checked that way.
 
 ## As built (#17)

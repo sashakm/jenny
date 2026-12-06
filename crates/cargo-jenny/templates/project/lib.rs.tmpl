@@ -46,7 +46,7 @@ use domain::model::{{resource_snake}}::{{resource_pascal}};
 use domain::port::{{resource_snake}}_store::{{resource_pascal}}Store;
 {{/if}}
 
-/// What a {{resource_snake}} listing may sort and filter on, and what each attribute holds.
+/// What {{resource_a}} {{resource_snake}} listing may sort and filter on, and what each attribute holds.
 ///
 /// The security boundary for client-supplied criteria: a listing that names anything
 /// else is refused before it reaches the data, so `filter=…` cannot become a question
@@ -110,10 +110,7 @@ pub fn build(mut server: JennyServer) -> Result<JennyServer> {
 pub fn build(server: JennyServer) -> Result<JennyServer> {
 {{/if}}
 {{/if}}
-    let config: Config = server
-        .context()
-        .app_section("{{project_kebab}}")
-        .unwrap_or_default();
+    let config: Config = server.context().app_section("{{project_kebab}}").unwrap_or_default();
     tracing::info!("{{project_kebab}} says: {}", config.greeting);
 
     // --- driven adapters: the outside world, as the domain's ports see it ----------
@@ -138,8 +135,7 @@ pub fn build(server: JennyServer) -> Result<JennyServer> {
         None => Arc::new(Memory::<{{resource_pascal}}>::new().queryable({{resource_screaming}}_QUERYABLE)),
     };
 {{else}}
-    let {{resource_plural}}_store =
-        Arc::new(Memory::<{{resource_pascal}}>::new().queryable({{resource_screaming}}_QUERYABLE));
+    let {{resource_plural}}_store = Arc::new(Memory::<{{resource_pascal}}>::new().queryable({{resource_screaming}}_QUERYABLE));
 {{/if}}
 {{#if objects}}
 

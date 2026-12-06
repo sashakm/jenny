@@ -22,14 +22,12 @@ use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::application::{{resource_snake}}::{
-    Create{{resource_pascal}}, Rename{{resource_pascal}}, {{resource_pascal}}s,
-};
-use crate::domain::model::{{resource_snake}}::{
-    {{resource_pascal}}, {{resource_pascal}}Id, {{resource_pascal}}Name,
-};
+use crate::application::{{resource_snake}}::{Create{{resource_pascal}}, {{resource_pascal}}s, Rename{{resource_pascal}}};
+use crate::domain::model::{{resource_snake}}::{{resource_pascal}};
+use crate::domain::model::{{resource_snake}}::{{resource_pascal}}Id;
+use crate::domain::model::{{resource_snake}}::{{resource_pascal}}Name;
 
-/// A {{resource_snake}} to create or replace.
+/// {{resource_a_capital}} {{resource_snake}} to create or replace.
 ///
 /// An adapter's type, never the domain's: it converts into a command, and whichever
 /// protocol it arrived by is forgotten there.
@@ -75,7 +73,7 @@ pub struct {{resource_pascal}}List {
     items: Vec<{{resource_pascal}}Response>,
 }
 
-/// The id of a {{resource_snake}} just created.
+/// The id of {{resource_a}} {{resource_snake}} just created.
 #[derive(Debug, Default, Serialize, Dto)]
 pub struct {{resource_pascal}}Created {
     #[dto(tag = 1)]
@@ -150,10 +148,7 @@ async fn create(
     Body(dto): Body<{{resource_pascal}}Request>,
 ) -> ApiResult<(StatusCode, Body<{{resource_pascal}}Created>)> {
     let id = service.create(dto.try_into()?, &cx).await?;
-    Ok((
-        StatusCode::CREATED,
-        Body({{resource_pascal}}Created { id: id.as_uuid() }),
-    ))
+    Ok((StatusCode::CREATED, Body({{resource_pascal}}Created { id: id.as_uuid() })))
 }
 
 async fn fetch(
@@ -196,9 +191,7 @@ async fn delete(
     IfMatch(expected): IfMatch,
     cx: Ctx,
 ) -> ApiResult<Body<{{resource_pascal}}Response>> {
-    let removed = service
-        .delete({{resource_pascal}}Id::from_uuid(id), expected, &cx)
-        .await?;
+    let removed = service.delete({{resource_pascal}}Id::from_uuid(id), expected, &cx).await?;
     Ok(Body({{resource_pascal}}Response::from(&removed)))
 }
 

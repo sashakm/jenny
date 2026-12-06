@@ -129,24 +129,24 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run tests
         run: just test
-      - name: Run the example against Postgres
-        run: cargo test -p jenny --features server,persistence,grpc --example basic
+      - name: Run the kitchen-sink example against Postgres
+        run: cargo test -p jenny --features server,persistence,grpc --example kitchen-sink
         env:
           JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5432/jenny
-      - name: Run the example against a NATS key-value bucket
-        run: cargo test -p jenny --features server,messaging --example basic
+      - name: Run the kitchen-sink example against a NATS key-value bucket
+        run: cargo test -p jenny --features server,messaging --example kitchen-sink
         env:
           JENNY__MESSAGING__NATS__URL: nats://localhost:4222
-      - name: Run the example with its attachments in S3
-        run: cargo test -p jenny --features server,objects --example basic
+      - name: Run the kitchen-sink example with its attachments in S3
+        run: cargo test -p jenny --features server,objects --example kitchen-sink
         env:
           JENNY__OBJECTS__URL: s3://jenny-test/example
-      - name: Run the example with the links between notes in an AGE graph
-        run: cargo test -p jenny --features server,graph --example basic
+      - name: Run the kitchen-sink example with the links between notes in an AGE graph
+        run: cargo test -p jenny --features server,graph --example kitchen-sink
         env:
           JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5433/jenny
       # Where AGE is not preloaded, every transaction loads it: the other code path.
-      - name: Run the graph tests and the example against AGE without the preload
+      - name: Run the graph tests and the kitchen-sink example against AGE without the preload
         run: |
           docker run -d --name age-unloaded -p 5434:5432 -e POSTGRES_USER=jenny \
             -e POSTGRES_PASSWORD=jenny -e POSTGRES_DB=jenny apache/age:release_PG18_1.8.0 postgres
@@ -155,12 +155,12 @@ jobs:
             sleep 1
           done
           cargo test -p jenny-persistence --features graph --test graph_test
-          cargo test -p jenny --features server,graph --example basic
+          cargo test -p jenny --features server,graph --example kitchen-sink
         env:
           JENNY_TEST_AGE_URL: postgres://jenny:jenny@localhost:5434/jenny
           JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5434/jenny
-      - name: Run the example against Postgres, its events through the outbox
-        run: cargo test -p jenny --features server,persistence,messaging --example basic
+      - name: Run the kitchen-sink example against Postgres, its events through the outbox
+        run: cargo test -p jenny --features server,persistence,messaging --example kitchen-sink
         env:
           JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5432/jenny
           JENNY__PERSISTENCE__POSTGRES__OUTBOX: "true"

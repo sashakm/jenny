@@ -116,6 +116,12 @@ required-features = ["server"]
 test = true
 
 [[example]]
+name = "kitchen-sink"
+path = "../../examples/kitchen-sink/main.rs"
+required-features = ["server"]
+test = true
+
+[[example]]
 name = "tasks"
 path = "../../examples/tasks/main.rs"
 

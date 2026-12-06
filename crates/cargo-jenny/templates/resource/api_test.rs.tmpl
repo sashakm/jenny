@@ -46,7 +46,8 @@ impl Api {
     }
 
     async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
-        self.read(self.client.post(self.url(path)).json(&body)).await
+        self.read(self.client.post(self.url(path)).json(&body))
+            .await
     }
 
     async fn post_empty(&self, path: &str) -> StatusCode {
@@ -129,7 +130,11 @@ async fn the_service_works_end_to_end() {
     let (_, info) = api.get("/j/health/status").await;
     assert_eq!(info["service"], "{{project_kebab}}");
     assert_eq!(info["service_version"], env!("CARGO_PKG_VERSION"));
-    assert!(info["framework_version"].as_str().is_some_and(|v| !v.is_empty()));
+    assert!(
+        info["framework_version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    );
 {{#if openapi}}
 
     // The schemas `#[derive(Dto)]` produced, merged and served by the runtime.
@@ -149,9 +154,7 @@ async fn the_service_works_end_to_end() {
 
 {{/if}}
     // --- the API -------------------------------------------------------------------
-    let (status, id) = api
-        .post("/api/{{resource_plural}}", json!({ "name": "first" }))
-        .await;
+    let (status, id) = api.post("/api/{{resource_plural}}", json!({ "name": "first" })).await;
     assert_eq!(status, StatusCode::CREATED);
     let id: Uuid = serde_json::from_value(id["id"].clone()).unwrap();
 
@@ -160,8 +163,7 @@ async fn the_service_works_end_to_end() {
     assert_eq!(found["name"], "first");
 
     // --- listings ------------------------------------------------------------------
-    api.post("/api/{{resource_plural}}", json!({ "name": "second" }))
-        .await;
+    api.post("/api/{{resource_plural}}", json!({ "name": "second" })).await;
 
     let (_, listed) = api.get("/api/{{resource_plural}}?sort=name").await;
     let names: Vec<&str> = listed["items"]
@@ -172,9 +174,7 @@ async fn the_service_works_end_to_end() {
         .collect();
     assert_eq!(names, ["first", "second"]);
 
-    let (_, filtered) = api
-        .get("/api/{{resource_plural}}?filter=name:begins:f")
-        .await;
+    let (_, filtered) = api.get("/api/{{resource_plural}}?filter=name:begins:f").await;
     assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
 
     // A path outside the allowlist is refused rather than reaching storage.
@@ -183,13 +183,11 @@ async fn the_service_works_end_to_end() {
 
     // --- domain rules become the right statuses ------------------------------------
     assert_eq!(
-        api.post_empty(&format!("/api/{{resource_plural}}/{id}/archive"))
-            .await,
+        api.post_empty(&format!("/api/{{resource_plural}}/{id}/archive")).await,
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        api.post_empty(&format!("/api/{{resource_plural}}/{id}/archive"))
-            .await,
+        api.post_empty(&format!("/api/{{resource_plural}}/{id}/archive")).await,
         StatusCode::CONFLICT,
         "archiving twice is a conflict the domain raised, mapped to 409"
     );
@@ -207,7 +205,10 @@ async fn the_service_works_end_to_end() {
             .body(rename.to_string())
             .send()
     };
-    assert_eq!(patch(r#""1""#).await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        patch(r#""1""#).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
     assert_eq!(
         patch(r#""1""#).await.unwrap().status(),
         StatusCode::PRECONDITION_FAILED,

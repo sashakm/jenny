@@ -1,23 +1,13 @@
 //! The driven side of event publishing.
 //!
-//! Two shapes, and `main.rs` picks between them:
-//!
-//! - Without the `messaging` feature, [`EventLog`] satisfies the
-//!   [`EventPublisher`] port directly — the simplest thing that can.
-//! - With it, the runtime starts an in-process bus and hands the port back from
-//!   `server.events()`. Publishing then fans out to every subscribed listener, and
-//!   [`EventLogListener`] below is one such listener.
-//!
-//! The application layer cannot tell which it got, because it only ever sees the port.
-//! That is the whole reason for the indirection.
+//! The simplest thing that satisfies the [`EventPublisher`] port. Enabling the
+//! `messaging` feature swaps this for the runtime's in-process bus, where one publish
+//! fans out to many independent listeners — and the application layer cannot tell the
+//! difference, because it only ever sees the port.
 
 use async_trait::async_trait;
-#[cfg(feature = "messaging")]
-use jenny::messaging::topmesys;
 use jenny::{EventEnvelope, EventPublisher, PublishError};
 
-/// Satisfies the port by writing to the log. No bus involved.
-#[cfg_attr(feature = "messaging", allow(dead_code))]
 #[derive(Debug, Default)]
 pub struct EventLog;
 
@@ -31,54 +21,5 @@ impl EventPublisher for EventLog {
             "domain event"
         );
         Ok(())
-    }
-}
-
-/// A *listener* on the in-process bus — one small outbound effect among however many
-/// are subscribed.
-///
-/// A real service would sit an audit-log writer, a NATS forwarder and a mailer beside
-/// this one. Each is added independently, and nothing that publishes learns about any
-/// of them.
-#[cfg(feature = "messaging")]
-#[derive(Debug)]
-pub struct EventLogListener;
-
-#[cfg(feature = "messaging")]
-#[async_trait]
-impl topmesys::EventConsumer for EventLogListener {
-    type Topic = ();
-
-    /// Every note event in this service's namespace.
-    fn subscriptions(&self) -> topmesys::Subscriptions<()> {
-        "basic-example.note.*".into()
-    }
-
-    async fn handle_event(
-        &self,
-        _: &(),
-        delivery: &topmesys::Delivery,
-    ) -> Result<(), topmesys::HandlerError> {
-        let event = delivery.message();
-        tracing::info!(
-            topic = event.topic().text(),
-            payload = %String::from_utf8_lossy(event.content()),
-            "domain event"
-        );
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn it_satisfies_the_port() {
-        let publisher: std::sync::Arc<dyn EventPublisher> = std::sync::Arc::new(EventLog);
-        publisher
-            .publish(EventEnvelope::json("note.created", &serde_json::json!({ "id": 1 })).unwrap())
-            .await
-            .unwrap();
     }
 }

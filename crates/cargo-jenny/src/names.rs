@@ -43,6 +43,17 @@ impl ResourceNames {
             snake,
         })
     }
+
+    /// The indefinite article for the singular in prose: `an item`, `a note`.
+    ///
+    /// By the first letter, so naive like [`pluralize`]: `a`, `e`, `i` and `o` take
+    /// `an`, everything else `a` (`a user`, but also `an hour` comes out `a hour`).
+    pub fn article(&self) -> &'static str {
+        match self.snake.chars().next() {
+            Some('a' | 'e' | 'i' | 'o') => "an",
+            _ => "a",
+        }
+    }
 }
 
 /// The spellings of a project name.
@@ -104,6 +115,21 @@ mod tests {
         assert_eq!(names.pascal, "Note");
         assert_eq!(names.plural, "notes");
         assert_eq!(names.screaming, "NOTE");
+    }
+
+    #[test]
+    fn the_article_follows_the_first_letter() {
+        for (name, article) in [
+            ("item", "an"),
+            ("order_line", "an"),
+            ("Event", "an"),
+            ("account", "an"),
+            ("note", "a"),
+            ("user", "a"),
+        ] {
+            let names = ResourceNames::parse(name).unwrap();
+            assert_eq!(names.article(), article, "for {name}");
+        }
     }
 
     #[test]
