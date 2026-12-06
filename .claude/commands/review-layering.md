@@ -29,7 +29,7 @@ Check each of these, citing `file:line` for every finding:
    Server-side failures must map to `Internal`, never to a 4xx.
 6. **The facade mirrors the rings.** New public items are re-exported from `crates/jenny`
    under the module of their ring, behind the right feature.
-7. **Examples and templates follow the same rules.** `examples/basic/` and
+7. **Examples and templates follow the same rules.** `examples/kitchen-sink/` and
    `crates/cargo-jenny/templates/` are what users copy.
 
 Report findings ordered by severity: violations of 1–3 first. For each one, give the

@@ -51,7 +51,7 @@ impl topmesys::EventConsumer for EventLogListener {
 
     /// Every note event in this service's namespace.
     fn subscriptions(&self) -> topmesys::Subscriptions<()> {
-        "basic-example.note.*".into()
+        "kitchen-sink.note.*".into()
     }
 
     async fn handle_event(

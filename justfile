@@ -947,15 +947,15 @@ test-postgres:
   # The example's end-to-end suite, with its notes in Postgres instead of memory, then
   # with their events going through the outbox to the bus.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
-      cargo test -p jenny --features server,persistence,grpc --example basic
+      cargo test -p jenny --features server,persistence,grpc --example kitchen-sink
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
-      cargo test -p jenny --features server,persistence,messaging --example basic
+      cargo test -p jenny --features server,persistence,messaging --example kitchen-sink
   # With `security` too: profiles, scopes and policy links in Postgres beside the notes. Only the
   # security tests, which use ids of their own; the others list every note in the
   # table, and these leave notes behind, so this goes last.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
-      cargo test -p jenny --features server,persistence,security,grpc --example basic -- \
+      cargo test -p jenny --features server,persistence,security,grpc --example kitchen-sink -- \
       a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links \
       a_grpc_method
   # Event streams (ADR-022): a note changed through the outbox reaches its SSE stream,
@@ -963,15 +963,15 @@ test-postgres:
   # relays from the one outbox table.
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
-      cargo test -p jenny --features server,persistence,security,streams,websocket --example basic -- \
+      cargo test -p jenny --features server,persistence,security,streams,websocket --example kitchen-sink -- \
       a_writer_follows_a_notes_changes
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
-      cargo test -p jenny --features server,persistence,security,streams,websocket --example basic -- \
+      cargo test -p jenny --features server,persistence,security,streams,websocket --example kitchen-sink -- \
       a_writer_follows_and_renames
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
-      cargo test -p jenny --features server,persistence,security,streams,grpc --example basic -- \
+      cargo test -p jenny --features server,persistence,security,streams,grpc --example kitchen-sink -- \
       a_writer_follows_a_note_over_grpc
 
 # The NATS tests read `JENNY_TEST_NATS_URL` and skip without it (fail, under CI). This
@@ -1011,11 +1011,11 @@ test-nats:
   cargo test -p jenny-server --features security,messaging --test scopes -- nats
   # The example's end-to-end suite, with its notes in a NATS bucket.
   JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" JENNY__MESSAGING__NAMESPACE="example-$$" \
-      cargo test -p jenny --features server,messaging --example basic
+      cargo test -p jenny --features server,messaging --example kitchen-sink
   # With `security` too: profiles, scopes and policy links in buckets beside the notes (the security
   # tests only, as for Postgres).
   JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" JENNY__MESSAGING__NAMESPACE="example-sec-$$" \
-      cargo test -p jenny --features server,messaging,security,grpc,streams,websocket --example basic -- \
+      cargo test -p jenny --features server,messaging,security,grpc,streams,websocket --example kitchen-sink -- \
       a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links \
       a_grpc_method a_writer_follows
 
@@ -1046,7 +1046,7 @@ test-age:
     cargo test -p jenny-persistence --features graph --test graph_test
     # The example's end-to-end suite, its notes in Postgres and their links in a graph.
     JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_AGE_URL" \
-        cargo test -p jenny --features server,graph --example basic
+        cargo test -p jenny --features server,graph --example kitchen-sink
   done
 
 [doc('doc tests, then all tests under coverage (writes coverage.xml)')]
@@ -1105,4 +1105,4 @@ test-objects:
   cargo test -p jenny-objects --test objects_test
   # The example's end-to-end suite, with its attachments in the bucket.
   JENNY__OBJECTS__URL="$JENNY_TEST_S3_URL/example-$$" \
-      cargo test -p jenny --features server,objects --example basic
+      cargo test -p jenny --features server,objects --example kitchen-sink

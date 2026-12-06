@@ -20,7 +20,7 @@ changes are fine, and removing a low-value feature beats adapting it.
 | `crates/jenny-macros` | — | `#[derive(Dto)]` (structs and enums: `Validate`; `utoipa` impls with `openapi`; with `protobuf`, `prost::Message` and a descriptor through `jenny_core::proto`, ADR-021), `#[derive(QueryFormat)]`, `#[derive(Aggregate)]` (`scopes = <field>`), `#[derive(DomainEvent)]` (`resource = <field>`, `scopes = <field>`, through the hidden `domain::scope::ScopeList`), `#[use_cases]` |
 | `crates/cargo-jenny` | — | `cargo jenny new` / `add resource` / `add idp` / `proto` (`proto.rs`: runs `tests/contract_test.rs` with `UPDATE_PROTO=1`, `--check` without; the starter `.proto` a `grpc` project gets, sorted as `render` sorts); text templates in `templates/`, and the Helm chart's (`templates/project/deploy/helm/`: `Chart.yaml` and `values.yaml` rendered, `templates/**` copied verbatim, `Mode` in `scaffold.rs`'s `CHART_FILES`); dev identity providers (`idp.rs`: `--idp keycloak\|zitadel\|dex`, and `add idp`'s text edits of compose.yaml, config.yaml and the justfile); `cargo jenny dev` (`dev.rs`: compose's `app` profile, behind a `Runner` trait) |
 
-`examples/basic` is the reference service and mirrors the layout a generated project
+`examples/kitchen-sink` is the reference service and mirrors the layout a generated project
 gets. `docs/adr/` records every structural decision: read the ADR for a layer before
 changing it, and write a new one (see the `write-adr` skill) for a new decision.
 

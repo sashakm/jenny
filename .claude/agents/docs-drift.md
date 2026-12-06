@@ -32,7 +32,7 @@ delete it when you are done.
 4. **CLAUDE.md rules and gotchas.** Each "not negotiable" rule and each "costs time to
    rediscover" note should still be true of the code. The "Known gaps" list should name
    only things that are missing.
-5. **Examples and templates against the recommended pattern.** `examples/basic` and the
+5. **Examples and templates against the recommended pattern.** `examples/kitchen-sink` and the
    `cargo-jenny` templates should use what the README and ADRs recommend now: the same
    store, use-case, event and REST building blocks. A template that still shows a pattern
    an ADR replaced is drift even when it compiles.

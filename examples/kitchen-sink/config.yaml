@@ -1,4 +1,4 @@
-# Configuration for the `basic` example.
+# Configuration for the `kitchen-sink` example.
 #
 # `service_name`, `service_version`, `system`, `tasks`, `server`, `telemetry` and (with their features) `messaging`,
 # `persistence`, `objects` and `security` are the only sections the jenny runtime interprets. Notes are kept in memory unless
@@ -18,7 +18,7 @@
 # increasing precedence.
 # Who the service is. Defaults to the package name `jenny::service!()` reads; it names
 # event topics, NATS buckets and consumers, and the system principal tasks run as.
-service_name: basic-example
+service_name: kitchen-sink
 server:
   address: "[::]:8000"
   # With the `grpc` feature the notes are served over gRPC on this port too, routed by
@@ -69,8 +69,8 @@ messaging:
 #     revocation:               # revoke single keys by `jti`; postgres or nats across replicas
 #       store: memory
 #   policies:                   # ADR-025: Cedar, reloaded without a restart; needed with signed_keys
-#     files: [examples/basic/policies/]   # *.cedar files, or directories of them
-#     entities: examples/basic/policies/entities.json
+#     files: [examples/kitchen-sink/policies/]   # *.cedar files, or directories of them
+#     entities: examples/kitchen-sink/policies/entities.json
 #     # schema: policies/schema.cedarschema   # illustrative: with one, strict validation
 #     reload: { interval: 10s } # polled (mounted ConfigMaps change by symlink swap); enabled: false loads once
 #   scopes:                     # ADR-025: stored scopes, beside the notes (main.rs's `scopes`)

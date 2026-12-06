@@ -104,7 +104,7 @@ async fn health_endpoints_describe_the_service(svc: &Service) {
 
     let (status, info) = svc.get("/j/health/status").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(info["service"], "basic-example");
+    assert_eq!(info["service"], "kitchen-sink");
     assert_eq!(info["service_version"], env!("CARGO_PKG_VERSION"));
     assert!(
         info["framework_version"]
@@ -761,7 +761,7 @@ async fn the_example_service_works_end_to_end() {
         // Port 0: let the OS pick, then ask what it picked.
         address: Some("127.0.0.1:0".to_string()),
         config_path: Some(format!(
-            "{}/../../examples/basic/config.yaml",
+            "{}/../../examples/kitchen-sink/config.yaml",
             env!("CARGO_MANIFEST_DIR")
         )),
         ..Default::default()
@@ -817,7 +817,7 @@ async fn the_management_listener_takes_the_framework_endpoints() {
     let args = ServerArgs {
         address: Some("127.0.0.1:0".to_string()),
         config_path: Some(format!(
-            "{}/../../examples/basic/config.yaml",
+            "{}/../../examples/kitchen-sink/config.yaml",
             env!("CARGO_MANIFEST_DIR")
         )),
         env_prefix: Some(prefix.to_string()),
@@ -883,7 +883,7 @@ async fn an_archive_request_on_jetstream_archives_the_note() {
 
     // The example's configuration, plus the stream.
     let example = std::fs::read_to_string(format!(
-        "{}/../../examples/basic/config.yaml",
+        "{}/../../examples/kitchen-sink/config.yaml",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
@@ -949,10 +949,7 @@ async fn an_archive_request_on_jetstream_archives_the_note() {
     }
     assert!(archived, "the request was consumed and the note archived");
     let (_, status) = svc.get("/j/health/status").await;
-    assert_eq!(
-        status["consumers"][0]["name"],
-        "basic-example-note-requests"
-    );
+    assert_eq!(status["consumers"][0]["name"], "kitchen-sink-note-requests");
 
     handle.shutdown();
     serving.await.unwrap().unwrap();
@@ -963,13 +960,16 @@ async fn an_archive_request_on_jetstream_archives_the_note() {
 /// `security.policies`: the example's own files, as `config.yaml` names them.
 #[cfg(feature = "security")]
 fn policies_section() -> String {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/basic/policies");
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/kitchen-sink/policies"
+    );
     format!("  policies:\n    files: [{dir}/]\n    entities: {dir}/entities.json\n")
 }
 
 /// With `security.signed_keys` set, the notes API wants a key, and a key restricted to a
 /// scope reaches what is in that scope and nothing else (ADR-023). One key is minted
-/// offline, as `basic keys mint` would, the others over `POST /j/keys` by an operator
+/// offline, as `kitchen-sink keys mint` would, the others over `POST /j/keys` by an operator
 /// with a hashed API key. With a revocation list, a revoked key is refused at once.
 #[cfg(feature = "security")]
 #[tokio::test]
@@ -977,7 +977,7 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
     use jenny::server::keys::{Command, KeysCommand, MintArgs};
     use sha2::Digest;
 
-    let dir = std::env::temp_dir().join(format!("basic-example-keys-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kitchen-sink-keys-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let hashed: String = sha2::Sha256::digest(b"operator-secret")
         .iter()
@@ -994,7 +994,7 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
     std::fs::write(
         &config,
         format!(
-            "service_name: basic-example\n\
+            "service_name: kitchen-sink\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              \x20   revocation: {{ store: memory }}\n\
              {policies}\
@@ -1011,7 +1011,7 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
         ..Default::default()
     };
 
-    // Offline, with the service's own binary: `basic keys mint …`.
+    // Offline, with the service's own binary: `kitchen-sink keys mint …`.
     let mint = Command::Keys(KeysCommand::Mint(MintArgs {
         owner: "writer-1".into(),
         scopes: vec!["notes".into()],
@@ -1150,14 +1150,14 @@ async fn a_scoped_key_reaches_its_scope_and_nothing_else() {
 async fn a_grpc_method_is_an_action_for_policies_and_keys() {
     use jenny::server::keys::{Command, KeysCommand, MintArgs};
 
-    let dir = std::env::temp_dir().join(format!("basic-example-grpc-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kitchen-sink-grpc-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let policies = policies_section();
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
         format!(
-            "service_name: basic-example\n\
+            "service_name: kitchen-sink\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              {policies}",
             env!("CARGO_MANIFEST_DIR"),
@@ -1181,7 +1181,7 @@ async fn a_grpc_method_is_an_action_for_policies_and_keys() {
         jenny::server::keys::run(&command, &args, &jenny::service!()).unwrap()
     };
     let writer = mint("writer-1", &[], vec![("roles".into(), json!(["Writer"]))]);
-    // `basic keys mint --action /notes.v1.Notes/Get`: the method's full path.
+    // `kitchen-sink keys mint --action /notes.v1.Notes/Get`: the method's full path.
     let only_get = mint(
         "writer-2",
         &["/notes.v1.Notes/Get"],
@@ -1247,14 +1247,14 @@ async fn a_grpc_method_is_an_action_for_policies_and_keys() {
 async fn only_declared_and_verified_attributes_reach_the_policies() {
     use jenny::server::keys::{Command, KeysCommand, MintArgs};
 
-    let dir = std::env::temp_dir().join(format!("basic-example-identity-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kitchen-sink-identity-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let policies = policies_section();
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
         format!(
-            "service_name: basic-example\n\
+            "service_name: kitchen-sink\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              {policies}\
              \x20 identity:\n    attributes:\n\
@@ -1351,7 +1351,7 @@ async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
     use jenny::server::keys::{Command, KeysCommand, MintArgs};
     use sha2::Digest;
 
-    let dir = std::env::temp_dir().join(format!("basic-example-profiles-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kitchen-sink-profiles-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     // Ids of this run's own: a database kept between runs still starts empty for them.
     let run = Uuid::new_v4().simple().to_string();
@@ -1379,7 +1379,7 @@ async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
     std::fs::write(
         &config,
         format!(
-            "service_name: basic-example\n\
+            "service_name: kitchen-sink\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              {policies}\
              \x20 identity:\n    attributes:\n\
@@ -1604,7 +1604,7 @@ async fn a_user_sets_their_profile_and_an_admin_writes_the_trusted_part() {
 async fn a_scopes_members_read_its_notes_and_a_non_member_is_denied() {
     use sha2::Digest;
 
-    let dir = std::env::temp_dir().join(format!("basic-example-scopes-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kitchen-sink-scopes-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     // Ids of this run's own: a database kept between runs still starts empty for them.
     let run = Uuid::new_v4().simple().to_string();
@@ -1631,7 +1631,7 @@ async fn a_scopes_members_read_its_notes_and_a_non_member_is_denied() {
     std::fs::write(
         &config,
         format!(
-            "service_name: basic-example\n\
+            "service_name: kitchen-sink\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              {policies}\
              \x20 scopes:\n    refresh_interval: 1s\n    max_staleness: 30s\n\
@@ -1762,7 +1762,7 @@ async fn a_scopes_members_read_its_notes_and_a_non_member_is_denied() {
 async fn a_delegate_links_a_template_for_a_member_who_can_then_read() {
     use sha2::Digest;
 
-    let dir = std::env::temp_dir().join(format!("basic-example-links-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kitchen-sink-links-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     // Ids of this run's own: a database kept between runs still starts empty for them.
     let run = Uuid::new_v4().simple().to_string();
@@ -1789,7 +1789,7 @@ async fn a_delegate_links_a_template_for_a_member_who_can_then_read() {
     std::fs::write(
         &config,
         format!(
-            "service_name: basic-example\n\
+            "service_name: kitchen-sink\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              {policies}\
              \x20 scopes:\n    refresh_interval: 1s\n    max_staleness: 30s\n\
@@ -1955,7 +1955,7 @@ async fn next_frame(
 async fn a_writer_follows_a_notes_changes_as_server_sent_events() {
     use sha2::Digest;
 
-    let dir = std::env::temp_dir().join(format!("basic-example-streams-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kitchen-sink-streams-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let run = Uuid::new_v4().simple().to_string();
     let hashed = |secret: &str| -> String {
@@ -1979,7 +1979,7 @@ async fn a_writer_follows_a_notes_changes_as_server_sent_events() {
     std::fs::write(
         &config,
         format!(
-            "service_name: basic-example\n\
+            "service_name: kitchen-sink\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              {policies}\
              applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
@@ -2191,7 +2191,7 @@ async fn a_writer_follows_a_note_over_grpc() {
     };
     use sha2::Digest;
 
-    let dir = std::env::temp_dir().join(format!("basic-example-grpc-streams-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kitchen-sink-grpc-streams-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let run = Uuid::new_v4().simple().to_string();
     let hashed = |secret: &str| -> String {
@@ -2215,7 +2215,7 @@ async fn a_writer_follows_a_note_over_grpc() {
     std::fs::write(
         &config,
         format!(
-            "service_name: basic-example\n\
+            "service_name: kitchen-sink\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              {policies}\
              applications:\n  my-notes:\n    api_keys: {{ path: {}, static_load: true }}\n",
@@ -2364,7 +2364,7 @@ async fn a_writer_follows_and_renames_a_note_over_a_websocket() {
     use tokio_tungstenite::tungstenite::Error as WsError;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-    let dir = std::env::temp_dir().join(format!("basic-example-socket-{}", Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("kitchen-sink-socket-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let run = Uuid::new_v4().simple().to_string();
     let hashed = |secret: &str| -> String {
@@ -2388,7 +2388,7 @@ async fn a_writer_follows_and_renames_a_note_over_a_websocket() {
     std::fs::write(
         &config,
         format!(
-            "service_name: basic-example\n\
+            "service_name: kitchen-sink\n\
              server:\n  shutdown_delay_seconds: 0\n\
              security:\n  signed_keys:\n    keys:\n      - kid: example-1\n        path: {}/../../docs/data/test-keys/ed25519.pem\n\
              {policies}\
@@ -2561,7 +2561,7 @@ fn the_committed_notes_contract_is_current() {
 #[cfg(feature = "protobuf")]
 const NOTES_PROTO: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/basic/proto/notes.v1.proto"
+    "/../../examples/kitchen-sink/proto/notes.v1.proto"
 );
 
 /// The gRPC service with its streams, over memory stores: only its descriptor is used.
@@ -2629,6 +2629,6 @@ fn the_committed_profiles_contract_is_current() {
         .message::<ProfileResponse>()
         .assert_committed(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/basic/proto/profiles.v1.proto"
+            "/../../examples/kitchen-sink/proto/profiles.v1.proto"
         ));
 }

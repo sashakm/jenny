@@ -1,4 +1,4 @@
-// Who may do what in the `basic` example, once keys are required. Loaded through
+// Who may do what in the `kitchen-sink` example, once keys are required. Loaded through
 // `security.policies` (see config.yaml) and reloaded while the service runs: edit this
 // file and the next look, within `security.policies.reload.interval`, applies it; a
 // version that does not parse or validate is logged and the previous one stays.

@@ -7,7 +7,7 @@ use jenny::{Context, Criteria};
 use crate::application::Notes;
 
 /// Reports how many notes there are, every hour. It runs as
-/// `System[basic-example/tasks]`, which is who Cedar sees when a use case it calls asks
+/// `System[kitchen-sink/tasks]`, which is who Cedar sees when a use case it calls asks
 /// `cx.authorize(…)`.
 pub struct NoteCount(pub Notes);
 

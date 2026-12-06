@@ -123,7 +123,7 @@ its types. A unit test compares the two manifests.
   default.
 - The templates are a second consumer of the public API, so a breaking change shows up as
   broken scaffolding — useful pressure toward keeping that API stable.
-- Templates duplicate the ideas in `examples/basic` rather than being generated from it.
+- Templates duplicate the ideas in `examples/kitchen-sink` rather than being generated from it.
   Deriving one from the other was considered and rejected: the example optimises for
   reading, the templates for being a starting point, and the `test-cli` target catches
   the drift that matters.

@@ -6,8 +6,8 @@
 //! adapter/
 //!   inbound/rest   HTTP in: DTOs, TryFrom, status codes
 //!   inbound/grpc   gRPC in, with the `grpc` feature: the same use cases, on the same port
-//!   inbound/events events in, from the bus and JetStream, as System[basic-example/events]
-//!   inbound/tasks  the clock in: a scheduled task, as System[basic-example/tasks]
+//!   inbound/events events in, from the bus and JetStream, as System[kitchen-sink/events]
+//!   inbound/tasks  the clock in: a scheduled task, as System[kitchen-sink/tasks]
 //!   outbound/      the driven side: an event publisher and the links between notes
 //!                  (the note and attachment stores are jenny's)
 //! main.rs          the composition root — the only file that knows every layer
@@ -16,7 +16,7 @@
 //! Run it:
 //!
 //! ```sh
-//! cargo run --example basic --features server -- --config-path examples/basic/config.yaml
+//! cargo run --example kitchen-sink --features server -- --config-path examples/kitchen-sink/config.yaml
 //! ```
 //!
 //! That keeps the notes in memory. With the `persistence` feature and a database URL
@@ -26,13 +26,13 @@
 //! ```sh
 //! docker run -d --rm -p 5432:5432 -e POSTGRES_PASSWORD=notes postgres:18
 //! JENNY__PERSISTENCE__POSTGRES__URL=postgres://postgres:notes@localhost/postgres \
-//!   cargo run --example basic --features server,persistence -- \
-//!   --config-path examples/basic/config.yaml
+//!   cargo run --example kitchen-sink --features server,persistence -- \
+//!   --config-path examples/kitchen-sink/config.yaml
 //!
 //! docker run -d --rm -p 4222:4222 nats:2-alpine -js
 //! JENNY__MESSAGING__NATS__URL=nats://localhost:4222 \
-//!   cargo run --example basic --features server,messaging -- \
-//!   --config-path examples/basic/config.yaml
+//!   cargo run --example kitchen-sink --features server,messaging -- \
+//!   --config-path examples/kitchen-sink/config.yaml
 //! ```
 //!
 //! A NATS that wants a client certificate or credentials takes them under
@@ -44,8 +44,8 @@
 //!
 //! ```sh
 //! JENNY__OBJECTS__URL=file:///tmp/notes \
-//!   cargo run --example basic --features server,objects -- \
-//!   --config-path examples/basic/config.yaml
+//!   cargo run --example kitchen-sink --features server,objects -- \
+//!   --config-path examples/kitchen-sink/config.yaml
 //! ```
 //!
 //! Links between notes are kept in memory as well, or, with the `graph` feature and a
@@ -54,8 +54,8 @@
 //! ```sh
 //! docker run -d --rm -p 5432:5432 -e POSTGRES_PASSWORD=notes apache/age:release_PG18_1.8.0
 //! JENNY__PERSISTENCE__POSTGRES__URL=postgres://postgres:notes@localhost/postgres \
-//!   cargo run --example basic --features server,graph -- \
-//!   --config-path examples/basic/config.yaml
+//!   cargo run --example kitchen-sink --features server,graph -- \
+//!   --config-path examples/kitchen-sink/config.yaml
 //! ```
 //!
 //! Health, metrics and OpenAPI share the API's port here. With
@@ -71,8 +71,8 @@
 //! a key restricted to scopes or actions can do no more than those allow:
 //!
 //! ```sh
-//! KEY=$(cargo run -q --example basic --features server,security -- \
-//!   --config-path examples/basic/config.yaml keys mint --owner me \
+//! KEY=$(cargo run -q --example kitchen-sink --features server,security -- \
+//!   --config-path examples/kitchen-sink/config.yaml keys mint --owner me \
 //!   --scope notes --expires 1h --attr 'roles=["Writer"]')
 //! curl localhost:8000/api/notes -H "authorization: ApiKey $KEY"   # 200
 //! curl localhost:8000/j/jwks.json                                  # the public keys
@@ -110,8 +110,8 @@
 //! curl -X POST localhost:8000/j/scopes -H "authorization: ApiKey $ADMIN" \
 //!   -H 'content-type: application/json' -d '{"id": "editorial", "parents": ["notes"]}'
 //! curl -X PUT localhost:8000/j/scopes/editorial/members/ada -H "authorization: ApiKey $ADMIN"
-//! ADA=$(cargo run -q --example basic --features server,security -- \
-//!   --config-path examples/basic/config.yaml keys mint --owner ada --expires 1h)
+//! ADA=$(cargo run -q --example kitchen-sink --features server,security -- \
+//!   --config-path examples/kitchen-sink/config.yaml keys mint --owner ada --expires 1h)
 //! curl localhost:8000/api/notes -H "authorization: ApiKey $ADA"           # 200 now
 //! ```
 //!
@@ -123,11 +123,11 @@
 //! curl -X POST localhost:8000/j/scopes -H "authorization: ApiKey $ADMIN" \
 //!   -H 'content-type: application/json' -d '{"id": "shared"}'
 //! curl -X PUT localhost:8000/j/scopes/shared/members/grace -H "authorization: ApiKey $ADMIN"
-//! DELEGATE=$(cargo run -q --example basic --features server,security -- \
-//!   --config-path examples/basic/config.yaml keys mint --owner dee --expires 1h \
+//! DELEGATE=$(cargo run -q --example kitchen-sink --features server,security -- \
+//!   --config-path examples/kitchen-sink/config.yaml keys mint --owner dee --expires 1h \
 //!   --attr 'roles=["Delegate"]')
-//! GRACE=$(cargo run -q --example basic --features server,security -- \
-//!   --config-path examples/basic/config.yaml keys mint --owner grace --expires 1h)
+//! GRACE=$(cargo run -q --example kitchen-sink --features server,security -- \
+//!   --config-path examples/kitchen-sink/config.yaml keys mint --owner grace --expires 1h)
 //! curl localhost:8000/api/notes -H "authorization: ApiKey $GRACE"         # 403: a member only
 //! curl localhost:8000/j/scopes/shared/links -H "authorization: ApiKey $DELEGATE"   # what may be linked
 //! curl -X POST localhost:8000/j/scopes/shared/links -H "authorization: ApiKey $DELEGATE" \
@@ -146,8 +146,8 @@
 //! sees only the events of the replica its client is connected to:
 //!
 //! ```sh
-//! WRITER=$(cargo run -q --example basic --features server,security,streams -- \
-//!   --config-path examples/basic/config.yaml keys mint --owner wes --expires 1h \
+//! WRITER=$(cargo run -q --example kitchen-sink --features server,security,streams -- \
+//!   --config-path examples/kitchen-sink/config.yaml keys mint --owner wes --expires 1h \
 //!   --attr 'roles=["Writer"]')
 //! NOTE=$(curl -sX POST localhost:8000/api/notes -H "authorization: ApiKey $WRITER" \
 //!   -H 'content-type: application/json' -d '{"title": "Followed"}' | jq -r .id)
@@ -472,7 +472,7 @@ fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
 
     // --- driving adapters: events and the clock in -----------------------------------
     // A bus handler, and, when a stream is configured, a JetStream consumer. Both run as
-    // `System[basic-example/events]`; the task runs as `System[basic-example/tasks]`.
+    // `System[kitchen-sink/events]`; the task runs as `System[kitchen-sink/tasks]`.
     #[cfg(feature = "messaging")]
     {
         // Topics are `<namespace>.<event name>`; the namespace defaults to the service name.
