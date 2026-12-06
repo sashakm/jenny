@@ -1,0 +1,36 @@
+# Configuration for the `postgres` example: a shop whose every piece of state is in one
+# Postgres.
+#
+# The database URL carries a password, so it is not here: set
+# JENNY__PERSISTENCE__POSTGRES__URL. Any other value can be overridden the same way
+# (JENNY__SERVER__ADDRESS=[::]:9000) or by a CLI flag (--address).
+service_name: shop
+
+server:
+  address: "[::]:8000"
+
+# Each slot of the cancellation task runs on one replica only: the one that takes its
+# lease, a row in `jenny_leases` (ADR-029). The ttl, in seconds, must exceed the clock
+# skew between replicas.
+tasks:
+  lease:
+    backend: postgres
+    ttl: 30
+
+persistence:
+  postgres:
+    # url: from JENNY__PERSISTENCE__POSTGRES__URL
+    max_connections: 10
+    # Events raised with a write are committed with it, in `jenny_outbox`, and a relay
+    # forwards them to the in-process bus (ADR-016). There is no NATS: the bus is all
+    # the `messaging` feature is here for.
+    outbox: true
+
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }
+
+applications:
+  shop:
+    # An order still unpaid this long after it was placed is cancelled.
+    cancel_unpaid_after_minutes: 30

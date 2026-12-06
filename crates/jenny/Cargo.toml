@@ -108,6 +108,9 @@ tower = { workspace = true }
 tokio-tungstenite = { workspace = true }
 # The example test applies a live note's patches.
 json-patch = { workspace = true }
+# The postgres example's migrations (`sqlx::migrate!` expands to `::sqlx`), its query of
+# its own, and its test's schema.
+sqlx = { workspace = true }
 
 [[example]]
 name = "basic"
@@ -119,6 +122,13 @@ test = true
 name = "kitchen-sink"
 path = "../../examples/kitchen-sink/main.rs"
 required-features = ["server"]
+test = true
+
+[[example]]
+name = "postgres"
+path = "../../examples/postgres/main.rs"
+# `messaging` only for the in-process bus the outbox relays to; no NATS.
+required-features = ["server", "persistence", "messaging"]
 test = true
 
 [[example]]
