@@ -1,0 +1,4 @@
+# `domain/`, `application/` and `adapter/` are what `cargo jenny new` writes, byte for
+# byte, and `crates/cargo-jenny/tests/basic_example.rs` checks that they still are.
+# rustfmt would reflow them, so it leaves this example alone.
+disable_all_formatting = true

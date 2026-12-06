@@ -32,10 +32,12 @@ delete it when you are done.
 4. **CLAUDE.md rules and gotchas.** Each "not negotiable" rule and each "costs time to
    rediscover" note should still be true of the code. The "Known gaps" list should name
    only things that are missing.
-5. **Examples and templates against the recommended pattern.** `examples/kitchen-sink` and the
-   `cargo-jenny` templates should use what the README and ADRs recommend now: the same
-   store, use-case, event and REST building blocks. A template that still shows a pattern
-   an ADR replaced is drift even when it compiles.
+5. **Examples and templates against the recommended pattern.** `examples/basic`,
+   `examples/kitchen-sink` and the `cargo-jenny` templates should use what the README
+   and ADRs recommend now: the same store, use-case, event and REST building blocks. A
+   template that still shows a pattern an ADR replaced is drift even when it compiles.
+   `examples/basic` must also stay byte-identical to a default `cargo jenny new`
+   (`crates/cargo-jenny/tests/basic_example.rs` enforces it).
 6. **Prose claims.** Statements such as "every X does Y", status codes, default values,
    config keys and paths (`/j/health/ready`, `server.api_path`). Check each against the
    code that implements it.

@@ -20,8 +20,9 @@ changes are fine, and removing a low-value feature beats adapting it.
 | `crates/jenny-macros` | — | `#[derive(Dto)]` (structs and enums: `Validate`; `utoipa` impls with `openapi`; with `protobuf`, `prost::Message` and a descriptor through `jenny_core::proto`, ADR-021), `#[derive(QueryFormat)]`, `#[derive(Aggregate)]` (`scopes = <field>`), `#[derive(DomainEvent)]` (`resource = <field>`, `scopes = <field>`, through the hidden `domain::scope::ScopeList`), `#[use_cases]` |
 | `crates/cargo-jenny` | — | `cargo jenny new` / `add resource` / `add idp` / `proto` (`proto.rs`: runs `tests/contract_test.rs` with `UPDATE_PROTO=1`, `--check` without; the starter `.proto` a `grpc` project gets, sorted as `render` sorts); text templates in `templates/`, and the Helm chart's (`templates/project/deploy/helm/`: `Chart.yaml` and `values.yaml` rendered, `templates/**` copied verbatim, `Mode` in `scaffold.rs`'s `CHART_FILES`); dev identity providers (`idp.rs`: `--idp keycloak\|zitadel\|dex`, and `add idp`'s text edits of compose.yaml, config.yaml and the justfile); `cargo jenny dev` (`dev.rs`: compose's `app` profile, behind a `Runner` trait) |
 
-`examples/kitchen-sink` is the reference service and mirrors the layout a generated project
-gets. `docs/adr/` records every structural decision: read the ADR for a layer before
+`examples/basic` mirrors a generated project: it is what `cargo jenny new` writes with
+default features. `examples/kitchen-sink` exercises every backend and is what the backend
+recipes run. `docs/adr/` records every structural decision: read the ADR for a layer before
 changing it, and write a new one (see the `write-adr` skill) for a new decision.
 
 ## Rules that are not negotiable
@@ -88,6 +89,17 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   when it sits inside an `{{#if feature}}` block. The chart's `templates/**` are Helm's
   and copied verbatim, so the renderer never sees them: `just test-chart` is their only
   check. In them, `dig` needs `.Values.AsMap`, not `.Values`.
+- **`examples/basic` is pinned to the templates byte for byte.** `cargo-jenny`'s
+  `tests/basic_example.rs` generates a default project and compares its `domain/`,
+  `application/`, `adapter/` and `config.yaml` with the example, allowing only the
+  substitutions in its `ALLOWED`; the example's `rustfmt.toml` keeps rustfmt off them,
+  since the templates' output is not rustfmt-clean. A template change that touches a
+  default project means regenerating those files into the example. Never run `rustfmt`
+  on its `main.rs` with that config overridden: it follows the `mod`s and reflows them.
+- **Issues filed before #56 call the kitchen sink `examples/basic`.** Until #56 the
+  example that exercised every backend was named `basic`; in those issues' acceptance
+  criteria, `examples/basic`, `--example basic` and `basic-example` mean
+  `examples/kitchen-sink`, `--example kitchen-sink` and `kitchen-sink`.
 - **Template dependency majors must match the workspace.** A generated project on a
   different major of axum/utoipa/sqlx links a second copy and jenny's trait impls stop
   matching. `template_dependencies_track_the_workspace_majors` enforces it, so bump both

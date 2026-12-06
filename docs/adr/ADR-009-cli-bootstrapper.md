@@ -123,10 +123,11 @@ its types. A unit test compares the two manifests.
   default.
 - The templates are a second consumer of the public API, so a breaking change shows up as
   broken scaffolding — useful pressure toward keeping that API stable.
-- Templates duplicate the ideas in `examples/kitchen-sink` rather than being generated from it.
-  Deriving one from the other was considered and rejected: the example optimises for
-  reading, the templates for being a starting point, and the `test-cli` target catches
-  the drift that matters.
+- `examples/basic` is the templates' default output, pinned to them by a test in
+  `cargo-jenny`; `examples/kitchen-sink` duplicates their ideas rather than being
+  generated from them. Generating the kitchen sink from the templates was considered and
+  rejected: it optimises for reading, the templates for being a starting point, and the
+  `test-cli` target catches the drift that matters.
 - Pluralisation is naive (`+s`, with the usual `-y`/`-s`/`-x`/`-ch`/`-sh` cases). A
   resource whose plural it gets wrong can simply be named what you want.
 

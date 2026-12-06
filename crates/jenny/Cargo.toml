@@ -110,6 +110,12 @@ tokio-tungstenite = { workspace = true }
 json-patch = { workspace = true }
 
 [[example]]
+name = "basic"
+path = "../../examples/basic/main.rs"
+required-features = ["server"]
+test = true
+
+[[example]]
 name = "kitchen-sink"
 path = "../../examples/kitchen-sink/main.rs"
 required-features = ["server"]
