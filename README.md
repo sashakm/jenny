@@ -237,11 +237,13 @@ against each backend too). It is jenny's testbed, not a pattern to copy whole.
 | [`kitchen-sink`](examples/kitchen-sink) | every backend and most of the framework in one service: Postgres, NATS, object storage, AGE, events, tasks, gRPC, streams and security |
 | [`postgres`](examples/postgres) | a small shop with all its state in one Postgres: products in a `PgTable`, orders as `PgDocuments`, events through the outbox, a migration, and a task leased in `jenny_leases` that runs once per slot across replicas |
 | [`feature-flags`](examples/feature-flags) | flags every replica shares, in a NATS key-value bucket: `ETag` and `If-Match` on its versions, and a greeting that reads its flag on each request |
+| [`file-drop`](examples/file-drop) | a shared drop folder in an S3 bucket through the `Blobs` port: uploads keep their content type, `If-None-Match: *` and `If-Match` become conditional writes, listing by folder |
 | [`tasks`](examples/tasks) | a `TaskScheduler` on its own, outside the server runtime |
 
 `basic` and `kitchen-sink` need the `server` feature, `postgres` also `persistence`,
-`messaging` and `JENNY__PERSISTENCE__POSTGRES__URL`, and `feature-flags` also `messaging`
-and a NATS with JetStream (`messaging.nats.url`); each takes
+`messaging` and `JENNY__PERSISTENCE__POSTGRES__URL`, `feature-flags` also `messaging`
+and a NATS with JetStream (`messaging.nats.url`), and `file-drop` also `objects` and an
+S3 bucket (`JENNY__OBJECTS__URL` with the `AWS_*` variables); each takes
 `--config-path examples/<name>/config.yaml`. The kitchen sink's module doc lists the
 features and environment each backend needs.
 

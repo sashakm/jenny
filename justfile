@@ -1114,3 +1114,7 @@ test-objects:
   # The example's end-to-end suite, with its attachments in the bucket.
   JENNY__OBJECTS__URL="$JENNY_TEST_S3_URL/example-$$" \
       cargo test -p jenny --features server,objects --example kitchen-sink
+  # The file-drop example: its files under a prefix of the test's own, written
+  # conditionally (`conditional_put: etag`, from its config.yaml).
+  JENNY__OBJECTS__URL="$JENNY_TEST_S3_URL/file-drop-$$" \
+      cargo test -p jenny --features server,objects --example file-drop
