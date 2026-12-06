@@ -221,7 +221,7 @@ async fn a_message_round_trips_with_its_headers_and_is_acked() {
             ("event-id", &event_id),
             ("event-name", "order.created"),
             ("correlation-id", &correlation),
-            ("caller-subject", "u-7"),
+            ("caller-subject", "User[u-7]"),
         ],
     )
     .await;
@@ -680,25 +680,81 @@ async fn over_an_authenticated_connection_the_caller_is_trusted_and_can_be_resto
     let adapter = db
         .adapter()
         .on(SubjectBinding::new("orders.created"), handler);
-    let inbound: InboundConfig =
-        serde_json::from_value(serde_json::json!({ "principal": "envelope" })).unwrap();
+    let dead = db.subject("dead");
+    let client = db.nats.client().await.unwrap();
+    let mut dead_letters = client.subscribe(dead.clone()).await.unwrap();
+    let inbound: InboundConfig = serde_json::from_value(serde_json::json!({
+        "principal": "envelope",
+        "dead_letter": dead,
+    }))
+    .unwrap();
     let (stop, running) = db.consume(&adapter, &inbound).await;
 
     db.publish(
         "orders.created",
         serde_json::json!({ "id": 9 }),
-        &[("caller-subject", "u-7"), ("caller-actor", "service-a")],
+        &[
+            ("caller-subject", "User[u-7]"),
+            ("caller-actor", "service-a"),
+        ],
     )
     .await;
-    let seen = next(&mut seen).await;
-    assert_eq!(seen.principal, "u-7", "restored");
+    let first = next(&mut seen).await;
+    assert_eq!(first.principal, "User[u-7]", "restored");
     assert_eq!(
-        seen.caller,
+        first.caller,
         Some(EventCaller {
-            subject: "u-7".into(),
+            subject: "User[u-7]".into(),
             actor: Some("service-a".into())
         })
     );
+
+    // A subject without a kind is refused before the handler runs: terminated at the
+    // first delivery and dead-lettered as forbidden, never redelivered.
+    let refused = ["u-7", "Foo[x]", "User[]", "User[x"];
+    for (n, subject) in refused.iter().enumerate() {
+        let id = format!("refused-{n}");
+        db.publish(
+            "orders.created",
+            serde_json::json!({ "id": 10 }),
+            &[
+                ("caller-subject", subject),
+                ("event-id", &id),
+                ("Nats-Msg-Id", &id),
+            ],
+        )
+        .await;
+    }
+    for (n, subject) in refused.iter().enumerate() {
+        let copy = tokio::time::timeout(Duration::from_secs(10), dead_letters.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let headers = copy.headers.unwrap();
+        assert_eq!(
+            headers.get("event-id").unwrap().as_str(),
+            format!("refused-{n}")
+        );
+        assert_eq!(headers.get("caller-subject").unwrap().as_str(), *subject);
+        let reason = headers.get("dead-letter-reason").unwrap().as_str();
+        assert!(reason.contains("caller-subject"), "{reason}");
+        assert_eq!(headers.get("dead-letter-deliveries").unwrap().as_str(), "1");
+    }
+
+    // And a user whose id names the service is restored as that user, never as the
+    // service.
+    db.publish(
+        "orders.created",
+        serde_json::json!({ "id": 11 }),
+        &[("caller-subject", "User[System[svc/events]]")],
+    )
+    .await;
+    let after = next(&mut seen).await;
+    assert_eq!(
+        after.id, 11,
+        "the untagged subject never reached the handler"
+    );
+    assert_eq!(after.principal, "User[System[svc/events]]");
 
     stop.send(true).unwrap();
     running.await.unwrap();

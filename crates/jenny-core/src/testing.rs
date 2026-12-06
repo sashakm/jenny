@@ -339,6 +339,29 @@ pub mod scopes {
                 .unwrap()
                 .is_none()
         );
+        // So is a client certificate with the user's id: a membership of its own
+        // (`certificate=<hex>`), beside the user's (ADR-023).
+        assert!(
+            Store::<Membership>::find(scopes, &Member::certificate("auth0|42 ü"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let mut certificate = Membership::new(Member::certificate("auth0|42 ü"));
+        certificate.join(id("acme.sales"));
+        Store::<Membership>::insert(scopes, certificate.clone())
+            .await
+            .unwrap();
+        let found = Store::<Membership>::find(scopes, &Member::certificate("auth0|42 ü"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*found, certificate);
+        let found = Store::<Membership>::find(scopes, &Member::user("auth0|42 ü"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*found, user, "the user's membership is untouched");
 
         let found = Store::<Scope>::find(scopes, &id("acme.sales"))
             .await
@@ -349,7 +372,7 @@ pub mod scopes {
         let mut all = scopes.all_scopes().await.unwrap();
         all.sort_by(|a, b| a.id().cmp(b.id()));
         assert_eq!(all, [acme, sales.clone()]);
-        assert_eq!(scopes.all_memberships().await.unwrap().len(), 2);
+        assert_eq!(scopes.all_memberships().await.unwrap().len(), 3);
         let children: Vec<_> = scopes.children(&id("acme")).await.unwrap();
         assert_eq!(children, [sales]);
         assert!(scopes.children(&id("acme.sales")).await.unwrap().is_empty());
@@ -359,7 +382,8 @@ pub mod scopes {
             members,
             [
                 Member::user("auth0|42 ü"),
-                Member::system("my-notes", "tasks")
+                Member::system("my-notes", "tasks"),
+                Member::certificate("auth0|42 ü"),
             ]
         );
         assert_eq!(
@@ -385,6 +409,7 @@ pub mod scopes {
         for member in [
             Member::user("auth0|42 ü"),
             Member::system("my-notes", "tasks"),
+            Member::certificate("auth0|42 ü"),
         ] {
             Store::<Membership>::remove(scopes, &member, None)
                 .await

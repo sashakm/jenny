@@ -562,6 +562,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_certificate_caller_creates_links_as_itself_and_grants_only_to_members() {
+        use crate::domain::{CredentialDescriptor, CredentialKind};
+
+        let f = fixture().await;
+        // A client certificate named like a user is not that user (ADR-023).
+        let cx = Context::new()
+            .with_principal(
+                Principal::builder("delegate")
+                    .build()
+                    .with_credential(CredentialDescriptor::new(CredentialKind::Certificate)),
+            )
+            .with_authorizer(f.authorizer.clone());
+        let saved = f
+            .delegation
+            .link(&id("acme"), reader(Grantee::user("u-acme")), &cx)
+            .await
+            .unwrap();
+        assert_eq!(saved.created_by(), &Member::certificate("delegate"));
+        assert_ne!(saved.created_by(), &Member::user("delegate"));
+
+        // `u-acme` is a member of acme as a user, not as a certificate.
+        let refused = f
+            .delegation
+            .link(
+                &id("acme"),
+                reader(Grantee::Member(Member::certificate("u-acme"))),
+                &cx,
+            )
+            .await
+            .expect_err("not a member");
+        assert_eq!(refused.kind(), "invalid", "{refused:?}");
+
+        let mut membership = Membership::new(Member::certificate("u-acme"));
+        membership.join(id("acme"));
+        Store::<Membership>::insert(f.scopes.as_ref(), membership)
+            .await
+            .unwrap();
+        let granted = f
+            .delegation
+            .link(
+                &id("acme"),
+                reader(Grantee::Member(Member::certificate("u-acme"))),
+                &cx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            granted.principal(),
+            Some(&Grantee::Member(Member::certificate("u-acme")))
+        );
+    }
+
+    #[tokio::test]
     async fn each_refusal_writes_and_raises_nothing() {
         let f = fixture().await;
         let refused = |result: DomainResult<Loaded<PolicyLink>>, kind: &str| {

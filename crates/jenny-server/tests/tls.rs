@@ -960,6 +960,69 @@ mod authentication {
         }
     }
 
+    #[tokio::test]
+    async fn a_certificate_named_admin_has_none_of_the_user_admins_memberships() {
+        use jenny_core::domain::scope::{Member, Membership, Scope, ScopeId};
+        use jenny_core::memory::Memory;
+        use jenny_core::port::{Store, StoreScopes};
+        use jenny_rest::security::Authorization;
+        use jenny_security::CedarAuthorizer;
+        use jenny_security::authorization::ScopeSettings;
+
+        let (server_ca, client_ca) = (Ca::new("server CA"), Ca::new("client CA"));
+        let files = Files::new(&server_ca, Some(&client_ca));
+        let admin = client_ca.client("admin", None, 0x42);
+        let tls = files.yaml(&format!("{}\nclient_auth: required", files.client_ca()));
+
+        let ops = ScopeId::new("ops").unwrap();
+        for member in [
+            // Only the user admin, then the certificate admin too.
+            vec![Member::user("admin")],
+            vec![Member::user("admin"), Member::certificate("admin")],
+        ] {
+            let scopes = Arc::new(StoreScopes::new(
+                Memory::<Scope>::new(),
+                Memory::<Membership>::new(),
+            ));
+            Store::<Scope>::insert(scopes.as_ref(), Scope::new(ops.clone()))
+                .await
+                .unwrap();
+            for member in &member {
+                let mut membership = Membership::new(member.clone());
+                membership.join(ops.clone());
+                Store::<Membership>::insert(scopes.as_ref(), membership)
+                    .await
+                    .unwrap();
+            }
+            let authorizer = CedarAuthorizer::new(
+                r#"permit (principal, action, resource) when { principal in Scope::"ops" };"#,
+            )
+            .unwrap()
+            .with_scopes(scopes, ScopeSettings::default())
+            .unwrap();
+            authorizer.refresh_scopes().await.unwrap();
+            let routes = Routes::new("whoami")
+                .get("/whoami", |cx: Ctx| async move {
+                    cx.principal().unwrap().id().to_string()
+                })
+                .layer(Authorization::new(Arc::new(authorizer)))
+                .layer(Authentication::required(Arc::new(
+                    AuthenticationConfig::default()
+                        .with_certificates_enabled(CertificateAuthConfig::default()),
+                )));
+
+            let parts = bind(&tls, routes).await;
+            let addr = parts.local_addr().unwrap();
+            let handle = parts.handle();
+            let serving = tokio::spawn(parts.serve());
+            let answer = get_with(addr, &server_ca, &admin, &[]).await;
+            let expected = if member.len() == 1 { 403 } else { 200 };
+            assert_eq!(answer.status, expected, "{member:?}: {}", answer.body);
+            handle.shutdown();
+            serving.await.unwrap().unwrap();
+        }
+    }
+
     /// `GET path` over TLS like [`get`], with `headers`.
     async fn get_with(
         addr: SocketAddr,

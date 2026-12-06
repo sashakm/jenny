@@ -717,9 +717,11 @@ headers, and the NATS forwarder passes them on, the id as `Nats-Msg-Id` so JetSt
 drops a replayed duplicate.
 
 Who raised an event goes with it when configured: `messaging.events.headers.caller`
-writes `caller-subject` (and `caller-actor` when someone acted on the subject's behalf,
-RFC 8693), `source` writes `source-service` and `source-version`, and `trace`, on unless
-turned off, writes `traceparent` and `tracestate` (see Observability). `main` adds headers of
+writes `caller-subject` (always tagged with the caller's kind: `User[<id>]`,
+`System[<service>/<component>]` for the service, `Certificate[<id>]` for a client
+certificate's caller; an `envelope` handler refuses any other subject) and
+`caller-actor` when someone acted on the subject's behalf (RFC 8693), `source` writes
+`source-service` and `source-version`, and `trace`, on unless turned off, writes `traceparent` and `tracestate` (see Observability). `main` adds headers of
 its own with `server.events()?.enriched_with(|cx: &Context, headers: &mut Headers| …)`.
 They are written before the outbox stores the event, so a replay carries them too
 (ADR-032).
@@ -997,7 +999,11 @@ certificate and no header is answered 401, not served anonymously.
 
 In Cedar the caller is `Certificate::"<id>"`, never a `User` (ADR-023, Decisions 4): a
 certificate named `admin` matches no `principal == User::"admin"` policy, and can mint no
-signed key. Grant it by its own type, and with a schema declare `Certificate`, or every
+signed key. Nor is it the user `admin` anywhere else (Decisions 5): it is a scope member
+of its own (`?kind=certificate`, keyed `certificate.<id>`), has no stored profile (`/me/profile`
+answers 403, and `profile` sources do not apply to it), and the events it raises carry
+`caller-subject: Certificate[<id>]`, which an `envelope` handler restores as the
+certificate. Grant it by its own type, and with a schema declare `Certificate`, or every
 request it makes is denied (`docs/data/cedar/http.cedarschema` does):
 
 ```cedar
@@ -1038,7 +1044,7 @@ route template inside its resource and adapter, never about a path pattern:
 permit (principal in Role::"Dispatch", action in Action::"read",
         resource in Resource::"urn:shop:orders");
 
-permit (principal, action == Action::"archive", resource is Note)
+permit (principal is User, action == Action::"archive", resource is Note)
   when { resource.owner == principal.id };
 ```
 
@@ -1049,6 +1055,13 @@ and it holds on every transport:
 cx.authorize(&AccessRequest::new("archive",
     Resource::new("Note", note.id()).with_attribute("owner", note.owner()))).await?;
 ```
+
+`principal is User` matters whenever an id is compared: a client certificate named
+`admin` is `Certificate::"admin"`, a different principal (ADR-023), yet its `id` is
+`admin` too, so `resource.owner == principal.id` alone would let it archive the user
+`admin`'s notes. An owner recorded from `principal.id()` cannot tell the two apart
+either; record `Member::of(principal)` (`user.admin`, `certificate.admin`) when both
+kinds create resources.
 
 `CedarAuthorizer::from_path("policies/")?.with_schema_file("schema.cedarschema")?`
 validates every policy at startup, so a misspelled type fails the deployment. With the
@@ -1114,7 +1127,9 @@ serves them under `<framework_path>/scopes` (`POST /scopes`, `GET`/`DELETE
 and `POST /scopes/{id}/merge`, below). Each asks Cedar about an action on
 `Scope::"<id>"` (`create-scope`, `read-scope`, `update-scope`, `delete-scope`,
 `add-member`, `remove-member`, `merge-scope`), refuses a cycle, and raises its event with
-the write. With a schema, `Scope` must be `entity Scope in [Scope];`, as the reference
+the write. `{principal}` is a user's id; `?kind=system` names a system principal
+(`<service>%2F<component>`) and `?kind=certificate` a client certificate's caller,
+which is never the user of the same id. With a schema, `Scope` must be `entity Scope in [Scope];`, as the reference
 schema declares it (once), and the principals `in [Role, Scope]`. `POST /scopes` takes `"open_grants": true` for a scope
 whose delegates may grant to anyone, not only its members.
 
@@ -1161,6 +1176,7 @@ Links are `PolicyLink` aggregates behind the `PolicyLinks` port, kept beside the
 (`security.scopes.store`, or `JennyServer::with_policy_links`), and applied as fresh as
 the scopes are: at once in the replica that wrote them, on `refresh_interval` elsewhere.
 A link's `?resource` is the delegate's scope or one nested in it, and its `?principal`
+(`{"kind": "user" | "system" | "certificate" | "scope", "id": …}`)
 a member of that scope or a scope nested in it, unless the scope has `open_grants`; a
 scope holds at most `security.scopes.max_links_per_scope` (100) links. A link whose
 principal leaves the scope, or whose template stops being delegable, is no longer
@@ -1234,8 +1250,8 @@ let auth = server.identity_authenticator(Arc::new(auth));
 ```
 
 Users read and set their own `user_editable` attributes at `GET`/`PATCH
-<framework_path>/me/profile` (with `ETag`/`If-Match`; refused for system principals and
-signed keys), gated by Cedar's `"read-own-profile"`/`"write-own-profile"` on
+<framework_path>/me/profile` (with `ETag`/`If-Match`; refused for system principals,
+signed keys and client certificates), gated by Cedar's `"read-own-profile"`/`"write-own-profile"` on
 `Profile::"<id>"`; admins write either map through `server.user_profiles()` from routes
 of their own, gated by `"write-profile"`.
 

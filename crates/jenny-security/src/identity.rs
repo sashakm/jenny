@@ -55,6 +55,11 @@
 //! the [`profiles`](crate::profiles) cache, and only when the schema
 //! [needs them](IdentitySchema::needs_profiles).
 //!
+//! A caller that authenticated with a client certificate has no stored profile: the
+//! profile stored under its id is the same-id user's (ADR-023). So neither `profile`
+//! sources nor `user_editable` attributes apply to it, and none is loaded for it; its
+//! attributes come from its `certificate` sources.
+//!
 //! Types match as follows: `string`, `bool`; `long`, a JSON integer; `{ entity: <Type> }`,
 //! a string, the entity's id; `{ set: <type> }`, an array whose elements all match;
 //! `{ record: { <field>: <type> } }`, an object whose declared fields match where
@@ -607,6 +612,8 @@ impl IdentitySchema {
         if principal.is_system() {
             return principal;
         }
+        // The profile under a certificate's id is the same-id user's (ADR-023).
+        let profile = profile.filter(|_| !principal.is_certificate());
         let kind = principal.credential().map(|credential| credential.kind());
         let api_key = matches!(
             kind,
@@ -1125,7 +1132,10 @@ impl Authenticator for IdentityAuthenticator {
             self.schema.needs_profiles()
         };
         let profile = match &self.profiles {
-            Some(profiles) if !principal.is_system() && needs_profile => {
+            // A certificate has no profile of its own; the one under its id is a user's.
+            Some(profiles)
+                if !principal.is_system() && !principal.is_certificate() && needs_profile =>
+            {
                 profiles.cached(principal.id()).await
             }
             _ => None,
@@ -1812,14 +1822,22 @@ mod tests {
     }
 
     #[test]
-    fn certificate_and_profile_take_their_turn_in_the_order_written() {
+    fn a_certificate_caller_never_reads_the_profile_stored_under_its_id() {
         let schema = schema(json!({
             "email": { "type": "string", "from": [{ "certificate": "san_email" }, { "profile": "email" }] },
             "team": { "type": "string", "from": [{ "profile": "team" }, { "certificate": "subject" }] },
+            "roles": { "type": { "set": "string" }, "from": [{ "profile": "roles" }] },
+            "display_name": { "type": "string", "user_editable": true },
         }));
-        let profile = stored(json!({ "email": "stored@x", "team": "Ops" }), json!({}));
+        // The user u-1's profile: what admins wrote, and what u-1 said about themselves.
+        let profile = stored(
+            json!({ "email": "stored@x", "team": "Ops", "roles": ["Admin"] }),
+            json!({ "display_name": "U One" }),
+        );
         let certificate =
             |fields: Value| with_credential(principal(fields), CredentialKind::Certificate);
+
+        // The certificate u-1 is not the user u-1 (ADR-023): its sources only.
         let resolved = schema.resolve_with(
             certificate(json!({ "san_email": ["cert@x"], "subject": "CN=a" })),
             Some(&profile),
@@ -1828,22 +1846,39 @@ mod tests {
             resolved.attribute::<String>("email").as_deref(),
             Some("cert@x")
         );
-        assert_eq!(resolved.attribute::<String>("team").as_deref(), Some("Ops"));
-        // No email SAN: the profile's. No profile: the certificate's subject.
-        let resolved = schema.resolve_with(
-            certificate(json!({ "san_email": [], "subject": "CN=a" })),
-            Some(&profile),
-        );
-        assert_eq!(
-            resolved.attribute::<String>("email").as_deref(),
-            Some("stored@x")
-        );
-        let resolved = schema.resolve_with(certificate(json!({ "subject": "CN=a" })), None);
-        assert!(!resolved.has_attribute("email"));
         assert_eq!(
             resolved.attribute::<String>("team").as_deref(),
             Some("CN=a")
         );
+        assert!(resolved.roles().is_empty(), "{resolved:?}");
+        assert!(resolved.claimed().is_empty(), "{resolved:?}");
+        // No email SAN: absent, not the profile's.
+        let resolved = schema.resolve_with(
+            certificate(json!({ "san_email": [], "subject": "CN=a" })),
+            Some(&profile),
+        );
+        assert!(!resolved.has_attribute("email"));
+
+        // The user u-1 has its profile.
+        for kind in [Some(CredentialKind::JsonWebToken), None] {
+            let raw = principal(json!({}));
+            let raw = match kind {
+                Some(kind) => with_credential(raw, kind),
+                None => raw,
+            };
+            let resolved = schema.resolve_with(raw, Some(&profile));
+            assert_eq!(
+                resolved.attribute::<String>("email").as_deref(),
+                Some("stored@x"),
+                "{kind:?}"
+            );
+            assert_eq!(resolved.attribute::<String>("team").as_deref(), Some("Ops"));
+            assert_eq!(resolved.roles(), ["Admin"]);
+            assert_eq!(
+                resolved.claimed().get("display_name"),
+                Some(&json!("U One"))
+            );
+        }
     }
 
     fn api_key_schema() -> IdentitySchema {

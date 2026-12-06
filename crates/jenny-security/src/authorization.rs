@@ -67,11 +67,11 @@
 //! are kept. With an [identity schema](self#identity-attributes), it shows Cedar what a
 //! user would (filled from the schema's `certificate` sources) except `claimed`, and the
 //! `Certificate` type is generated beside `User`. The credential is never serialised, so
-//! a principal restored from an event or a stored record is a `User` again, as it is
-//! never a `System` (ADR-033). Stored scope memberships are still keyed by the id alone,
-//! so a certificate principal is a member of the scopes the user with the same id is a
-//! member of, and an identity schema's `profile` sources read that user's stored
-//! profile: roles or attributes taken from there are shared by id too.
+//! a principal restored from a stored record is a `User` again, as it is never a
+//! `System` (ADR-033); only an event's `Certificate[<id>]` subject is restored as a
+//! certificate, by inbound `envelope`. Outside Cedar too, a certificate principal shares
+//! nothing with the user of its id (ADR-023 Decisions 5): it is the scope member
+//! `certificate.<id>`, and an identity schema's `profile` sources do not apply to it.
 //!
 //! ### With a schema
 //!
@@ -278,8 +278,9 @@
 //! ```
 //!
 //! A link (a [`PolicyLink`](jenny_core::domain::PolicyLink)) fills `?resource` with
-//! `Scope::"<id>"` and `?principal` with `User::"<id>"`, `System::"<id>"` or
-//! `Scope::"<id>"` (every member of it), so `principal in ?principal` suits all three.
+//! `Scope::"<id>"` and `?principal` with `User::"<id>"`, `System::"<id>"`,
+//! `Certificate::"<id>"` or `Scope::"<id>"` (every member of it), so
+//! `principal in ?principal` suits all four.
 //! Only `permit`s are delegable, so a link never takes access away, and an admin's
 //! `forbid` always wins over it.
 //!
@@ -405,14 +406,14 @@ pub enum PolicyError {
 /// An [`Authorizer`] that evaluates Cedar policies.
 ///
 /// ```
-/// use jenny_core::domain::Principal;
+/// use jenny_core::domain::{CredentialDescriptor, CredentialKind, Principal};
 /// use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
 /// use jenny_security::CedarAuthorizer;
 ///
 /// # #[tokio::main] async fn main() -> anyhow::Result<()> {
 /// let authorizer = CedarAuthorizer::new(r#"
 ///     permit (principal in Role::"Dispatch", action == Action::"GET", resource is Route);
-///     permit (principal, action == Action::"archive", resource is Note)
+///     permit (principal is User, action == Action::"archive", resource is Note)
 ///       when { resource.owner == principal.id };
 /// "#)?;
 ///
@@ -422,7 +423,14 @@ pub enum PolicyError {
 /// assert!(authorizer.authorize(&dispatcher, &AccessRequest::new("DELETE", route)).await.is_err());
 ///
 /// let own_note = Resource::new("Note", 7).with_attribute("owner", "u-1");
-/// assert!(authorizer.authorize(&dispatcher, &AccessRequest::new("archive", own_note)).await.is_ok());
+/// let archive = AccessRequest::new("archive", own_note);
+/// assert!(authorizer.authorize(&dispatcher, &archive).await.is_ok());
+///
+/// // A client certificate named `u-1` is `Certificate::"u-1"`, not the owner.
+/// let certificate = Principal::builder("u-1")
+///     .build()
+///     .with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+/// assert!(authorizer.authorize(&certificate, &archive).await.is_err());
 /// # Ok(())
 /// # }
 /// ```
@@ -1450,8 +1458,9 @@ impl Snapshot {
 
     /// `System` for the service itself, `Certificate` for a caller that authenticated
     /// with a client certificate, `User` for every other caller. The credential is never
-    /// serialised, so a principal restored from an event or a record has none and is a
-    /// `User` (ADR-033).
+    /// serialised, so a principal restored from a record has none and is a `User`
+    /// (ADR-033); inbound `envelope` gives one only to an event's `Certificate[<id>]`
+    /// subject (ADR-023 Decisions 5).
     fn principal_type(principal: &Principal) -> PrincipalType {
         match principal.kind() {
             PrincipalKind::System => PrincipalType::System,
@@ -4094,6 +4103,36 @@ mod tests {
             AccessRequest::new("read", note_in(1, scope)),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn a_certificate_and_a_user_of_the_same_id_share_no_membership() {
+        let scopes = stored_scopes().await;
+        let mut membership = Membership::new(Member::certificate("ops"));
+        membership.join(sid("partners"));
+        Store::<Membership>::insert(scopes.as_ref(), membership)
+            .await
+            .unwrap();
+        let authorizer = scoped_authorizer(SCOPE_POLICIES, scopes).await;
+
+        // The user u-emea's memberships never reach a certificate named u-emea.
+        assert!(reads(&authorizer, &principal("u-emea", &[]), "acme").await);
+        assert!(!reads(&authorizer, &certificate("u-emea", &[]), "acme").await);
+        assert!(!reads(&authorizer, &certificate("u-emea", &[]), "emea").await);
+        // The certificate ops's memberships reach it, and never the user ops.
+        assert!(reads(&authorizer, &certificate("ops", &[]), "partners").await);
+        assert!(!reads(&authorizer, &principal("ops", &[]), "partners").await);
+        for kind in [
+            CredentialKind::JsonWebToken,
+            CredentialKind::ApiKey,
+            CredentialKind::SignedKey,
+            CredentialKind::OpaqueToken,
+        ] {
+            assert!(
+                !reads(&authorizer, &with_credential("ops", kind), "partners").await,
+                "{kind}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

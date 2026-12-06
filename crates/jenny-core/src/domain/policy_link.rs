@@ -106,14 +106,15 @@ impl fmt::Display for PolicyLinkId {
 }
 
 /// Who a link grants to, filling the template's `?principal`: a principal
-/// (`User::"<id>"`, `System::"<id>"`) or a scope (`Scope::"<id>"`, so every member of it).
+/// (`User::"<id>"`, `System::"<id>"`, `Certificate::"<id>"`) or a scope
+/// (`Scope::"<id>"`, so every member of it).
 ///
-/// In JSON, `{"kind": "user", "id": "u-1"}`, `{"kind": "system", "id": "my-notes/tasks"}`
-/// or `{"kind": "scope", "id": "acme.sales"}`.
+/// In JSON, `{"kind": "user", "id": "u-1"}`, `{"kind": "system", "id": "my-notes/tasks"}`,
+/// `{"kind": "certificate", "id": "billing-batch"}` or `{"kind": "scope", "id": "acme.sales"}`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "RawGrantee", into = "RawGrantee")]
 pub enum Grantee {
-    /// A user or system principal.
+    /// A user, system or certificate principal.
     Member(Member),
     /// Every member of a scope, and of the scopes nested in it.
     Scope(ScopeId),
@@ -125,6 +126,7 @@ enum GranteeKind {
     User,
     System,
     Scope,
+    Certificate,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -148,6 +150,7 @@ impl From<Grantee> for RawGrantee {
                 kind: match member.kind() {
                     MemberKind::User => GranteeKind::User,
                     MemberKind::System => GranteeKind::System,
+                    MemberKind::Certificate => GranteeKind::Certificate,
                 },
                 id: member.id().to_string(),
             },
@@ -181,6 +184,7 @@ impl Grantee {
                     ));
                 }
             },
+            GranteeKind::Certificate => Self::Member(Member::certificate(id)),
             GranteeKind::Scope => Self::Scope(ScopeId::new(id)?),
         })
     }
@@ -208,6 +212,7 @@ impl fmt::Display for Grantee {
             Self::Member(member) => match member.kind() {
                 MemberKind::User => write!(f, "user {}", member.id()),
                 MemberKind::System => write!(f, "system {}", member.id()),
+                MemberKind::Certificate => write!(f, "certificate {}", member.id()),
             },
             Self::Scope(scope) => write!(f, "scope {scope}"),
         }
@@ -463,6 +468,10 @@ mod tests {
                 Grantee::Scope(id("acme.sales")),
                 json!({ "kind": "scope", "id": "acme.sales" }),
             ),
+            (
+                Grantee::Member(Member::certificate("u-1")),
+                json!({ "kind": "certificate", "id": "u-1" }),
+            ),
         ] {
             assert_eq!(serde_json::to_value(&grantee).unwrap(), document);
             assert_eq!(
@@ -472,6 +481,7 @@ mod tests {
         }
         for bad in [
             json!({ "kind": "user", "id": "" }),
+            json!({ "kind": "certificate", "id": "" }),
             json!({ "kind": "system", "id": "tasks" }),
             json!({ "kind": "scope", "id": "a b" }),
             json!({ "kind": "role", "id": "Admin" }),

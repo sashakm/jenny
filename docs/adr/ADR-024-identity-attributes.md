@@ -303,6 +303,11 @@ attributes as sources, and leave delegation to ADR-025.
   stored profile, which a certificate's id does not own), and `CedarAuthorizer` shows a
   certificate principal through the schema as it shows a user, without claimed values.
   A service schema that declares `Certificate` is refused, as one declaring `User` is.
+- Since #125 a certificate caller reads no stored profile at all (ADR-023, Decisions 5):
+  the profile under its id is the same-id user's, so `IdentityAuthenticator` does not
+  load it, `profile` sources and `user_editable` attributes do not apply to it, and
+  `read_own`/`update_own` refuse it (403). Its attributes come from its `certificate`
+  sources.
 - `on_api_key: snapshot | reread` (default `snapshot`) applies to principals whose
   credential's kind is `api_key` or `signed_key` (#26's descriptor's kind, plus the
   `resolved` flag below; nothing marks where a single attribute came from):

@@ -51,10 +51,10 @@
 //! With a Cedar schema, declare `Certificate` (`docs/data/cedar/http.cedarschema` does),
 //! or every request a certificate makes is denied. A certificate caller cannot
 //! [mint](crate::authentication::signed_key::SignedKeys::mint_for) a signed key, which
-//! would be a `User` of the same id. Outside Cedar the id is still only an id: the
-//! `caller-subject` header of the events it raises, its stored profile and its scope
-//! memberships are those of `admin` either way. Tell the two
-//! apart in code by `principal.credential()`'s kind.
+//! would be a `User` of the same id. Outside Cedar it is not `admin` either (ADR-023
+//! Decisions 5): the events it raises carry `caller-subject: Certificate[admin]`, it is
+//! the scope member `certificate.admin`, and it has no stored profile. Tell the two
+//! apart in code with `Principal::is_certificate`.
 //!
 //! ```
 //! use jenny_security::authentication::certificate::{CertificateAuthConfig, PrincipalIdField};

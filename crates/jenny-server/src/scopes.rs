@@ -44,17 +44,19 @@
 //!
 //! A link's body names the `template`, and optionally the `resource` scope (the scope
 //! itself by default, or one nested in it) and the `principal` (`{"kind": "user" |
-//! "system" | "scope", "id": …}`). A refused link is a `400` (an unknown or undelegable
-//! template, a resource or principal outside the scope), or a `409` once the scope holds
-//! `security.scopes.max_links_per_scope` links. Without policy links, these routes answer
-//! `404`.
+//! "system" | "certificate" | "scope", "id": …}`). A refused link is a `400` (an unknown
+//! or undelegable template, a resource or principal outside the scope), or a `409` once
+//! the scope holds `security.scopes.max_links_per_scope` links. Without policy links,
+//! these routes answer `404`.
 //!
 //! `POST /scopes` takes `"open_grants": true` to let delegates grant to anyone, not only
 //! the scope's members; it cannot be changed afterwards. A scope a policy link names is
 //! not deleted (`409`) until the link is unlinked.
 //!
 //! `{principal}` is a user's id; `?kind=system` names a system principal
-//! (`<service>/<component>`, `/` written `%2F`). `PUT …/parents` and `DELETE` take an
+//! (`<service>/<component>`, `/` written `%2F`), and `?kind=certificate` a caller that
+//! authenticates with a client certificate of that id, which is never the user of the
+//! same id (ADR-023). `PUT …/parents` and `DELETE` take an
 //! `If-Match` with the version read (`412` when it has moved on).
 //!
 //! Failures are [`Problem`]s: `400` for a body or id that does not parse, or a parent
@@ -169,8 +171,8 @@ struct NewScope {
     name: Option<String>,
 }
 
-/// `?kind=` on the member routes: `user`, the default, or `system`. Anything else is a
-/// `Problem`, not axum's own rejection.
+/// `?kind=` on the member routes: `user`, the default, `system` or `certificate`. Anything
+/// else is a `Problem`, not axum's own rejection.
 fn kind(query: Option<String>) -> Result<MemberKind, Problem> {
     let mut kind = MemberKind::User;
     for pair in query.as_deref().unwrap_or_default().split('&') {
@@ -178,10 +180,11 @@ fn kind(query: Option<String>) -> Result<MemberKind, Problem> {
             "" => {}
             "kind=user" => kind = MemberKind::User,
             "kind=system" => kind = MemberKind::System,
+            "kind=certificate" => kind = MemberKind::Certificate,
             other => {
                 return Err(Problem::invalid(format!(
-                    "unknown query `{other}`: a member route takes `kind=user` (the default) or \
-                     `kind=system`"
+                    "unknown query `{other}`: a member route takes `kind=user` (the default), \
+                     `kind=system` or `kind=certificate`"
                 )));
             }
         }
@@ -307,6 +310,7 @@ fn member_route(
     }
     let member = match kind {
         MemberKind::User => Member::user(principal),
+        MemberKind::Certificate => Member::certificate(principal),
         MemberKind::System => match principal.split_once('/') {
             Some((service, component)) if !service.is_empty() && !component.is_empty() => {
                 Member::system(service, component)

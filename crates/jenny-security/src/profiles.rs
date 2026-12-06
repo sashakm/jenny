@@ -57,12 +57,11 @@
 //!   appliesTo { principal: [User], resource: [Profile] };
 //! ```
 //!
-//! The service's own system principals have no profile of their own, and a caller
-//! authenticated by a signed API key is a snapshot of its owner, so both are refused
-//! `read_own` and `update_own` before Cedar is asked. A caller authenticated by a client
-//! certificate is not refused here: its profile is the one of its id, as a user's of
-//! the same id is, so grant `read-own-profile`/`write-own-profile` to `User` only (the
-//! schema above does; ADR-023, *Not built yet*). Every write is versioned: it
+//! The service's own system principals have no profile of their own, a caller
+//! authenticated by a signed API key is a snapshot of its owner, and one authenticated
+//! by a client certificate is never the user of its id, whose profile is stored under
+//! that id (ADR-023 Decisions 5), so all three are refused `read_own` and `update_own`
+//! before Cedar is asked. Every write is versioned: it
 //! names the version it read (an `If-Match`), or is checked against the version loaded
 //! just before, and a lost race is [`Stale`](DomainError::Stale).
 
@@ -323,8 +322,9 @@ impl UserProfiles {
     /// The caller's claimed values, for the attributes they may set, and the version.
     ///
     /// Asks Cedar for `"read-own-profile"` on `Profile::"<caller id>"`. Refused
-    /// ([`Forbidden`](DomainError::Forbidden)) for system principals and signed API
-    /// keys.
+    /// ([`Forbidden`](DomainError::Forbidden)) for system principals, signed API keys
+    /// and client certificates, before Cedar is asked: a certificate is never the user
+    /// of its id (ADR-023).
     pub async fn read_own(&self, cx: &Context) -> DomainResult<OwnProfile> {
         let caller = own_caller(cx)?;
         cx.authorize(&request(READ_OWN_ACTION, caller.id())).await?;
@@ -498,7 +498,7 @@ impl UserProfiles {
     }
 }
 
-/// The caller, unless it is the service itself or a signed key.
+/// The caller, unless it is the service itself, a signed key or a client certificate.
 fn own_caller(cx: &Context) -> DomainResult<&Principal> {
     let caller = cx.require_principal()?;
     if caller.is_system() {
@@ -513,6 +513,13 @@ fn own_caller(cx: &Context) -> DomainResult<&Principal> {
         return Err(DomainError::forbidden(
             "a signed API key cannot read or change its owner's profile: authenticate as \
              the owner",
+        ));
+    }
+    if caller.is_certificate() {
+        // Its id names a certificate, not the user of that id (ADR-023), and certificates
+        // have no stored profile of their own.
+        return Err(DomainError::forbidden(
+            "a client certificate has no profile of its own, and is never the user of its id",
         ));
     }
     Ok(caller)
@@ -652,6 +659,65 @@ mod tests {
         let principal = listened(failing.authenticate(&key)).await.unwrap();
         assert!(!principal.has_attribute("department"));
         assert_eq!(principal.attribute::<i64>("level"), Some(3));
+    }
+
+    #[tokio::test]
+    async fn a_certificate_caller_gets_nothing_from_the_profile_of_its_id() {
+        /// The inner authenticator: a client certificate named u-1, or the user u-1.
+        struct Fixed(CredentialKind);
+        #[async_trait]
+        impl Authenticator for Fixed {
+            async fn authenticate(
+                &self,
+                _: &Credentials,
+            ) -> Result<Principal, AuthenticationError> {
+                Ok(Principal::builder("u-1")
+                    .build()
+                    .with_credential(CredentialDescriptor::new(self.0)))
+            }
+        }
+        let schema: IdentitySchema = serde_json::from_value(json!({
+            "department": { "type": "string", "from": [{ "profile": "department" }] },
+            "roles": { "type": { "set": "string" }, "from": [{ "profile": "roles" }] },
+        }))
+        .unwrap();
+        let inner = Arc::new(Counting::default());
+        let mut profile = Profile::new("u-1");
+        profile.set_attribute("department", "Ops");
+        profile.set_attribute("roles", json!(["Admin"]));
+        inner.save(profile, None).await.unwrap();
+        let before = inner.loads();
+
+        let certificate = IdentityAuthenticator::new(
+            Arc::new(Fixed(CredentialKind::Certificate)),
+            schema.clone(),
+        )
+        .with_profiles(cache(&inner));
+        let principal = certificate
+            .authenticate(&Credentials::ApiKey("unused".into()))
+            .await
+            .unwrap();
+        assert!(!principal.has_attribute("department"), "{principal:?}");
+        assert!(principal.roles().is_empty(), "{principal:?}");
+        assert_eq!(
+            inner.loads(),
+            before,
+            "no profile is loaded for a certificate"
+        );
+
+        // The user u-1 has it.
+        let user =
+            IdentityAuthenticator::new(Arc::new(Fixed(CredentialKind::JsonWebToken)), schema)
+                .with_profiles(cache(&inner));
+        let principal = user
+            .authenticate(&Credentials::ApiKey("unused".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            principal.attribute::<String>("department").as_deref(),
+            Some("Ops")
+        );
+        assert_eq!(principal.roles(), ["Admin"]);
     }
 
     fn department(profile: Option<Arc<Profile>>) -> Option<Value> {
@@ -979,7 +1045,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_own_use_cases_refuse_the_service_signed_keys_anonymous_and_denied_callers() {
+    async fn the_own_use_cases_refuse_the_service_signed_keys_certificates_anonymous_and_denied_callers()
+     {
         let (profiles, _) = use_cases();
         let refused = |principal: Option<Principal>| {
             let profiles = profiles.clone();
@@ -1003,6 +1070,10 @@ mod tests {
         let signed = user("ada")
             .with_credential(CredentialDescriptor::new(CredentialKind::SignedKey).with_id("k-1"));
         assert_eq!(refused(Some(signed)).await, ("forbidden", "forbidden"));
+        // A client certificate named ada is not the user ada (ADR-023).
+        let certificate =
+            user("ada").with_credential(CredentialDescriptor::new(CredentialKind::Certificate));
+        assert_eq!(refused(Some(certificate)).await, ("forbidden", "forbidden"));
         assert_eq!(refused(None).await, ("unauthenticated", "unauthenticated"));
         // Cedar denies mallory.
         assert_eq!(
