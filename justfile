@@ -951,6 +951,10 @@ test-postgres:
   JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
   JENNY__PERSISTENCE__POSTGRES__OUTBOX=true \
       cargo test -p jenny --features server,persistence,messaging --example kitchen-sink
+  # The shop that keeps everything in Postgres: its tables, outbox and leases in a schema
+  # of its own, so it relays only its own events.
+  JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_POSTGRES_URL" \
+      cargo test -p jenny --features server,persistence,messaging --example postgres
   # With `security` too: profiles, scopes and policy links in Postgres beside the notes. Only the
   # security tests, which use ids of their own; the others list every note in the
   # table, and these leave notes behind, so this goes last.
