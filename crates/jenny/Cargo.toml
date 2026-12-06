@@ -132,6 +132,12 @@ required-features = ["server", "persistence", "messaging"]
 test = true
 
 [[example]]
+name = "feature-flags"
+path = "../../examples/feature-flags/main.rs"
+required-features = ["server", "messaging"]
+test = true
+
+[[example]]
 name = "tasks"
 path = "../../examples/tasks/main.rs"
 

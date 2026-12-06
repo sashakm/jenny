@@ -1,0 +1,22 @@
+# Configuration for the `feature-flags` example: flags in a NATS key-value bucket, shared
+# by every replica.
+#
+# Any value can be overridden by the environment (JENNY__MESSAGING__NATS__URL=…,
+# JENNY__SERVER__ADDRESS=[::]:9000) or by a CLI flag (--address).
+service_name: feature-flags
+
+server:
+  address: "[::]:8000"
+
+messaging:
+  # The prefix of the bucket's name, `<namespace>-flag`: the service name unless set.
+  # Replicas that share flags share it; services that do not, do not.
+  # namespace: feature-flags
+  nats:
+    # `docker run -p 4222:4222 nats -js`. JetStream (`-js`) is what key-value buckets
+    # are made of.
+    url: nats://localhost:4222
+
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }
