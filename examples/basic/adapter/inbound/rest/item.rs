@@ -27,7 +27,7 @@ use crate::domain::model::item::Item;
 use crate::domain::model::item::ItemId;
 use crate::domain::model::item::ItemName;
 
-/// A item to create or replace.
+/// An item to create or replace.
 ///
 /// An adapter's type, never the domain's: it converts into a command, and whichever
 /// protocol it arrived by is forgotten there.
@@ -60,7 +60,7 @@ pub struct ItemList {
     items: Vec<ItemResponse>,
 }
 
-/// The id of a item just created.
+/// The id of an item just created.
 #[derive(Debug, Default, Serialize, Dto)]
 pub struct ItemCreated {
     #[dto(tag = 1)]

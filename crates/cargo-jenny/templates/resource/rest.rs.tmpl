@@ -27,7 +27,7 @@ use crate::domain::model::{{resource_snake}}::{{resource_pascal}};
 use crate::domain::model::{{resource_snake}}::{{resource_pascal}}Id;
 use crate::domain::model::{{resource_snake}}::{{resource_pascal}}Name;
 
-/// A {{resource_snake}} to create or replace.
+/// {{resource_a_capital}} {{resource_snake}} to create or replace.
 ///
 /// An adapter's type, never the domain's: it converts into a command, and whichever
 /// protocol it arrived by is forgotten there.
@@ -73,7 +73,7 @@ pub struct {{resource_pascal}}List {
     items: Vec<{{resource_pascal}}Response>,
 }
 
-/// The id of a {{resource_snake}} just created.
+/// The id of {{resource_a}} {{resource_snake}} just created.
 #[derive(Debug, Default, Serialize, Dto)]
 pub struct {{resource_pascal}}Created {
     #[dto(tag = 1)]

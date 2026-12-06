@@ -1,4 +1,4 @@
-//! What happened to a Item. Definitions only — nothing here knows about
+//! What happened to an Item. Definitions only — nothing here knows about
 //! a bus.
 //!
 //! Events derive `Serialize`: what they carry *is* their published contract, so the
@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::domain::model::item::ItemId;
 use crate::domain::model::item::ItemName;
 
-/// A Item was created. Published as `item.created`.
+/// An Item was created. Published as `item.created`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, DomainEvent)]
 #[event(name = "item.created")]
 pub struct ItemCreated {

@@ -31,7 +31,7 @@ use adapter::outbound::events::EventLog;
 use application::item::Items;
 use domain::model::item::Item;
 
-/// What a item listing may sort and filter on, and what each attribute holds.
+/// What an item listing may sort and filter on, and what each attribute holds.
 ///
 /// The security boundary for client-supplied criteria: a listing that names anything
 /// else is refused before it reaches the data, so `filter=…` cannot become a question

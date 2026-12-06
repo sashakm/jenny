@@ -24,7 +24,7 @@ pub struct RenameItem {
     pub name: ItemName,
 }
 
-/// Everything you can do with a Item.
+/// Everything you can do with an Item.
 ///
 /// A plain struct holding its outbound ports, cheap to clone. Swapping the in-memory
 /// store for a database is a change in `main.rs` and nowhere else.

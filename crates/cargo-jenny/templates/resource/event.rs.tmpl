@@ -1,4 +1,4 @@
-//! What happened to a {{resource_pascal}}. Definitions only — nothing here knows about
+//! What happened to {{resource_a}} {{resource_pascal}}. Definitions only — nothing here knows about
 //! a bus.
 //!
 //! Events derive `Serialize`: what they carry *is* their published contract, so the
@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::domain::model::{{resource_snake}}::{{resource_pascal}}Id;
 use crate::domain::model::{{resource_snake}}::{{resource_pascal}}Name;
 
-/// A {{resource_pascal}} was created. Published as `{{resource_snake}}.created`.
+/// {{resource_a_capital}} {{resource_pascal}} was created. Published as `{{resource_snake}}.created`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, DomainEvent)]
 #[event(name = "{{resource_snake}}.created")]
 pub struct {{resource_pascal}}Created {

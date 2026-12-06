@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::domain::event::item::ItemCreated;
 
-/// A Item's identity. A newtype rather than a bare `Uuid`, so it can
+/// An Item's identity. A newtype rather than a bare `Uuid`, so it can
 /// never be passed where some other id was meant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -37,7 +37,7 @@ impl std::fmt::Display for ItemId {
     }
 }
 
-/// A Item's name, guaranteed non-empty and bounded.
+/// An Item's name, guaranteed non-empty and bounded.
 ///
 /// "Make illegal states unrepresentable" at work: because the only way to obtain one is
 /// through [`new`](ItemName::new), no code downstream ever has to
