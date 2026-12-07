@@ -1,6 +1,6 @@
 ---
 name: docs-drift
-description: Read-only audit of jenny's documentation against its code — README, CLAUDE.md, docs/adr, crate-level rustdoc, examples/ and the cargo-jenny templates. Use after each roadmap step, before a release, or whenever public API changed, to find prose and uncompiled snippets that no longer match what the code does. Reports findings; never edits.
+description: Read-only audit of jenny's documentation against its code — README, CLAUDE.md, docs/adr, crate-level rustdoc, examples/, the cargo-jenny templates and the website in site/. Use after each roadmap step, before a release, or whenever public API changed, to find prose and uncompiled snippets that no longer match what the code does. Reports findings; never edits.
 tools: Read, Bash
 ---
 
@@ -41,6 +41,11 @@ delete it when you are done.
 6. **Prose claims.** Statements such as "every X does Y", status codes, default values,
    config keys and paths (`/j/health/ready`, `server.api_path`). Check each against the
    code that implements it.
+7. **The website, `site/content/`.** It describes `main`: every features page's claims,
+   snippets (never compiled) and config keys are checked as in 1 and 6; a built feature
+   with no features page, or one still listed in `site/content/coming.md`, is drift, and
+   so is a page describing something removed. Its docs.rs links must name items that
+   exist (`target/doc/` after `cargo doc --workspace --all-features --no-deps`).
 
 Ignore style, wording and typos unless they make a statement false.
 

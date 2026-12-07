@@ -2,6 +2,8 @@
 
 A pragmatic hexagonal webservice framework for Rust.
 
+**Website: <https://sashakm.github.io/jenny/>** — what jenny does, feature by feature.
+
 [![CI](https://github.com/sashakm/jenny/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sashakm/jenny/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/sashakm/jenny/graph/badge.svg?branch=main)](https://codecov.io/gh/sashakm/jenny)
 [![crates.io](https://img.shields.io/crates/v/jenny.svg)](https://crates.io/crates/jenny)

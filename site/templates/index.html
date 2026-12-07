@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+
+{% block body_class %}home{% endblock body_class %}
+
+{% block main %}
+<section class="hero">
+  <div class="hero__inner">
+    <img class="hero__logo" src="{{ get_url(path='brand/jenny-logo.svg') }}" alt="The jenny logo: a donkey's head inside a cog" width="173" height="197">
+    <div>
+      <h1>jenny</h1>
+      <p class="hero__tagline">{{ section.extra.tagline }}</p>
+      <p class="hero__actions">
+        <a class="button" href="{{ get_url(path='@/features/_index.md') }}">See the features</a>
+        <a class="button button--quiet" href="{{ get_url(path='@/tutorials/_index.md') }}">Tutorials</a>
+      </p>
+    </div>
+  </div>
+</section>
+
+<section class="rule">
+  <div class="rule__inner">
+    <figure class="rings">
+      <svg viewBox="0 0 640 420" role="img" aria-labelledby="rings-title rings-desc">
+        <title id="rings-title">Dependencies point inward</title>
+        <desc id="rings-desc">Three nested rings. The outer ring holds the adapters: driving ones (REST, gRPC, streams, events, tasks) and driven ones (Postgres, NATS, object storage, Cedar). The middle ring holds the application's use cases, and the centre the domain: its rules, events and ports. Arrows point from each ring to the one inside it.</desc>
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" class="rings__head"/>
+          </marker>
+        </defs>
+        <circle class="rings__adapters" cx="320" cy="210" r="200"/>
+        <circle class="rings__application" cx="320" cy="210" r="115"/>
+        <circle class="rings__domain" cx="320" cy="210" r="58"/>
+
+        <text class="rings__label" x="320" y="44">adapters</text>
+        <text class="rings__note" x="162" y="196">driving</text>
+        <text class="rings__small" x="162" y="214">REST · gRPC</text>
+        <text class="rings__small" x="162" y="230">SSE · events</text>
+        <text class="rings__note" x="478" y="196">driven</text>
+        <text class="rings__small" x="478" y="214">Postgres · S3</text>
+        <text class="rings__small" x="478" y="230">NATS · Cedar</text>
+        <text class="rings__small" x="320" y="382">one composition root wires them</text>
+
+        <text class="rings__label" x="320" y="126">application</text>
+        <text class="rings__small" x="320" y="143">use cases</text>
+
+        <text class="rings__label" x="320" y="205">domain</text>
+        <text class="rings__small" x="320" y="222">rules · events</text>
+        <text class="rings__small" x="320" y="237">ports</text>
+
+        <g class="rings__arrows" marker-end="url(#arrow)">
+          <line x1="455.8" y1="74.2" x2="407.7" y2="122.3"/>
+          <line x1="184.2" y1="74.2" x2="232.3" y2="122.3"/>
+          <line x1="184.2" y1="345.8" x2="232.3" y2="297.7"/>
+          <line x1="455.8" y1="345.8" x2="407.7" y2="297.7"/>
+          <line x1="396.4" y1="286.4" x2="366.7" y2="256.7"/>
+          <line x1="243.6" y1="286.4" x2="273.3" y2="256.7"/>
+        </g>
+      </svg>
+      <figcaption>
+        <strong>The one rule: dependencies point inward.</strong>
+        The domain imports no web, database or broker crate. Adapters depend on the
+        use cases and the domain, never the reverse, and only <code>main</code> knows every layer.
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<div class="home__content prose">
+  {{ section.content | safe }}
+</div>
+{% endblock main %}
