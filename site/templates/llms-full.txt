@@ -1,0 +1,16 @@
+{#-
+  /llms-full.txt: the agents guide, the features, the tutorials and the configuration
+  guide as one markdown file, for tools that read a site whole (llmstxt.org). Zola
+  renders it as a feed (zola.toml's `feed_filenames`), so it is built from the content's
+  sources on every build and never edited by hand; components/llms.md does the work.
+  A page added to one of these sections is in it without a change here.
+-#}
+# {{ config.title }}: the whole site
+
+> {{ config.description }} This file is the agents guide, the features, the tutorials
+> and the configuration guide of {{ config.base_url }}/, in that order, as markdown.
+> The index is {{ config.base_url }}/llms.txt.
+{{ <llms_page path="agents/index.md" /> }}
+{{ <llms_section path="features/_index.md" /> }}
+{{ <llms_section path="tutorials/_index.md" /> }}
+{{ <llms_section path="configuration/_index.md" /> }}

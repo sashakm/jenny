@@ -1,0 +1,46 @@
+{#-
+  /llms.txt (llmstxt.org): the site's title, a summary, and its key pages with a line
+  each, from their front matter. Zola renders it as a feed (zola.toml's
+  `feed_filenames`); /llms-full.txt holds the pages themselves.
+-#}
+{%- set agents = get_page(path="agents/index.md") -%}
+{%- set features = get_section(path="features/_index.md") -%}
+{%- set tutorials = get_section(path="tutorials/_index.md") -%}
+{%- set configuration = get_section(path="configuration/_index.md") -%}
+{%- set coming = get_page(path="coming.md") -%}
+# {{ config.title }}
+
+> {{ config.description }} Services built with it keep the domain free of web,
+> database and broker code, behind ports it owns; the scaffolding CLI `cargo jenny`
+> generates a project in that layout that builds and passes its tests.
+
+A service is a cargo project depending on the `jenny` crate, generated with `cargo jenny
+new`. Agents building one start with the agents guide, which has the rules, where code
+goes, recipes for common changes and the commands that verify one.
+
+## Guides
+
+- [{{ agents.title }}]({{ agents.permalink }}): {{ agents.description }}
+- [{{ configuration.title }}]({{ configuration.permalink }}): {{ configuration.description }}
+
+## Tutorials
+{% for page in tutorials.pages %}
+- [{{ page.title }}]({{ page.permalink }}): {{ page.description }}
+{%- endfor %}
+{%- for path in tutorials.subsections %}
+{%- set sub = get_section(path=path) %}
+- [{{ sub.title }}]({{ sub.permalink }}): {{ sub.description }}
+{%- endfor %}
+
+## Features
+{% for page in features.pages %}
+- [{{ page.title }}]({{ page.permalink }}): {{ page.description }}
+{%- endfor %}
+
+## Optional
+
+- [The whole site]({{ config.base_url }}/llms-full.txt): the agents guide, features, tutorials and configuration guide as one markdown file
+- [{{ coming.title }}]({{ coming.permalink }}): {{ coming.description }}
+- [API docs]({{ config.extra.docs_rs }}): every crate's items, on docs.rs
+- [Architecture decisions]({{ config.extra.repository }}/tree/main/docs/adr): why jenny is built the way it is
+- [Examples]({{ config.extra.repository }}/tree/main/examples): services that CI compiles and tests, one per backend and feature
