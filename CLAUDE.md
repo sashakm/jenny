@@ -54,6 +54,11 @@ changing it, and write a new one (see the `write-adr` skill) for a new decision.
   id, a request the schema rejects, a `forbid` that errors), and as unavailable (503
   with `Retry-After`, gRPC `UNAVAILABLE`, a retry for an event) only when the inability
   is transient: stored scopes or policies that are stale or not loaded yet.
+- **The website stays current.** `site/` describes what `main` does. A change to public
+  behaviour or configuration updates the page in `site/content/` that describes it in the
+  same pull request (a features page; the configuration guide once #96 exists), and
+  something built moves off `site/content/coming.md`. The site is a showcase, not a
+  reference: `site/README.md` says what belongs on it.
 - **One version for every crate** (`[workspace.package] version`). Never bump a single
   crate's version, and never edit `CHANGELOG.md` by hand: release-plz writes both.
 
@@ -76,6 +81,8 @@ just test-helpdesk      # the helpdesk example against disposable Postgres 18, N
 just test-identity      # the identity example against a disposable Keycloak with the example's realm (docker; JENNY_TEST_KEYCLOAK_IMAGE for another registry's copy)
 just msrv               # cargo +1.94 check, the declared rust-version
 just package            # package + verify every crate as crates.io will see it
+just site               # build the website in site/ (zola; `site-serve` serves it locally)
+just site-check         # build it and check its internal and external links (zola)
 ```
 
 Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
