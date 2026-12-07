@@ -1,6 +1,6 @@
 +++
 title = "Features"
-description = "What jenny does, area by area: a short pitch each, a snippet or two, and links to the API docs, the decision behind it and an example that runs it."
+description = "What jenny does, area by area: each described briefly, a snippet or two, and links to the API docs, the decision behind it and an example that runs it."
 sort_by = "weight"
 template = "section.html"
 page_template = "page.html"
