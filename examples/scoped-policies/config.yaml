@@ -15,7 +15,7 @@ telemetry:
 
 security:
   # Who is calling: signed API keys (ADR-023), minted with the service's own binary
-  # (`keys mint`, see main.rs) and verified without a lookup. The key below is a
+  # (`keys mint`, see README.md) and verified without a lookup. The key below is a
   # throwaway test key; in a deployment the PEM is a mounted secret.
   signed_keys:
     max_ttl: 30d

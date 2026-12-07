@@ -1,69 +1,7 @@
 //! A small social graph: people follow people, and the service suggests whom to follow
 //! next.
 //!
-//! ```text
-//! domain/            people, the rule that nobody follows themselves, the follow port
-//! application/       the use cases: join, follow, unfollow, the lists, suggestions
-//! adapter/
-//!   inbound/rest     HTTP in
-//!   outbound/follows the follow port, as openCypher on an Apache AGE graph
-//! main.rs            the composition root
-//! ```
-//!
-//! **Why a graph.** "Whom do the people I follow follow, that I don't yet?" is a question
-//! about paths two hops long. In SQL it is a self-join of a follows table, another
-//! anti-join for "that I don't yet", and one more join per hop if the question grows.
-//! In Cypher it is the shape of the path:
-//!
-//! ```text
-//! MATCH (:Person {handle: $me})-[:FOLLOWS]->(f:Person)-[:FOLLOWS]->(s:Person)
-//! WHERE s.handle <> $me AND NOT exists((:Person {handle: $me})-[:FOLLOWS]->(:Person {handle: s.handle}))
-//! WITH s.handle AS handle, count(DISTINCT f.handle) AS via
-//! ORDER BY via DESC, handle LIMIT $limit
-//! RETURN {handle: handle, via: via}
-//! ```
-//!
-//! Apache AGE runs it inside the same Postgres that keeps the people: each person is a
-//! `jsonb` document (`postgres.documents::<Person>()`), and whom they follow is a graph
-//! named `follows`, behind a port of the domain's own, `FollowGraph` (ADR-019). There is
-//! one backend and nothing falls back to memory: without a database URL the service
-//! does not start, and **neither does it on a database without AGE**: the runtime
-//! creates the extension and the graph before serving, and stops at startup when it
-//! cannot.
-//!
-//! **Not one transaction.** Following reads both people from their store, then writes
-//! the edge to the graph. A graph write cannot yet commit together with a store's save
-//! or its outbox events (*Not built yet* in ADR-019), so this example keeps them apart:
-//! nothing that follows or unfollows writes to the store, and both graph writes are
-//! idempotent (`MERGE`, and a `DELETE` of whatever matches), so a request that failed
-//! can be sent again.
-//!
-//! Run it:
-//!
-//! ```sh
-//! docker run -d --rm -p 5432:5432 -e POSTGRES_PASSWORD=follows apache/age:release_PG18_1.8.0
-//! JENNY__PERSISTENCE__POSTGRES__URL=postgres://postgres:follows@localhost/postgres \
-//!   cargo run --example follows --features server,graph -- \
-//!   --config-path examples/follows/config.yaml
-//! ```
-//!
-//! Then:
-//!
-//! ```sh
-//! for who in ada bob cy dee; do
-//!   curl -X POST localhost:8000/api/people -H 'content-type: application/json' \
-//!     -d "{\"handle\": \"$who\", \"display_name\": \"${who^}\"}"
-//! done
-//! curl -X PUT localhost:8000/api/people/ada/follows/bob                # 204
-//! curl -X PUT localhost:8000/api/people/ada/follows/cy
-//! curl -X PUT localhost:8000/api/people/bob/follows/dee
-//! curl -X PUT localhost:8000/api/people/cy/follows/dee
-//! curl localhost:8000/api/people/ada/suggestions?limit=5                # dee, via 2
-//! curl localhost:8000/api/people/dee/followers                          # bob, cy
-//! curl -X PUT localhost:8000/api/people/ada/follows/ada                 # 422
-//! curl -X PUT localhost:8000/api/people/ada/follows/zed                 # 404
-//! curl -X DELETE localhost:8000/api/people/ada/follows/bob              # 204
-//! ```
+//! What it shows, how to run it and how it is tested: `examples/follows/README.md`.
 
 mod adapter;
 mod application;

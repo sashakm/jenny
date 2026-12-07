@@ -28,7 +28,7 @@ server:
   #   address: "[::]:50051"
   # endpoints:
   #   grpc_reflection: { enabled: true }
-  # With the `streams` feature, the notes' event streams (ADR-022, see main.rs). With
+  # With the `streams` feature, the notes' event streams (ADR-022, see README.md). With
   # `source: bus` a stream sees only this replica's events; `{ nats: { stream: NOTES } }`
   # shows every replica's, through the gateway, on a NATS that requires authentication.
   # streams:
@@ -58,7 +58,7 @@ messaging:
   #   backoff: [1, 5, 30]
   #   dead_letter: NOTES.dead
 # With the `security` feature: signed API keys (ADR-023). Once set, the notes API wants a
-# key (see main.rs). The key below is a throwaway test key; in a deployment the PEM is a
+# key (see README.md). The key below is a throwaway test key; in a deployment the PEM is a
 # mounted secret, and a second key with `verify_only: true` is how a rotation starts.
 # security:
 #   signed_keys:
