@@ -1121,3 +1121,32 @@ test-objects:
   # conditionally (`conditional_put: etag`, from its config.yaml).
   JENNY__OBJECTS__URL="$JENNY_TEST_S3_URL/file-drop-$$" \
       cargo test -p jenny --features server,objects --example file-drop
+
+# The identity example's end-to-end tests read `JENNY_TEST_KEYCLOAK_ISSUER` and skip
+# without it (fail, under CI). This starts Keycloak, the same pinned image as the
+# scaffold's compose file, with the example's own realm (examples/identity/keycloak)
+# imported, on a free port. `JENNY_TEST_KEYCLOAK_IMAGE` names another registry's copy
+# of the same image where quay.io cannot be reached.
+[doc('the identity example against a disposable Keycloak with its realm imported (docker)')]
+test-identity:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  name="jenny-test-keycloak-$$"
+  image="${JENNY_TEST_KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.8.2}"
+  docker run -d --rm --name "$name" -p 127.0.0.1::8080 \
+      -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+      -v "$PWD/examples/identity/keycloak:/opt/keycloak/data/import:ro" \
+      "$image" start-dev --import-realm >/dev/null
+  trap 'docker stop "$name" >/dev/null' EXIT
+  port="$(docker port "$name" 8080/tcp | head -n1 | sed 's/.*://')"
+  # Tokens name the issuer as the client reached it, so the tests use this address
+  # for everything: tokens, keys, userinfo and introspection.
+  issuer="http://127.0.0.1:${port}/realms/identity"
+  # Ready once the realm is imported and its discovery document is served.
+  for attempt in $(seq 1 120); do
+    curl -sf --noproxy '*' -o /dev/null "$issuer/.well-known/openid-configuration" && break
+    [ "$attempt" = 120 ] && { docker logs "$name"; echo "Keycloak never served the realm" >&2; exit 1; }
+    sleep 1
+  done
+  JENNY_TEST_KEYCLOAK_ISSUER="$issuer" \
+      cargo test -p jenny --features server,security --example identity

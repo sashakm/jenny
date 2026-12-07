@@ -1,0 +1,44 @@
+// The reports service's Cedar schema. With a schema, jenny validates every policy in
+// strict mode, and refuses requests that do not fit it.
+//
+// `User` is not declared here: jenny generates it from `security.identity.attributes`
+// in config.yaml (ADR-024), and refuses a schema that declares it too. What it
+// generates for this example:
+//
+//   entity User in [Role] {
+//     id: String,
+//     roles?: Set<String>,
+//     department?: String,
+//     email?: String,
+//     office?: String,
+//     claimed?: { display_name?: String, timezone?: String },
+//   };
+//
+// Every attribute is optional (`has` before reading it), and what a user set
+// themselves is only ever in `claimed`.
+
+// A role a caller holds: the `roles` attribute, from the token's `roles` claim, is
+// `Role::"<name>"` to Cedar.
+entity Role;
+
+// A report, and a department's reports as a whole (what listing asks about), with the
+// department they belong to.
+entity Report { department: String };
+entity Reports { department: String };
+
+action "read-report", "file-report"
+  appliesTo { principal: [User], resource: [Report] };
+action "list-reports"
+  appliesTo { principal: [User], resource: [Reports] };
+
+// What jenny's `profile` endpoint group asks (`GET`/`PATCH /j/me/profile`), about
+// `Profile::"<caller's id>"`.
+entity Profile;
+action "read-own-profile", "write-own-profile"
+  appliesTo { principal: [User], resource: [Profile] };
+
+// What jenny's `keys` endpoint group asks (`POST /j/keys`, `DELETE /j/keys/{jti}`),
+// about `Service::"identity"`.
+entity Service;
+action "mint-key", "revoke-key"
+  appliesTo { principal: [User], resource: [Service] };

@@ -1,0 +1,100 @@
+# Configuration for the `identity` example: accounts and reports, for users of a real
+# OIDC provider (Keycloak, with keycloak/realm.json imported), their stored profiles,
+# and the API keys they mint for scripts. README.md starts Keycloak on
+# localhost:8180; paths are relative to the repository's root, where `cargo run`
+# starts.
+#
+# Any value can be overridden by an environment variable
+# (JENNY__SECURITY__IDENTITY__PROFILES__CACHE_TTL=5s) or a CLI flag (--address).
+# Every secret below is the realm's public development one: in a deployment, set it
+# through the environment or a mounted file.
+service_name: identity
+
+server:
+  address: "[::]:8000"
+
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }
+
+security:
+  # Signed API keys (ADR-023): what a logged-in user mints at POST /j/keys for a script.
+  # Verified in memory against these keys, so a script's requests never reach
+  # Keycloak. The key below is a throwaway test key; in a deployment the PEM is a
+  # mounted secret.
+  signed_keys:
+    max_ttl: 30d
+    keys:
+      - kid: example-1
+        path: docs/data/test-keys/ed25519.pem
+    # Revoking one key by its `jti` (DELETE /j/keys/{jti}). `memory` is this process
+    # only; `postgres` or `nats` share the list across replicas, each re-reading it
+    # every `refresh_interval`.
+    revocation:
+      store: memory
+      refresh_interval: 30s
+      max_staleness: 5m
+
+  # Cedar: policies/*.cedar, validated against policies/schema.cedarschema, whose `User`
+  # type jenny generates from `identity.attributes` below.
+  policies:
+    files: [examples/identity/policies/]
+    schema: examples/identity/policies/schema.cedarschema
+    reload: { interval: 10s }
+
+  # What a principal carries (ADR-024). Only these reach the use cases and Cedar, plus
+  # `id`; every other claim of the token is dropped.
+  identity:
+    attributes:
+      # Realm roles, from the `roles` mapper in realm.json.
+      roles:
+        type: { set: string }
+        from: [{ claim: roles }]
+      # Trusted: the token's claim, from a Keycloak user attribute only its admins edit.
+      department:
+        type: string
+        from: [{ claim: department }]
+      # Trusted only when Keycloak says it verified it.
+      email:
+        type: string
+        from: [{ claim: email, if: email_verified }]
+      # Not in the token at all: Keycloak's userinfo endpoint answers it, asked with
+      # the request's bearer token (never for an API key).
+      office:
+        type: string
+        from: [{ userinfo: office }]
+      # What the user says about themselves, at PATCH /j/me/profile: only ever
+      # `principal.claimed.display_name`. `reread`: a key reads its owner's current
+      # display name at use, rather than the one it was minted with, so clearing it
+      # stops the owner's keys filing reports too (policies/reports.cedar).
+      display_name:
+        type: string
+        user_editable: true
+        on_api_key: reread
+      timezone:
+        type: string
+        user_editable: true
+    # Stored profiles, in memory (main.rs), cached per principal. A write through this
+    # process is seen at once; one by another replica or a sync job, within cache_ttl.
+    profiles:
+      cache_ttl: 60s
+      failure_ttl: 5s
+    userinfo:
+      url: http://localhost:8180/realms/identity/protocol/openid-connect/userinfo
+      timeout: 2s
+    # Bearer tokens that are not JWS (here: reports-cli's, signed with ES512, which
+    # this service cannot read) are asked about at Keycloak's introspection endpoint.
+    introspection:
+      url: http://localhost:8180/realms/identity/protocol/openid-connect/token/introspect
+      client_id: reports
+      client_secret: reports-dev-secret
+
+applications:
+  reports:
+    # Who may call: access tokens Keycloak signed for this service, verified against
+    # the realm's published keys (jenny-security's OidcConfig).
+    authentication:
+      issuer: [http://localhost:8180/realms/identity]
+      jwks_url: http://localhost:8180/realms/identity/protocol/openid-connect/certs
+      # Only tokens issued for `reports`: other-service's are refused.
+      valid_audience: [reports]

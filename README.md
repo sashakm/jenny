@@ -240,6 +240,7 @@ against each backend too). It is jenny's testbed, not a pattern to copy whole.
 | [`file-drop`](examples/file-drop) | a shared drop folder in an S3 bucket through the `Blobs` port: uploads keep their content type, `If-None-Match: *` and `If-Match` become conditional writes, listing by folder |
 | [`follows`](examples/follows) | a small social graph on Apache AGE, in the same Postgres as the people: follows as edges behind a port of the domain's own, and suggestions two hops out, ranked, in one openCypher query |
 | [`scoped-policies`](examples/scoped-policies) | a multi-tenant project tracker whose README is the guide to scoped Cedar policies (ADR-025): tenants, teams and projects as stored scopes, issues placed in them with `Resource::within`, grants through memberships and `@delegable` templates, a ceiling `forbid`, a key held to one project, policies reloaded at runtime, and merging scopes |
+| [`identity`](examples/identity) | accounts and reports for users of a real OIDC provider (Keycloak, with the example's own realm): tokens verified against its JWKS, the identity attribute schema (claims, `userinfo`, the `claimed` namespace, `on_api_key`) behind a generated Cedar `User`, stored profiles at `/j/me/profile`, opaque tokens through introspection, and a signed key a user mints for a script, held to one action, then revokes |
 | [`tasks`](examples/tasks) | a `TaskScheduler` on its own, outside the server runtime |
 
 `basic` and `kitchen-sink` need the `server` feature, `postgres` also `persistence`,
@@ -247,7 +248,8 @@ against each backend too). It is jenny's testbed, not a pattern to copy whole.
 and a NATS with JetStream (`messaging.nats.url`), `file-drop` also `objects` and an
 S3 bucket (`JENNY__OBJECTS__URL` with the `AWS_*` variables), and `follows` also `graph`
 and a Postgres with Apache AGE (`JENNY__PERSISTENCE__POSTGRES__URL`), while
-`scoped-policies` needs `server` and `security` and no backend; each takes
+`scoped-policies` needs `server` and `security` and no backend, and `identity` the same
+and a Keycloak with its realm (`just test-identity` starts one); each takes
 `--config-path examples/<name>/config.yaml`. Each example's `README.md` says what it
 shows, how to run it and how it is tested; the kitchen sink's lists the features and
 environment each backend needs.

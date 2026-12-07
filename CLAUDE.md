@@ -72,6 +72,7 @@ just test-postgres      # database tests + the example against a disposable Post
 just test-nats          # key-value, TLS, inbound, lease and stream-hub tests + the example against two disposable NATS (docker)
 just test-objects       # object-storage tests + the example against a disposable S3 (RustFS, docker)
 just test-age           # graph tests + the example against Postgres with Apache AGE, preloaded and not (docker)
+just test-identity      # the identity example against a disposable Keycloak with the example's realm (docker; JENNY_TEST_KEYCLOAK_IMAGE for another registry's copy)
 just msrv               # cargo +1.94 check, the declared rust-version
 just package            # package + verify every crate as crates.io will see it
 ```
