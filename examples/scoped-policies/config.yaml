@@ -1,0 +1,38 @@
+# Configuration for the `scoped-policies` example: a multi-tenant project tracker whose
+# access is Cedar policies over stored scopes (ADR-025). Paths are relative to the
+# directory `cargo run` starts in, the repository's root.
+#
+# Any value can be overridden by an environment variable
+# (JENNY__SECURITY__SCOPES__MAX_STALENESS=1m) or a CLI flag (--address).
+service_name: scoped-policies
+
+server:
+  address: "[::]:8000"
+
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }
+
+security:
+  # Who is calling: signed API keys (ADR-023), minted with the service's own binary
+  # (`keys mint`, see main.rs) and verified without a lookup. The key below is a
+  # throwaway test key; in a deployment the PEM is a mounted secret.
+  signed_keys:
+    max_ttl: 30d
+    keys:
+      - kid: example-1
+        path: docs/data/test-keys/ed25519.pem
+  # What they may do: every `*.cedar` file in the directory, validated against the
+  # schema in strict mode. Looked at again every `reload.interval`: a change that loads
+  # is in force from then on, with no restart; one that does not parse or validate is
+  # logged, and the last good set stays.
+  policies:
+    files: [examples/scoped-policies/policies/]
+    schema: examples/scoped-policies/policies/schema.cedarschema
+    reload: { interval: 10s }
+  # Stored scopes, memberships and policy links: in memory here (main.rs), so they are
+  # gone on a restart; `postgres.documents::<Scope>()` or `nats.kv::<Scope>()` keep them.
+  scopes:
+    refresh_interval: 10s    # other replicas' writes; this replica's apply at once
+    max_staleness: 5m        # then nothing is allowed: 503 with Retry-After, readiness fails
+    max_links_per_scope: 100

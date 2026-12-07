@@ -150,6 +150,12 @@ required-features = ["server", "graph"]
 test = true
 
 [[example]]
+name = "scoped-policies"
+path = "../../examples/scoped-policies/main.rs"
+required-features = ["server", "security"]
+test = true
+
+[[example]]
 name = "tasks"
 path = "../../examples/tasks/main.rs"
 
