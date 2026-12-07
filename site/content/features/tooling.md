@@ -14,6 +14,7 @@ reading top to bottom.
 ```sh
 cargo jenny new my-notes --features persistence,messaging --idp keycloak
 cargo jenny add resource order
+cargo jenny add agents   # AGENTS.md and CLAUDE.md, for coding agents
 cargo jenny dev          # the service and its dependencies, in containers
 cargo jenny proto        # with grpc: rewrite proto/<package>.proto; --check compares
 ```
@@ -23,6 +24,11 @@ mounted sources on every change, beside the Postgres, NATS or S3 it needs and, w
 `--idp`, a pre-seeded Keycloak, Zitadel or Dex. It talks TLS by default, with a step-ca
 issuing short-lived certificates, so certificate reloading runs in every development
 session. A dev container definition is included.
+
+**For coding agents**, `new --agents` (or `add agents` later) writes an `AGENTS.md`
+with the project's layout, rules and recipes for the features it has, and a `CLAUDE.md`
+that imports it; the [agents guide](@/agents/index.md) is the long form. Neither file is
+written unless asked for.
 
 **For deployment** the project has a `Containerfile` with a `dev` stage, and a Helm chart
 with cert-manager certificates for the listeners, NATS and Postgres.

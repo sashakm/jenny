@@ -2,7 +2,7 @@
 name = "jenny"
 version.workspace = true
 rust-version.workspace = true
-homepage = "https://crates.io/crates/jenny"
+homepage.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -39,7 +39,12 @@ messaging = ["dep:jenny-messaging", "jenny-server?/messaging"]
 # `server.streams`' heartbeat and limits (shared with every gRPC server stream),
 # streams ended at shutdown, and Cedar's `subscribe` merged into the policies' schema.
 # Implies `messaging`, whose stream hub is the feed.
-streams = ["messaging", "jenny-rest?/streams", "jenny-server?/streams", "jenny-grpc?/streams"]
+streams = [
+    "messaging",
+    "jenny-rest?/streams",
+    "jenny-server?/streams",
+    "jenny-grpc?/streams",
+]
 # WebSocket routes (ADR-022): with `rest`, `jenny::rest::Routes::socket` takes client
 # messages, each handled with the handshake's `Context`, and can stream feed events;
 # authorized at the handshake and limited like the event streams. Implies `streams`.
@@ -59,11 +64,19 @@ objects = ["dep:jenny-objects", "jenny-server?/objects"]
 # without a restart.
 security = ["dep:jenny-security", "jenny-server?/security"]
 # OpenAPI schema generation for the REST wire types.
-openapi = ["jenny-macros/openapi", "jenny-rest?/openapi", "jenny-server?/openapi"]
+openapi = [
+    "jenny-macros/openapi",
+    "jenny-rest?/openapi",
+    "jenny-server?/openapi",
+]
 # Protobuf contracts (ADR-021): `#[derive(Dto)]` also emits `prost::Message` and a
 # message descriptor, and `jenny::proto::ProtoContract` renders and checks the `.proto`;
 # with `rest`, `jenny::rest::Body` also reads and writes `application/protobuf`.
-protobuf = ["jenny-macros/protobuf", "jenny-core/protobuf", "jenny-rest?/protobuf"]
+protobuf = [
+    "jenny-macros/protobuf",
+    "jenny-core/protobuf",
+    "jenny-rest?/protobuf",
+]
 # The gRPC driving adapter (ADR-021): `jenny::grpc::GrpcRoutes` services over the same
 # DTOs, served by the runtime beside REST or on `server.grpc.address`, with
 # `grpc.health.v1` and reflection. Implies `protobuf` and `server`.
@@ -74,7 +87,20 @@ swagger-ui = ["openapi", "jenny-server?/swagger-ui"]
 telemetry-otlp = ["server", "jenny-server/telemetry-otlp"]
 telemetry-prometheus = ["server", "jenny-server/telemetry-prometheus"]
 # Everything.
-full = ["rest", "server", "messaging", "streams", "websocket", "persistence", "graph", "objects", "security", "openapi", "protobuf", "grpc"]
+full = [
+    "rest",
+    "server",
+    "messaging",
+    "streams",
+    "websocket",
+    "persistence",
+    "graph",
+    "objects",
+    "security",
+    "openapi",
+    "protobuf",
+    "grpc",
+]
 
 [dev-dependencies]
 anyhow = { workspace = true }
@@ -167,7 +193,14 @@ test = true
 name = "streaming"
 path = "../../examples/streaming/main.rs"
 # Streams need NATS for more than one replica, Cedar for `subscribe`, and gRPC for `Watch`.
-required-features = ["server", "messaging", "streams", "websocket", "security", "grpc"]
+required-features = [
+    "server",
+    "messaging",
+    "streams",
+    "websocket",
+    "security",
+    "grpc",
+]
 test = true
 
 [[example]]
@@ -175,7 +208,13 @@ name = "helpdesk"
 path = "../../examples/helpdesk/main.rs"
 # Postgres for its state, NATS JetStream for its events, S3 for attachments, JWTs, signed
 # keys and Cedar for who may do what.
-required-features = ["server", "persistence", "messaging", "objects", "security"]
+required-features = [
+    "server",
+    "persistence",
+    "messaging",
+    "objects",
+    "security",
+]
 test = true
 
 [[example]]

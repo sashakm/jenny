@@ -1,4 +1,4 @@
-# jenny
+# <img src="https://raw.githubusercontent.com/sashakm/jenny/main/docs/media/Logo/jenny-logo.svg" alt="" height="40" align="center"> jenny
 
 A pragmatic hexagonal webservice framework for Rust.
 
@@ -413,6 +413,7 @@ cargo install cargo-jenny
 cargo jenny new my-notes --features persistence,messaging
 cargo jenny add resource order
 cargo jenny add idp keycloak   # a dev identity provider, and tokens on the API
+cargo jenny add agents   # AGENTS.md and CLAUDE.md for coding agents (or `new --agents`)
 cargo jenny dev          # inside the project: the service and its dependencies, in containers
 cargo jenny proto        # with --features grpc: write proto/<package>.proto; --check compares
 ```
@@ -460,6 +461,15 @@ provider. `add idp <name>` adds the same provider to an existing project, editin
 `compose.yaml`, `config.yaml` and the `justfile` as text; it adds only what is missing
 when run again, refuses a second provider, and prints the `src/lib.rs` wiring, leaving
 it and the tests to you.
+
+`new --agents` also writes instructions for coding agents: an `AGENTS.md` of about a
+hundred lines with the project's layout, the one rule, notes for the features and the
+identity provider it was generated with, and which `just` recipes to run when, linking
+to the [agents guide](https://sashakm.github.io/jenny/agents/) and
+[`llms-full.txt`](https://sashakm.github.io/jenny/llms-full.txt) for the rest; and a
+`CLAUDE.md` that only imports it. They are opt-in: without the flag neither is written.
+`add agents` writes the same two files into an existing project, for the features its
+`Cargo.toml` gives jenny, and refuses if either exists.
 
 `add resource` stubs a vertical slice across every ring — aggregate, store port, use
 cases, REST routes (and in a `grpc` project its gRPC service), tests — inserts the `mod` declarations, and prints the wiring

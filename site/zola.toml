@@ -6,7 +6,10 @@ description = "A pragmatic hexagonal webservice framework for Rust."
 default_language = "en"
 compile_sass = true
 build_search_index = true
-generate_feeds = false
+# No Atom feed: the "feeds" are /llms.txt and /llms-full.txt (templates/llms*.txt), for
+# tools that read the site whole. Rendered on every build, from the content's sources.
+generate_feeds = true
+feed_filenames = ["llms.txt", "llms-full.txt"]
 
 [markdown]
 smart_punctuation = false
@@ -31,6 +34,10 @@ skip_prefixes = [
   # instead (site/README.md). Remove this entry once jenny is published.
   "https://docs.rs/jenny",
   "https://docs.rs/cargo-jenny",
+  # Written by this very build (templates/llms*.txt), so the deployed site has them only
+  # once it is deployed: the checker would fetch the previous deployment.
+  "https://sashakm.github.io/jenny/llms.txt",
+  "https://sashakm.github.io/jenny/llms-full.txt",
 ]
 # GitHub gives a README's headings their ids (`user-content-…`) in the browser, so the
 # anchors a link to one names are not in the HTML the checker fetches.

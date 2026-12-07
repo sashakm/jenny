@@ -25,8 +25,10 @@ from `docs/media/Logo/` into `static/brand/` and the repository's `examples/` in
 | `content/coming.md` | the roadmap: only what is not built |
 | `content/tutorials/` | the tutorials: `first-service.md`, and `helpdesk/`, one page per chapter, both ordered by `weight` |
 | `content/configuration/` | a placeholder until #96 |
+| `content/agents/index.md` | the guide for coding agents building a service with jenny (`/agents/`) |
 | `templates/` | the theme: `base.html` (header, footer), `docs.html` (the sidebar), `page.html`, `section.html`, `index.html` |
 | `templates/components/code.md` | the `code` component, which quotes the examples (below) |
+| `templates/llms.txt`, `templates/llms-full.txt`, `templates/components/llms.md` | `/llms.txt` and `/llms-full.txt` (below) |
 | `sass/site.scss` | the styles, from `docs/media/design.md` |
 | `static/search.js` | the search box over Zola's index; no framework |
 
@@ -67,6 +69,19 @@ Tera components):
 
 Shell commands and HTTP exchanges may be written inline; a response shown must be what
 the example's test asserts.
+
+## llms.txt and llms-full.txt
+
+`/llms.txt` ([llmstxt.org](https://llmstxt.org)) indexes the key pages with their
+`description`s, and `/llms-full.txt` is the agents guide, the features, the tutorials
+and the configuration guide as one markdown file, for tools that read a site whole.
+Both are rendered by Zola on every build, as feeds (`feed_filenames` in `zola.toml`), so
+neither is ever edited by hand, and a page added to one of those sections is in them
+without a change. `llms-full.txt` reads each page's source from `content/` and
+quotes the `code` calls through the same component, with a markdown caption; `@/` links
+become the site's URLs. A content page may therefore hold no template call but `code`,
+on a line of its own: teach `components/llms.md` any other first, or `llms-full.txt`
+shows it unrendered.
 
 ## The brand
 

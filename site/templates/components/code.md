@@ -15,11 +15,12 @@
   `from` must start exactly one line of the file. A file, an anchor or a `to` that is
   not there, or a `from` that starts no line or several, fails the build: the example
   moved on, and the page quoting it has to follow. `lang` overrides the fence's
-  language, which otherwise follows the file's extension.
+  language, which otherwise follows the file's extension. `text` captions the quote with
+  a markdown line instead of HTML, for llms-full.txt (components/llms.md).
 
   scripts/build-site.sh copies examples/ into site/quoted/ before Zola runs.
 -#}
-{% component code(path: string, anchor: string = None, from: string = None, to: string = "}", lang: string = None, @config) %}
+{% component code(path: string, anchor: string = None, from: string = None, to: string = "}", lang: string = None, text: bool = false, @config) %}
 {%- set source = load_data(path="quoted/" ~ path, format="plain") -%}
 {%- if anchor is not none -%}
   {%- set opened = source | split(pat="ANCHOR: " ~ anchor ~ "\n") -%}
@@ -56,7 +57,12 @@
 {%- else -%}
   {%- set language = "text" -%}
 {%- endif %}
-<p class="code-source"><a href="{{ config.extra.repository }}/blob/main/{{ path }}#L{{ first }}-L{{ first + lines | length - 1 }}"><code>{{ path }}</code></a></p>
+{%- set source_url = config.extra.repository ~ "/blob/main/" ~ path ~ "#L" ~ first ~ "-L" ~ (first + lines | length - 1) %}
+{% if text -%}
+From [`{{ path }}`]({{ source_url }}):
+{%- else -%}
+<p class="code-source"><a href="{{ source_url }}"><code>{{ path }}</code></a></p>
+{%- endif %}
 
 ```{{ language }}
 {% for line in lines %}{% if not line is containing(pat="ANCHOR: ") and not line is containing(pat="ANCHOR_END: ") %}{{ line }}

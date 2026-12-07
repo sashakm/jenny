@@ -65,13 +65,17 @@ impl Features {
     pub fn cargo_list(&self) -> String {
         let mut names = vec!["\"server\"".to_string()];
         for feature in &self.0 {
-            let mapped = match feature.as_str() {
-                "telemetry" => "telemetry-otlp",
-                other => other,
-            };
-            names.push(format!("\"{mapped}\""));
+            names.push(format!("\"{}\"", Self::cargo_name(feature)));
         }
         names.join(", ")
+    }
+
+    /// The jenny feature a feature of `cargo jenny new` turns on.
+    pub fn cargo_name(feature: &str) -> &str {
+        match feature {
+            "telemetry" => "telemetry-otlp",
+            other => other,
+        }
     }
 }
 
@@ -518,6 +522,34 @@ pub fn plan_project(
 
     add_resource_files(&mut plan, resource, features, /* declare = */ true)?;
     Ok(plan)
+}
+
+/// The instructions for coding agents, which only `new --agents` and `add agents` write:
+/// `AGENTS.md`, with notes for the project's features, its identity provider and its
+/// dev PKI's recipes only, and a `CLAUDE.md` that imports it.
+pub const AGENTS_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
+
+/// Add [`AGENTS_FILES`] to `plan`, for a project with these features, dev identity
+/// provider and dev PKI.
+pub fn plan_agents(
+    plan: &mut Plan,
+    project: &ProjectNames,
+    features: &Features,
+    dev_tls: bool,
+    idp: Option<Idp>,
+) -> Result<()> {
+    let bindings = idp::bind(
+        base_bindings(project, features).flag("dev_tls", dev_tls),
+        project,
+        idp,
+    )?;
+    for (path, source) in [
+        (AGENTS_FILES[0], project_template!("AGENTS.md.tmpl")),
+        (AGENTS_FILES[1], project_template!("CLAUDE.md.tmpl")),
+    ] {
+        plan.add(path, render(source, &bindings)?);
+    }
+    Ok(())
 }
 
 /// The bindings `add idp` renders an identity provider's files with: the same ones a
@@ -1572,6 +1604,107 @@ mod tests {
 
     fn all_features() -> Features {
         Features::parse(&[Features::KNOWN.join(",")]).unwrap()
+    }
+
+    #[test]
+    fn instructions_for_agents_are_only_planned_when_asked_for() {
+        let mut plan = with_idp("persistence", Idp::Dex);
+        for name in AGENTS_FILES {
+            assert!(plan.contents(name).is_none(), "{name} without asking");
+        }
+
+        plan_agents(&mut plan, &project(), &Features::default(), true, None).unwrap();
+        assert!(
+            plan.contents("AGENTS.md")
+                .unwrap()
+                .starts_with("# AGENTS.md\n")
+        );
+        let claude = plan.contents("CLAUDE.md").unwrap();
+        assert!(claude.starts_with("@AGENTS.md\n"), "{claude}");
+        assert!(
+            claude.contains("Keep this project's rules in AGENTS.md"),
+            "{claude}"
+        );
+        assert_eq!(
+            claude.lines().filter(|l| !l.is_empty()).count(),
+            2,
+            "{claude}"
+        );
+    }
+
+    fn agents_md(features: &Features, dev_tls: bool, idp: Option<Idp>) -> String {
+        let mut plan = Plan::new("/tmp/does-not-matter");
+        plan_agents(&mut plan, &project(), features, dev_tls, idp).unwrap();
+        plan.contents("AGENTS.md").unwrap().to_string()
+    }
+
+    #[test]
+    fn agents_md_notes_only_the_projects_features_and_stays_short() {
+        // (a line only a project with the feature gets, the feature)
+        let notes = [
+            ("- **Postgres**", "persistence"),
+            ("- **Apache AGE**", "graph"),
+            ("- **Messaging**", "messaging"),
+            ("persistence.postgres.outbox: true", "persistence,messaging"),
+            ("`just up`, then `just run-nats`", "messaging"),
+            ("- **Files**", "objects"),
+            ("`just up`, then `just run-objects`", "objects"),
+            ("- **Security**", "security"),
+            ("- **OpenAPI**", "openapi"),
+            ("- **gRPC**", "grpc"),
+            ("`src/adapter/inbound/grpc/`", "grpc"),
+            ("- **Telemetry**", "telemetry"),
+        ];
+
+        let plain = agents_md(&Features::default(), false, None);
+        for (line, _) in notes {
+            assert!(
+                !plain.contains(line),
+                "{line} in a default project:\n{plain}"
+            );
+        }
+        for line in [
+            "- **Dev identity provider**",
+            "`just token`",
+            "`just ready`",
+        ] {
+            assert!(!plain.contains(line), "{line} in a default project");
+        }
+        for line in [
+            "**Dependencies point inward.**",
+            "| `just check` |",
+            "| `just test` |",
+            "`applications.my-notes`",
+            "https://sashakm.github.io/jenny/agents/",
+            "https://sashakm.github.io/jenny/llms-full.txt",
+        ] {
+            assert!(plain.contains(line), "{line} missing:\n{plain}");
+        }
+
+        for (line, feature) in notes {
+            let features = Features::parse(&[feature.to_string()]).unwrap();
+            let text = agents_md(&features, false, None);
+            assert!(
+                text.contains(line),
+                "{line} missing with {feature}:\n{text}"
+            );
+        }
+        assert!(agents_md(&Features::default(), true, None).contains("`just ready`"));
+        // The outbox relays to the bus, which only `messaging` has.
+        let persistence = Features::parse(&["persistence".to_string()]).unwrap();
+        assert!(!agents_md(&persistence, false, None).contains("outbox"));
+
+        // Every block at once: still short enough to be read whole.
+        let mut features = all_features();
+        features.insert("security");
+        let full = agents_md(&features, true, Some(Idp::Keycloak));
+        for (line, _) in notes {
+            assert!(full.contains(line), "{line} missing:\n{full}");
+        }
+        assert!(full.contains("- **Dev identity provider** (keycloak, compose.yaml)"));
+        assert!(full.contains("| `just token` |"));
+        let lines = full.lines().count();
+        assert!(lines <= 150, "AGENTS.md is {lines} lines");
     }
 
     #[test]

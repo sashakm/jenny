@@ -115,6 +115,15 @@ test-cli:
         --path "$workdir/tls-check${flags}" --jenny-path "$root" $flags >/dev/null
     compose_config "$workdir/tls-check${flags}"
   done
+  # Instructions for coding agents are opt-in: only `--agents` writes them.
+  for file in AGENTS.md CLAUDE.md; do
+    [ ! -e "$workdir/scaffolded/$file" ] || { echo "a default project has $file" >&2; exit 1; }
+  done
+  "$root/target/debug/cargo-jenny" jenny new agents-check --agents \
+      --path "$workdir/agents-check" --jenny-path "$root" >/dev/null
+  [ -s "$workdir/agents-check/AGENTS.md" ] || { echo "--agents wrote no AGENTS.md" >&2; exit 1; }
+  [ "$(head -n1 "$workdir/agents-check/CLAUDE.md")" = "@AGENTS.md" ] \
+      || { echo "--agents wrote no CLAUDE.md importing AGENTS.md" >&2; exit 1; }
   cd "$workdir/scaffolded"
   cargo test
   "$root/target/debug/cargo-jenny" jenny add resource order
@@ -149,8 +158,11 @@ test-cli-features:
                   persistence,graph,messaging,objects,security,swagger-ui,telemetry,grpc; do
     name="svc-${features//,/-}"
     echo "==> cargo jenny new --features $features"
-    "$root/target/debug/cargo-jenny" jenny new "$name" --features "$features" \
+    # `--agents` too, so each of AGENTS.md's feature blocks renders.
+    "$root/target/debug/cargo-jenny" jenny new "$name" --features "$features" --agents \
         --path "$workdir/$name" --jenny-path "$root"
+    [ -s "$workdir/$name/AGENTS.md" ] && [ -s "$workdir/$name/CLAUDE.md" ] \
+        || { echo "--agents wrote no AGENTS.md or CLAUDE.md in $name" >&2; exit 1; }
     compose_config "$workdir/$name"
     (cd "$workdir/$name" && cargo test && cargo clippy --all-targets -- -D warnings)
     # A gRPC project's committed contract (ADR-021): `cargo jenny proto --check` passes on
@@ -182,7 +194,9 @@ test-cli-features:
     name="svc-idp-$idp"
     echo "==> cargo jenny new --idp $idp ${features:+--features $features}"
     "$root/target/debug/cargo-jenny" jenny new "$name" --idp "$idp" ${features:+--features "$features"} \
-        --path "$workdir/$name" --jenny-path "$root"
+        --agents --path "$workdir/$name" --jenny-path "$root"
+    grep -q '`just token`' "$workdir/$name/AGENTS.md" \
+        || { echo "AGENTS.md in $name has no note on its identity provider" >&2; exit 1; }
     compose_config "$workdir/$name"
     (cd "$workdir/$name" && cargo test && cargo clippy --all-targets -- -D warnings)
   done
@@ -190,7 +204,9 @@ test-cli-features:
   # and the all-features project has every block `--no-dev-tls` changes.
   "$root/target/debug/cargo-jenny" jenny new svc-plain \
       --features persistence,graph,messaging,objects,security,swagger-ui,telemetry \
-      --path "$workdir/svc-plain" --jenny-path "$root" --no-dev-tls
+      --path "$workdir/svc-plain" --jenny-path "$root" --no-dev-tls --agents
+  ! grep -q '`just ready`' "$workdir/svc-plain/AGENTS.md" \
+      || { echo "AGENTS.md names \`just ready\` without the dev PKI" >&2; exit 1; }
   compose_config "$workdir/svc-plain"
 
 # Build the generated Containerfile and prove the image serves (ADR-027): one project

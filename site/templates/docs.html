@@ -24,6 +24,7 @@
     </ul>
     <p class="sidebar__title">Guides</p>
     <ul>
+      <li{% if current_path == "/agents/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/agents/index.md') }}">For coding agents</a></li>
       <li{% if current_path == "/configuration/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/configuration/_index.md') }}">Configuration</a></li>
       <li{% if current_path == "/coming/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/coming.md') }}">Coming</a></li>
     </ul>

@@ -10,6 +10,7 @@
 //! cargo jenny new my-notes --features persistence,messaging
 //! cargo jenny add resource order
 //! cargo jenny add idp keycloak   # a dev identity provider, and tokens on the API
+//! cargo jenny add agents     # AGENTS.md and CLAUDE.md, instructions for coding agents
 //! cargo jenny dev            # the dependencies and the service, in containers
 //! cargo jenny proto          # write proto/<package>.proto (a `grpc` project); --check compares
 //! ```
@@ -30,7 +31,7 @@ use clap::{Args, Parser, Subcommand};
 
 use idp::Idp;
 use names::{ProjectNames, ResourceNames};
-use scaffold::{Features, Plan, plan_project, plan_project_test, plan_resource};
+use scaffold::{Features, Plan, plan_agents, plan_project, plan_project_test, plan_resource};
 
 /// Cargo invokes `cargo-jenny jenny <args>`, so the outer level swallows that first
 /// `jenny`. Running the binary directly works too.
@@ -119,6 +120,16 @@ struct NewArgs {
     #[arg(long, value_enum)]
     idp: Option<Idp>,
 
+    /// Also write AGENTS.md, instructions for coding agents, and a CLAUDE.md that imports
+    /// it. Opt-in: without the flag neither file is written.
+    ///
+    /// AGENTS.md is short: the project's layout, the one rule, notes for the features it
+    /// was generated with, and which `just` recipes to run when. It links to the agents
+    /// guide on jenny's website for the rest. `cargo jenny add agents` writes the same
+    /// files into an existing project.
+    #[arg(long)]
+    agents: bool,
+
     /// Print what would be written, without writing it.
     #[arg(long)]
     dry_run: bool,
@@ -132,6 +143,23 @@ enum AddCommand {
     /// configuration to config.yaml and a `token` recipe to the justfile. Prints the
     /// src/lib.rs wiring rather than editing it.
     Idp(AddIdpArgs),
+    /// Add AGENTS.md, instructions for coding agents, and a CLAUDE.md that imports it.
+    ///
+    /// The same files `new --agents` writes, for the features the project's Cargo.toml
+    /// gives jenny, the identity provider its compose.yaml runs and its dev PKI. Opt-in,
+    /// as on `new`; refused if either file exists, so one you edited is never replaced.
+    Agents(AddAgentsArgs),
+}
+
+#[derive(Args)]
+struct AddAgentsArgs {
+    /// The project root. Defaults to the current directory.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+
+    /// Print what would be written, without writing it.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Args)]
@@ -173,6 +201,7 @@ fn main() -> Result<()> {
         Command::New(args) => new_project(args),
         Command::Add(AddCommand::Resource(args)) => add_resource(args),
         Command::Add(AddCommand::Idp(args)) => add_idp(args),
+        Command::Add(AddCommand::Agents(args)) => add_agents(args),
         Command::Proto(args) => proto::run(&args.path, args.check),
         Command::Dev(args) => {
             let cwd = std::env::current_dir().context("reading the current directory")?;
@@ -229,6 +258,9 @@ fn new_project(args: NewArgs) -> Result<()> {
         args.idp,
     )?;
     plan_project_test(&mut plan, &project, &resource, &features, args.idp)?;
+    if args.agents {
+        plan_agents(&mut plan, &project, &features, !args.no_dev_tls, args.idp)?;
+    }
 
     if args.dry_run {
         report(&plan);
@@ -433,6 +465,80 @@ fn add_idp(args: AddIdpArgs) -> Result<()> {
         fragment("idp_entry"),
     );
     Ok(())
+}
+
+/// `cargo jenny add agents`: AGENTS.md and CLAUDE.md, as `new --agents` writes them for
+/// the features, identity provider and dev PKI the project has.
+fn add_agents(args: AddAgentsArgs) -> Result<()> {
+    let root = &args.path;
+    let manifest = root.join("Cargo.toml");
+    if !manifest.exists() {
+        bail!(
+            "{} does not look like a cargo project (no Cargo.toml)",
+            root.display()
+        );
+    }
+    let project = project_name_from(&manifest)?;
+
+    let present: Vec<&str> = scaffold::AGENTS_FILES
+        .into_iter()
+        .filter(|name| root.join(name).exists())
+        .collect();
+    if !present.is_empty() {
+        let (verb, object) = if present.len() == 1 {
+            ("exists", "it")
+        } else {
+            ("exist", "them")
+        };
+        bail!(
+            "{} already {verb} in {}; refusing to overwrite {object}",
+            present.join(" and "),
+            root.display(),
+        );
+    }
+
+    let features = features_from(&manifest)?;
+    if !std::fs::read_to_string(&manifest)?
+        .lines()
+        .any(|line| line.starts_with("jenny ="))
+    {
+        println!(
+            "Cargo.toml has no one-line `jenny = {{ …, features = [...] }}` dependency, as \n\
+             `cargo jenny new` writes it: AGENTS.md gets no notes for jenny's features."
+        );
+    }
+    let compose = std::fs::read_to_string(root.join("compose.yaml")).unwrap_or_default();
+    let idp = idp::existing(&compose);
+    // The dev CA's own service; its name is in every project's NO_PROXY lists too.
+    let dev_tls = compose.lines().any(|line| line.trim_end() == "  step-ca:");
+
+    let mut plan = Plan::new(root);
+    plan_agents(&mut plan, &project, &features, dev_tls, idp)?;
+    plan.ensure_clear()?;
+
+    if args.dry_run {
+        report(&plan);
+        return Ok(());
+    }
+    plan.write()?;
+    println!("Added instructions for coding agents");
+    report(&plan);
+    println!();
+    println!(
+        "AGENTS.md describes the features Cargo.toml gives jenny; edit it as the project\n\
+         grows. CLAUDE.md only imports it, so keep the project's rules in AGENTS.md."
+    );
+    Ok(())
+}
+
+/// The features of `cargo jenny new` a project's `jenny = …` dependency has.
+fn features_from(manifest: &std::path::Path) -> Result<Features> {
+    let names: Vec<String> = Features::KNOWN
+        .iter()
+        .filter(|feature| jenny_has(manifest, Features::cargo_name(feature)))
+        .map(|feature| feature.to_string())
+        .collect();
+    Features::parse(&names)
 }
 
 /// A `jenny = …` dependency line with `security` among its features.
@@ -752,6 +858,133 @@ mod tests {
             config
         );
         assert!(!dir.path().join("deploy/dev/dex").exists());
+    }
+
+    fn add_agents_to(dir: &tempfile::TempDir, dry_run: bool) -> Result<()> {
+        add_agents(AddAgentsArgs {
+            path: dir.path().to_path_buf(),
+            dry_run,
+        })
+    }
+
+    #[test]
+    fn new_takes_agents_as_an_opt_in_flag() {
+        let parse = |args: &[&str]| {
+            let CargoCli::Jenny(cli) = CargoCli::parse_from(args);
+            let Command::New(args) = cli.command else {
+                panic!("expected `new`");
+            };
+            args.agents
+        };
+        assert!(!parse(&["cargo", "jenny", "new", "my-notes"]));
+        assert!(parse(&["cargo", "jenny", "new", "my-notes", "--agents"]));
+
+        let CargoCli::Jenny(cli) =
+            CargoCli::parse_from(["cargo", "jenny", "add", "agents", "--dry-run"]);
+        let Command::Add(AddCommand::Agents(args)) = cli.command else {
+            panic!("expected `add agents`");
+        };
+        assert!(args.dry_run);
+        assert_eq!(args.path, PathBuf::from("."));
+    }
+
+    #[test]
+    fn add_agents_writes_what_new_agents_does_for_the_projects_features() {
+        let dir = generated("persistence,graph,grpc,telemetry");
+        let read = |path: &str| std::fs::read_to_string(dir.path().join(path)).unwrap();
+
+        add_agents_to(&dir, true).unwrap();
+        for name in scaffold::AGENTS_FILES {
+            assert!(!dir.path().join(name).exists(), "a dry run wrote {name}");
+        }
+
+        add_agents_to(&dir, false).unwrap();
+        // What `new --agents` writes for the same project: features from Cargo.toml, and
+        // the dev PKI from compose.yaml.
+        let features = Features::parse(&["persistence,graph,grpc,telemetry".to_string()]).unwrap();
+        let project = ProjectNames::parse("my-notes").unwrap();
+        let expected = tempfile::tempdir().unwrap();
+        let mut plan = Plan::new(expected.path());
+        plan_agents(&mut plan, &project, &features, true, None).unwrap();
+        plan.write().unwrap();
+        for name in scaffold::AGENTS_FILES {
+            let written = std::fs::read_to_string(expected.path().join(name)).unwrap();
+            assert_eq!(read(name), written, "{name}");
+        }
+        let agents = read("AGENTS.md");
+        assert!(agents.contains("- **Apache AGE**"), "{agents}");
+        assert!(agents.contains("- **Telemetry**"), "{agents}");
+        assert!(!agents.contains("- **Messaging**"), "{agents}");
+    }
+
+    #[test]
+    fn add_agents_names_just_ready_only_with_the_dev_pki() {
+        for (dev_tls, flags) in [(true, "persistence"), (false, "persistence")] {
+            let dir = tempfile::tempdir().unwrap();
+            let project = ProjectNames::parse("my-notes").unwrap();
+            let features = Features::parse(&[flags.to_string()]).unwrap();
+            plan_project(
+                dir.path(),
+                &project,
+                &ResourceNames::parse("item").unwrap(),
+                &features,
+                "version = \"0.1\"",
+                None,
+                dev_tls,
+                None,
+            )
+            .unwrap()
+            .write()
+            .unwrap();
+            add_agents_to(&dir, false).unwrap();
+            let agents = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+            let justfile = std::fs::read_to_string(dir.path().join("justfile")).unwrap();
+            assert_eq!(idp::has_recipe(&justfile, "ready"), dev_tls);
+            assert_eq!(agents.contains("`just ready`"), dev_tls, "{agents}");
+        }
+    }
+
+    #[test]
+    fn add_agents_refuses_to_overwrite_and_names_what_exists() {
+        let dir = generated("persistence");
+        std::fs::write(dir.path().join("CLAUDE.md"), "my own rules\n").unwrap();
+        for dry_run in [true, false] {
+            let err = add_agents_to(&dir, dry_run).unwrap_err().to_string();
+            assert!(err.contains("CLAUDE.md already exists"), "{err}");
+            assert!(!err.contains("AGENTS.md"), "{err}");
+        }
+        assert!(!dir.path().join("AGENTS.md").exists(), "nothing written");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap(),
+            "my own rules\n"
+        );
+
+        std::fs::write(dir.path().join("AGENTS.md"), "mine too\n").unwrap();
+        let err = add_agents_to(&dir, false).unwrap_err().to_string();
+        assert!(
+            err.contains("AGENTS.md and CLAUDE.md already exist"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_features_of_a_project_are_read_from_its_jenny_dependency() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("Cargo.toml");
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"x\"\n\n[dependencies]\n\
+             jenny = { version = \"0.1\", features = [\"server\", \"graph\", \"telemetry-otlp\", \"swagger-ui\"] }\n\
+             other = { version = \"1\", features = [\"grpc\"] }\n",
+        )
+        .unwrap();
+        let features = features_from(&manifest).unwrap();
+        for on in ["graph", "persistence", "telemetry", "swagger-ui"] {
+            assert!(features.has(on), "{on}");
+        }
+        for off in ["grpc", "messaging", "security", "openapi"] {
+            assert!(!features.has(off), "{off}");
+        }
     }
 
     #[test]
