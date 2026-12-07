@@ -78,6 +78,7 @@ jobs:
       JENNY_TEST_NATS_URL: nats://localhost:4222
       JENNY_TEST_NATS_TLS_URL: tls://127.0.0.1:4223
       JENNY_TEST_S3_URL: s3://jenny-test
+      JENNY_TEST_KEYCLOAK_ISSUER: http://localhost:8180/realms/identity
       AWS_ENDPOINT: http://localhost:9000
       AWS_ALLOW_HTTP: "true"
       AWS_REGION: us-east-1
@@ -117,6 +118,17 @@ jobs:
           done
           docker logs nats-tls
           exit 1
+      - name: Start Keycloak with the identity example's realm
+        run: |
+          docker run -d --name keycloak -p 127.0.0.1:8180:8080 \
+            -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+            -v "$GITHUB_WORKSPACE/examples/identity/keycloak:/opt/keycloak/data/import:ro" \
+            quay.io/keycloak/keycloak:26.8.2 start-dev --import-realm
+          for attempt in $(seq 1 120); do
+            curl -sf -o /dev/null http://localhost:8180/realms/identity/.well-known/openid-configuration && exit 0
+            sleep 1
+          done
+          docker logs keycloak; exit 1
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
