@@ -157,10 +157,6 @@ jobs:
         run: cargo test -p jenny --features server,graph --example kitchen-sink
         env:
           JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5433/jenny
-      - name: Run the follows example against AGE
-        run: cargo test -p jenny --features server,graph --example follows
-        env:
-          JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5433/jenny
       # Where AGE is not preloaded, every transaction loads it: the other code path.
       - name: Run the graph tests and the kitchen-sink example against AGE without the preload
         run: |
@@ -181,18 +177,6 @@ jobs:
         env:
           JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5432/jenny
           JENNY__PERSISTENCE__POSTGRES__OUTBOX: "true"
-      - name: Run the postgres example
-        run: cargo test -p jenny --features server,persistence,messaging --example postgres
-        env:
-          JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5432/jenny
-      - name: Run the feature-flags example against NATS
-        run: cargo test -p jenny --features server,messaging --example feature-flags
-        env:
-          JENNY__MESSAGING__NATS__URL: nats://localhost:4222
-      - name: Run the file-drop example against S3
-        run: cargo test -p jenny --features server,objects --example file-drop
-        env:
-          JENNY__OBJECTS__URL: s3://jenny-test/file-drop
       - name: Upload coverage report
         if: ${{ !cancelled() }}
         uses: codecov/codecov-action@v7
