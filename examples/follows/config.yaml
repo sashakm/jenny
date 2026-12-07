@@ -1,0 +1,24 @@
+# Configuration for the `follows` example: people in Postgres, whom they follow in an
+# Apache AGE graph in the same database.
+#
+# The database URL carries a password, so it is not here: set
+# JENNY__PERSISTENCE__POSTGRES__URL to a Postgres with the AGE extension available (the
+# apache/age image has it). Any other value can be overridden the same way
+# (JENNY__SERVER__ADDRESS=[::]:9000) or by a CLI flag (--address).
+service_name: follows
+
+server:
+  address: "[::]:8000"
+
+persistence:
+  postgres:
+    # url: from JENNY__PERSISTENCE__POSTGRES__URL
+    max_connections: 10
+    # The default: before serving, the runtime creates the `person` table, the AGE
+    # extension and the `follows` graph if they are missing. With `false` it only
+    # checks they exist, and stops the service when one does not.
+    create_tables: true
+
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }

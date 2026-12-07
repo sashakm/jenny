@@ -238,12 +238,14 @@ against each backend too). It is jenny's testbed, not a pattern to copy whole.
 | [`postgres`](examples/postgres) | a small shop with all its state in one Postgres: products in a `PgTable`, orders as `PgDocuments`, events through the outbox, a migration, and a task leased in `jenny_leases` that runs once per slot across replicas |
 | [`feature-flags`](examples/feature-flags) | flags every replica shares, in a NATS key-value bucket: `ETag` and `If-Match` on its versions, and a greeting that reads its flag on each request |
 | [`file-drop`](examples/file-drop) | a shared drop folder in an S3 bucket through the `Blobs` port: uploads keep their content type, `If-None-Match: *` and `If-Match` become conditional writes, listing by folder |
+| [`follows`](examples/follows) | a small social graph on Apache AGE, in the same Postgres as the people: follows as edges behind a port of the domain's own, and suggestions two hops out, ranked, in one openCypher query |
 | [`tasks`](examples/tasks) | a `TaskScheduler` on its own, outside the server runtime |
 
 `basic` and `kitchen-sink` need the `server` feature, `postgres` also `persistence`,
 `messaging` and `JENNY__PERSISTENCE__POSTGRES__URL`, `feature-flags` also `messaging`
-and a NATS with JetStream (`messaging.nats.url`), and `file-drop` also `objects` and an
-S3 bucket (`JENNY__OBJECTS__URL` with the `AWS_*` variables); each takes
+and a NATS with JetStream (`messaging.nats.url`), `file-drop` also `objects` and an
+S3 bucket (`JENNY__OBJECTS__URL` with the `AWS_*` variables), and `follows` also `graph`
+and a Postgres with Apache AGE (`JENNY__PERSISTENCE__POSTGRES__URL`); each takes
 `--config-path examples/<name>/config.yaml`. The kitchen sink's module doc lists the
 features and environment each backend needs.
 
@@ -378,8 +380,9 @@ let names: Vec<String> = social
     .await?;
 ```
 
-The example keeps the links between notes this way, or in memory without a database
-(ADR-019).
+The kitchen sink keeps the links between notes this way, or in memory without a
+database, and [`examples/follows`](examples/follows) a social graph with suggestions two
+hops out (ADR-019).
 
 ## Scaffolding
 

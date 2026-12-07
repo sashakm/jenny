@@ -1055,6 +1055,9 @@ test-age:
     # The example's end-to-end suite, its notes in Postgres and their links in a graph.
     JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_AGE_URL" \
         cargo test -p jenny --features server,graph --example kitchen-sink
+    # The follows example: people in Postgres, whom they follow in a graph of its own.
+    JENNY__PERSISTENCE__POSTGRES__URL="$JENNY_TEST_AGE_URL" \
+        cargo test -p jenny --features server,graph --example follows
   done
 
 [doc('doc tests, then all tests under coverage (writes coverage.xml)')]
