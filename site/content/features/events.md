@@ -25,9 +25,10 @@ let requests = MessagingAdapter::new("note-requests", "notes.requests")?
 server = server.register_messaging(requests);
 ```
 
-Handlers get a typed payload and run as the service itself (`System[my-notes/events]`),
-a principal no token can impersonate. On JetStream a failure is retried with backoff,
-then dead-lettered.
+Handlers get a typed payload and, unless told to restore the caller from the envelope,
+run as the service itself (`System[my-notes/events]`), a principal no token can
+impersonate. On JetStream a transient failure is retried with backoff, and with a dead
+letter subject configured, ends there once retries run out.
 
 ## Go deeper
 

@@ -27,9 +27,10 @@ server:
     public_status: { enabled: true, listener: api, path: /status }
 ```
 
-**Shutdown** on `SIGTERM` turns readiness to 503 first, keeps the listener open long
-enough for a load balancer to notice, then gives in-flight requests, scheduled runs and
-messages time to finish, closing backends in dependency order.
+**Shutdown** on `SIGTERM` turns readiness to 503 first, keeps serving for
+`server.shutdown_delay_seconds` (set it to your load balancer's probe interval; it is 0
+by default), then gives in-flight requests, scheduled runs and messages time to finish,
+closing backends in dependency order.
 
 ## Go deeper
 

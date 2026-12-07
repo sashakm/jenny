@@ -1,6 +1,6 @@
 +++
 title = "Configuration"
-description = "Every key the jenny runtime reads, with its default."
+description = "Every key the jenny runtime reads, with its default: coming with #96."
 template = "section.html"
 +++
 

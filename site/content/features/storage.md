@@ -24,10 +24,10 @@ let notes: Arc<dyn Store<Note>> = match server.postgres()? {
 };
 ```
 
-The runtime does the rest before it serves: it runs migrations, creates tables and
-buckets (under an advisory lock, so replicas can start together), and adds each backend
-to readiness. Blobs support conditional writes and signed URLs; graph queries are static
-Cypher with bound values and allowlisted labels.
+The runtime does the rest before it serves: it runs migrations, creates the Postgres
+tables (under an advisory lock, so replicas can start together) and the NATS buckets,
+and adds each backend to readiness. Blobs support conditional writes and signed URLs;
+graph queries are static Cypher with bound values and allowlisted labels.
 
 ## Go deeper
 

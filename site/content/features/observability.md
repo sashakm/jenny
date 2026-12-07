@@ -5,7 +5,8 @@ weight = 100
 +++
 
 Everything in jenny instruments with `tracing`, and services never depend on
-OpenTelemetry: which backends receive logs, traces and metrics is configuration. Each
+OpenTelemetry: which backends receive logs, traces and metrics is configuration, with
+the `telemetry-otlp` and `telemetry-prometheus` features for OTLP and Prometheus. Each
 sink has its own filter, so a terminal can show readable `info` lines while the
 collector gets `debug` spans.
 
