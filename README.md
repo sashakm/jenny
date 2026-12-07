@@ -252,6 +252,7 @@ against each backend too). It is jenny's testbed, not a pattern to copy whole.
 | [`scoped-policies`](examples/scoped-policies) | a multi-tenant project tracker whose README is the guide to scoped Cedar policies (ADR-025): tenants, teams and projects as stored scopes, issues placed in them with `Resource::within`, grants through memberships and `@delegable` templates, a ceiling `forbid`, a key held to one project, policies reloaded at runtime, and merging scopes |
 | [`identity`](examples/identity) | accounts and reports for users of a real OIDC provider (Keycloak, with the example's own realm): tokens verified against its JWKS, the identity attribute schema (claims, `userinfo`, the `claimed` namespace, `on_api_key`) behind a generated Cedar `User`, stored profiles at `/j/me/profile`, opaque tokens through introspection, and a signed key a user mints for a script, held to one action, then revokes |
 | [`streaming`](examples/streaming) | a live board of cards on NATS, streamed to clients of every replica over SSE, WebSocket and gRPC (ADR-022): a board's events of the listed kinds only, a live card's JSON Patches from the version read, moves sent over the WebSocket and authorized by the use case, heartbeats, `reset` on resume, per-principal limits, credential expiry and shutdown |
+| [`helpdesk`](examples/helpdesk) | the integrated one: a multi-tenant support-ticket service on Postgres, NATS JetStream and S3 at once. Tenants and teams as stored scopes and Cedar policies over memberships, tickets as `jsonb` documents and agents as a table, events committed with each write and relayed to JetStream, a consumer that notifies idempotently with dead letters, a leased SLA task running as `System[helpdesk/tasks]`, attachments through `Blobs`, people's JWTs beside integrations' signed keys held to a tenant and `ticket.open`, a domain metric and a management listener |
 | [`tasks`](examples/tasks) | a `TaskScheduler` on its own, outside the server runtime |
 
 `basic` and `kitchen-sink` need the `server` feature, `postgres` also `persistence`,
@@ -260,9 +261,12 @@ and a NATS with JetStream (`messaging.nats.url`), `file-drop` also `objects` and
 S3 bucket (`JENNY__OBJECTS__URL` with the `AWS_*` variables), and `follows` also `graph`
 and a Postgres with Apache AGE (`JENNY__PERSISTENCE__POSTGRES__URL`), while
 `scoped-policies` needs `server` and `security` and no backend, and `identity` the same
-and a Keycloak with its realm (`just test-identity` starts one); each takes
-`--config-path examples/<name>/config.yaml`. Each example's `README.md` says what it
-shows, how to run it and how it is tested; the kitchen sink's lists the features and
+and a Keycloak with its realm (`just test-identity` starts one), and `helpdesk` needs
+`server`, `persistence`, `messaging`, `objects` and `security` and all three backends
+(`just test-helpdesk` starts them); each takes
+`--config-path examples/<name>/config.yaml`. Each example's `README.md` (the helpdesk's
+module doc, in `main.rs`, which the website's tutorial quotes) says what it shows, how
+to run it and how it is tested; the kitchen sink's lists the features and
 environment each backend needs.
 
 ### Two REST modes

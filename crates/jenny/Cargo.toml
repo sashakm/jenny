@@ -111,6 +111,8 @@ json-patch = { workspace = true }
 # The postgres example's migrations (`sqlx::migrate!` expands to `::sqlx`), its query of
 # its own, and its test's schema.
 sqlx = { workspace = true }
+# The helpdesk example's test signs its people's JWTs, against a JWKS it serves itself.
+jsonwebtoken = { workspace = true }
 
 [[example]]
 name = "basic"
@@ -166,6 +168,14 @@ name = "streaming"
 path = "../../examples/streaming/main.rs"
 # Streams need NATS for more than one replica, Cedar for `subscribe`, and gRPC for `Watch`.
 required-features = ["server", "messaging", "streams", "websocket", "security", "grpc"]
+test = true
+
+[[example]]
+name = "helpdesk"
+path = "../../examples/helpdesk/main.rs"
+# Postgres for its state, NATS JetStream for its events, S3 for attachments, JWTs, signed
+# keys and Cedar for who may do what.
+required-features = ["server", "persistence", "messaging", "objects", "security"]
 test = true
 
 [[example]]

@@ -1125,6 +1125,47 @@ test-objects:
   JENNY__OBJECTS__URL="$JENNY_TEST_S3_URL/file-drop-$$" \
       cargo test -p jenny --features server,objects --example file-drop
 
+# The helpdesk example against all three of its backends at once: Postgres 18, NATS with
+# JetStream and an S3 (RustFS), each disposable. The test makes its own schema, stream and
+# key prefix in them, and removes them.
+[doc('the helpdesk example against disposable Postgres, NATS and S3 at once (docker)')]
+test-helpdesk:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  pg="jenny-test-helpdesk-pg-$$"
+  nats="jenny-test-helpdesk-nats-$$"
+  s3="jenny-test-helpdesk-s3-$$"
+  trap 'docker stop "$pg" "$nats" "$s3" >/dev/null 2>&1 || true' EXIT
+  docker run -d --rm --name "$pg" -e POSTGRES_USER=jenny -e POSTGRES_PASSWORD=jenny \
+      -e POSTGRES_DB=jenny -p 127.0.0.1::5432 postgres:18 >/dev/null
+  docker run -d --rm --name "$nats" -p 127.0.0.1::4222 nats:2-alpine -js >/dev/null
+  docker run -d --rm --name "$s3" -p 127.0.0.1::9000 \
+      -e RUSTFS_ACCESS_KEY=jenny -e RUSTFS_SECRET_KEY=jenny-secret rustfs/rustfs:1.0.6 >/dev/null
+  port() { docker port "$1" "$2/tcp" | head -n1 | sed 's/.*://'; }
+  for attempt in $(seq 1 61); do
+    docker exec "$pg" pg_isready -h 127.0.0.1 -U jenny -q && break
+    [ "$attempt" = 61 ] && { docker logs "$pg"; echo "Postgres never got ready" >&2; exit 1; }
+    sleep 1
+  done
+  for attempt in $(seq 1 31); do
+    docker logs "$nats" 2>&1 | grep -q 'Server is ready' && break
+    [ "$attempt" = 31 ] && { docker logs "$nats"; echo "NATS never got ready" >&2; exit 1; }
+    sleep 1
+  done
+  endpoint="http://127.0.0.1:$(port "$s3" 9000)"
+  for attempt in $(seq 1 30); do
+    curl -sf -o /dev/null --aws-sigv4 "aws:amz:us-east-1:s3" --user jenny:jenny-secret \
+        -X PUT "$endpoint/jenny-test" && break
+    [ "$attempt" = 30 ] && { echo "the S3 server never accepted a bucket" >&2; exit 1; }
+    sleep 1
+  done
+  export AWS_ENDPOINT="$endpoint" AWS_ALLOW_HTTP=true AWS_REGION=us-east-1 \
+      AWS_ACCESS_KEY_ID=jenny AWS_SECRET_ACCESS_KEY=jenny-secret
+  JENNY__PERSISTENCE__POSTGRES__URL="postgres://jenny:jenny@127.0.0.1:$(port "$pg" 5432)/jenny" \
+  JENNY__MESSAGING__NATS__URL="nats://127.0.0.1:$(port "$nats" 4222)" \
+  JENNY__OBJECTS__URL="s3://jenny-test" \
+      cargo test -p jenny --features server,persistence,messaging,objects,security --example helpdesk
+
 # The identity example's end-to-end tests read `JENNY_TEST_KEYCLOAK_ISSUER` and skip
 # without it (fail, under CI). This starts Keycloak, the same pinned image as the
 # scaffold's compose file, with the example's own realm (examples/identity/keycloak)
