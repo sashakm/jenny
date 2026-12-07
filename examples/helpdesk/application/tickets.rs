@@ -47,10 +47,12 @@ pub struct EditTicket {
     pub priority: Priority,
 }
 
+// ANCHOR: attachment_key
 /// Where a ticket's file is kept: under the ticket, one segment per name.
 fn attachment_key(id: TicketId, name: &AttachmentName) -> String {
     format!("tickets/{id}/{}", name.as_str())
 }
+// ANCHOR_END: attachment_key
 
 /// Everything the helpdesk does with tickets.
 #[derive(Clone)]
@@ -203,6 +205,7 @@ impl Tickets {
         Ok(changed.aggregate)
     }
 
+    // ANCHOR: escalate
     pub async fn escalate(&self, id: TicketId, cx: &Context) -> DomainResult<Loaded<Ticket>> {
         self.authorized(action::ESCALATE, id, cx).await?;
         let changed = self
@@ -212,6 +215,7 @@ impl Tickets {
             .await?;
         Ok(changed.aggregate)
     }
+    // ANCHOR_END: escalate
 
     pub async fn resolve(&self, id: TicketId, cx: &Context) -> DomainResult<Loaded<Ticket>> {
         self.authorized(action::RESOLVE, id, cx).await?;
@@ -223,6 +227,7 @@ impl Tickets {
         Ok(changed.aggregate)
     }
 
+    // ANCHOR: attach
     /// Keep `file` as `name` beside the ticket, replacing a file of that name.
     pub async fn attach(
         &self,
@@ -237,6 +242,7 @@ impl Tickets {
             .await?;
         Ok(())
     }
+    // ANCHOR_END: attach
 
     /// The file `name` attached to a ticket.
     pub async fn attachment(

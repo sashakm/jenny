@@ -536,6 +536,21 @@ pre {
     font-size: 0.85rem;
   }
 
+  // The caption the `code` component puts above a quoted region: the file it is from,
+  // linked on GitHub. It sits on the block below it.
+  .code-source {
+    margin: 1.25rem 0 0;
+    font-size: 0.85rem;
+
+    + pre {
+      margin-top: 0.35rem;
+    }
+
+    code {
+      overflow-wrap: anywhere;
+    }
+  }
+
   table {
     border-collapse: collapse;
     width: 100%;

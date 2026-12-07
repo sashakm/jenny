@@ -31,6 +31,7 @@ pub struct TicketEscalated {
     reason: EscalationReason,
 }
 
+// ANCHOR: handler
 /// The handler: the event's id, from its envelope, is what makes notifying idempotent.
 async fn notify(
     notifications: Notifications,
@@ -45,6 +46,7 @@ async fn notify(
         .escalated(id, TicketId::from_uuid(event.id), event.reason, &cx)
         .await
 }
+// ANCHOR_END: handler
 
 // ANCHOR: consumer
 /// The consumer of `<stream>.<namespace>.ticket.escalated` on `stream`.

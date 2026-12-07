@@ -8,6 +8,7 @@
 # way (JENNY__SERVER__ADDRESS=[::]:9000) or by a CLI flag (--address).
 service_name: helpdesk
 
+# ANCHOR: server
 server:
   address: "[::]:8000"
   # Health, readiness and status (and metrics, when jenny is built with
@@ -16,6 +17,7 @@ server:
   # the API's: their callers are its users.
   management:
     address: "[::]:8081"
+# ANCHOR_END: server
 
 telemetry:
   logs:
@@ -24,11 +26,14 @@ telemetry:
 # Each slot of the SLA task runs on one replica only: the one that takes its lease, a row
 # in `jenny_leases` (ADR-029). The ttl, in seconds, must exceed the clock skew between
 # replicas.
+# ANCHOR: lease
 tasks:
   lease:
     backend: postgres
     ttl: 30
+# ANCHOR_END: lease
 
+# ANCHOR: persistence
 persistence:
   postgres:
     # url: from JENNY__PERSISTENCE__POSTGRES__URL
@@ -38,7 +43,9 @@ persistence:
     # (ADR-016). A ticket is never saved without its event, nor an event sent for a
     # ticket that was not.
     outbox: true
+# ANCHOR_END: persistence
 
+# ANCHOR: messaging
 messaging:
   # The bus topics, `<namespace>.<event name>`, and so the JetStream subjects,
   # `<stream>.<namespace>.<event name>`.
@@ -52,10 +59,13 @@ messaging:
     max_deliver: 3
     backoff: [1, 5]
     dead_letter: HELPDESK.dead
+# ANCHOR_END: messaging
 
+# ANCHOR: objects
 objects:
   # url: from JENNY__OBJECTS__URL
   options: {}
+# ANCHOR_END: objects
 
 security:
   # Integrations' keys (ADR-023), minted by an operator with the service's own binary
@@ -73,6 +83,7 @@ security:
       refresh_interval: 30s
       max_staleness: 5m
   # ANCHOR_END: signed_keys
+  # ANCHOR: policies
   # Who may do what: policies/*.cedar, validated against the schema in strict mode, and
   # looked at again every `reload.interval`.
   policies:
@@ -83,7 +94,9 @@ security:
   scopes:
     refresh_interval: 10s    # other replicas' writes; this replica's apply at once
     max_staleness: 5m        # then nothing is allowed: 503 with Retry-After, readiness fails
+  # ANCHOR_END: policies
 
+# ANCHOR: applications
 applications:
   helpdesk:
     # The JetStream stream events go to, and the notifier reads from. jenny never
@@ -98,3 +111,4 @@ applications:
       issuer: [http://localhost:8180/realms/helpdesk]
       jwks_url: http://localhost:8180/realms/helpdesk/protocol/openid-connect/certs
       valid_audience: [helpdesk]
+# ANCHOR_END: applications

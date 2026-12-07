@@ -135,6 +135,7 @@ fn entity(scope: &str) -> Value {
     json!({ "__entity": { "type": SCOPE_KIND, "id": scope } })
 }
 
+// ANCHOR: authorize
 /// Ask Cedar whether the caller may `action` the `kind` `id` in `team`, and answer where
 /// the team is.
 pub async fn authorize(
@@ -150,6 +151,7 @@ pub async fn authorize(
         .await?;
     Ok(placement)
 }
+// ANCHOR_END: authorize
 
 /// [`authorize`] for what names a team in its path (opening, listing, registering an
 /// agent): it must be a team, which is said only once Cedar has allowed the request.

@@ -44,6 +44,7 @@ struct Backends {
     objects: String,
 }
 
+// ANCHOR: backends
 /// The backends to use, or `None` to skip.
 fn backends() -> Option<Backends> {
     let first = |names: [&str; 2]| names.into_iter().find_map(|name| std::env::var(name).ok());
@@ -75,6 +76,7 @@ fn backends() -> Option<Backends> {
     );
     None
 }
+// ANCHOR_END: backends
 
 /// The test's throwaway signing key for people's tokens: P-256, ES256.
 const PEOPLE_KEY: &[u8] = include_bytes!("../../docs/data/test-keys/p256.pem");
@@ -797,6 +799,7 @@ async fn the_helpdesk(
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "only the allowlist");
 
+    // ANCHOR: who_sees_what
     // --- who sees what: memberships, never paths -------------------------------------
     let ticket = format!("/api/tickets/{first}");
     assert_eq!(api.get(&alice, &ticket).await.0, StatusCode::OK, "her team");
@@ -833,6 +836,7 @@ async fn the_helpdesk(
         StatusCode::FORBIDDEN,
         "a scope that does not exist is no one's"
     );
+    // ANCHOR_END: who_sees_what
 
     // --- the conversation, and JSON Patch derived from GET and PUT -------------------
     let (status, commented) = api
@@ -1183,6 +1187,7 @@ async fn the_helpdesk(
         "only that key"
     );
 
+    // ANCHOR: dead_letter
     // --- a notification that keeps failing ends in the dead letters ------------------
     // A ticket whose stored document breaks a value object no longer loads: the
     // notifier fails, is retried after 1 s and 5 s, and the third failure is the last.
@@ -1231,6 +1236,7 @@ async fn the_helpdesk(
     assert!(header("dead-letter-reason").is_some());
     let payload: Value = serde_json::from_slice(&dead.payload).unwrap();
     assert_eq!(payload["id"], broken.as_str());
+    // ANCHOR_END: dead_letter
 
     one.stop().await;
     two.stop().await;

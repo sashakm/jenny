@@ -54,7 +54,9 @@ cargo jenny dev                    # the service and its Postgres and NATS, in c
 ## Where next
 
 - [Features](@/features/_index.md): what jenny does, area by area
-- [Tutorials](@/tutorials/_index.md): build a service step by step
+- Tutorials: [Your first service](@/tutorials/first-service.md), from `cargo jenny new`
+  in about fifteen minutes, and [A multi-tenant helpdesk](@/tutorials/helpdesk/_index.md),
+  on Postgres, NATS and object storage
 - [Configuration](@/configuration/_index.md): every key the runtime reads
 - [Coming](@/coming.md): the roadmap, not built yet
 - [API docs](https://docs.rs/jenny/latest/jenny/) on docs.rs

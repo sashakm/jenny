@@ -135,6 +135,7 @@ use domain::model::notification::Notification;
 use domain::model::ticket::Ticket;
 use domain::port::{AgentStore, NotificationStore, Scopes, TicketStore};
 
+// ANCHOR: queryable
 /// What a ticket listing may sort and filter on: each a field of the `jsonb` document.
 /// `team` is the use case's own filter; clients filter on it within their team only.
 const TICKET_QUERYABLE: [(&str, ValueKind); 6] = [
@@ -145,6 +146,7 @@ const TICKET_QUERYABLE: [(&str, ValueKind); 6] = [
     ("opened_at", ValueKind::Timestamp),
     ("sla_due_at", ValueKind::Timestamp),
 ];
+// ANCHOR_END: queryable
 
 /// What an agent listing may sort and filter on: each a column of `agents`.
 const AGENT_QUERYABLE: [(&str, ValueKind); 2] =
@@ -177,6 +179,7 @@ fn build(mut server: JennyServer) -> Result<(JennyServer, SlaEscalation)> {
         .app_section("helpdesk")
         .context("set applications.helpdesk, as examples/helpdesk/config.yaml does")?;
 
+    // ANCHOR: authentication
     // --- who is calling: people's JWTs, integrations' signed keys --------------------
     let keys = server
         .signed_keys()
@@ -188,6 +191,7 @@ fn build(mut server: JennyServer) -> Result<(JennyServer, SlaEscalation)> {
     );
     // Also what guards `/j/scopes` and `/j/keys`, which jenny serves once it is set.
     server.with_authenticator(authenticator.clone());
+    // ANCHOR_END: authentication
 
     // --- driven adapters ----------------------------------------------------------------
     // ANCHOR: stores
@@ -225,6 +229,7 @@ fn build(mut server: JennyServer) -> Result<(JennyServer, SlaEscalation)> {
     )?;
     // ANCHOR_END: stores
 
+    // ANCHOR: events
     // What use cases raise events through. With the outbox, a store keeps them with
     // the write, and the relay hands them to the bus; the gateway forwards every
     // `<namespace>.*` topic to the stream, as `<stream>.<namespace>.<event name>`.
@@ -237,6 +242,7 @@ fn build(mut server: JennyServer) -> Result<(JennyServer, SlaEscalation)> {
         config.events_stream.clone(),
         format!("{namespace}.*").as_str(),
     ))?;
+    // ANCHOR_END: events
     // From `security.policies`; already the server's authorizer, so the task and the
     // notifier are asked through it too.
     let authorizer: Arc<dyn Authorizer> = server

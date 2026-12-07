@@ -254,6 +254,7 @@ pub struct Comment {
 }
 
 // ANCHOR: aggregate
+// ANCHOR: ticket
 /// The aggregate.
 ///
 /// `scopes = team`: the events its changes raise say which scope it is in, so a feed
@@ -277,6 +278,7 @@ pub struct Ticket {
     sla_due_at: DateTime<Utc>,
     comments: Vec<Comment>,
 }
+// ANCHOR_END: ticket
 
 impl Ticket {
     /// Open a ticket in `team` at `now`, with the event that says so.
@@ -346,6 +348,7 @@ impl Ticket {
         self.escalate_for(EscalationReason::Agent)
     }
 
+    // ANCHOR: escalate_overdue_rule
     /// Escalate it because its first answer is overdue at `now`: still `open`, and past
     /// its `sla_due_at`.
     ///
@@ -363,6 +366,7 @@ impl Ticket {
         }
         self.escalate_for(EscalationReason::Sla)
     }
+    // ANCHOR_END: escalate_overdue_rule
 
     fn escalate_for(&mut self, reason: EscalationReason) -> DomainResult<TicketEscalated> {
         match self.status {

@@ -9,6 +9,11 @@
 # one source (docs/media/design.md), and this script copies the logo and favicon into
 # site/static/brand/ (git-ignored) before running Zola. The Pages workflow calls this
 # script, so it needs nothing but bash and zola. ZOLA names another binary.
+#
+# Zola reads no file outside site/, and the tutorials quote the examples rather than
+# copy them (site/README.md). So this script also copies examples/ into site/quoted/
+# (git-ignored), where the `code` component (site/templates/components/code.md) finds
+# them; a quoted file or region that is not there fails the build.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,6 +42,11 @@ mkdir -p "$brand"
 for file in jenny-logo.svg jenny-logo.ico; do
   cp "$root/docs/media/Logo/$file" "$brand/$file"
 done
+
+quoted="$site/quoted"
+rm -rf "$quoted"  # generated: a copy of examples/, so nothing stale is ever quoted
+mkdir -p "$quoted"
+cp -R "$root/examples" "$quoted/examples"
 
 cd "$site"
 exec "$zola" "$command" "$@"

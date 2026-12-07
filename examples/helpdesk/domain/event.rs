@@ -48,6 +48,7 @@ pub struct TicketCommented {
     pub author: String,
 }
 
+// ANCHOR: escalated
 /// A ticket went to someone more senior. Published as `ticket.escalated`; the
 /// notification consumer (`adapter/inbound/events.rs`) reads it back from JetStream.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, DomainEvent)]
@@ -58,6 +59,7 @@ pub struct TicketEscalated {
     pub priority: Priority,
     pub reason: EscalationReason,
 }
+// ANCHOR_END: escalated
 
 /// A ticket was resolved. Published as `ticket.resolved`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, DomainEvent)]
