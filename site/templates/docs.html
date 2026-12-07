@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{#- A page with the documentation sidebar: every features page, then the other sections. -#}
+{% block body_class %}docs{% endblock body_class %}
+
+{% block main %}
+{% set features = get_section(path="features/_index.md") %}
+<div class="docs__layout">
+  <nav class="sidebar" aria-label="Documentation">
+    <p class="sidebar__title"><a href="{{ features.permalink }}">Features</a></p>
+    <ul>
+      {% for p in features.pages %}
+      <li{% if current_path == p.path %} class="active" aria-current="page"{% endif %}><a href="{{ p.permalink }}">{{ p.title }}</a></li>
+      {% endfor %}
+    </ul>
+    <p class="sidebar__title">Guides</p>
+    <ul>
+      <li{% if current_path == "/tutorials/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/tutorials/_index.md') }}">Tutorials</a></li>
+      <li{% if current_path == "/configuration/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/configuration/_index.md') }}">Configuration</a></li>
+      <li{% if current_path == "/coming/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/coming.md') }}">Coming</a></li>
+    </ul>
+    <p class="sidebar__title">Reference</p>
+    <ul>
+      <li><a href="{{ config.extra.docs_rs }}">API docs (docs.rs)</a></li>
+      <li><a href="{{ config.extra.repository }}/tree/main/docs/adr">Architecture decisions</a></li>
+      <li><a href="{{ config.extra.repository }}/tree/main/examples">Examples</a></li>
+    </ul>
+  </nav>
+  <article class="prose">
+    {% block article %}{% endblock article %}
+  </article>
+</div>
+{% endblock main %}

@@ -1,0 +1,732 @@
+// jenny's own theme. The brand is docs/media/design.md: Jenny Lilac and Cog Blue are for
+// the logo, accents, borders and fills behind dark text, never for text. Text is a dark
+// neutral on light backgrounds (16.6 : 1) and a light one in dark mode (14.6 : 1).
+// Fonts: design.md has not decided them yet, so the system's own stacks.
+
+:root {
+  // The brand colours, exactly as design.md gives them.
+  --jenny-lilac: #dbbade;
+  --jenny-cog-blue: #b3d4f0;
+
+  // Neutrals: chosen here, not in design.md. Each text colour is >= 7 : 1 on its
+  // background.
+  --ink: #1b1f23; // always the text on a brand-coloured fill, in both modes
+  --bg: #ffffff;
+  --surface: #f6f7f9;
+  --text: #1b1f23; // 16.6 : 1 on --bg
+  --muted: #4a5260; // 7.9 : 1 on --bg, 7.4 : 1 on --surface
+  --link: #5a2d61; // a dark lilac hue for links, 10.6 : 1 on --bg
+  --rule: #dde1e6;
+  --ring-middle: #eef1f4;
+
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-code: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --measure: 46rem;
+  --radius: 6px;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16191d;
+    --surface: #1f242a;
+    --text: #e8eaed; // 14.6 : 1 on --bg
+    --muted: #b4bac3; // 9.0 : 1 on --bg, 8.0 : 1 on --surface
+    --link: #f1e4f2; // 14.4 : 1 on --bg
+    --rule: #333a42;
+    --ring-middle: #e9ecef;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+}
+
+a {
+  color: var(--link);
+  text-decoration-color: var(--jenny-lilac);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+a:hover,
+a:focus-visible {
+  text-decoration-color: var(--jenny-cog-blue);
+}
+
+:focus-visible {
+  outline: 3px solid var(--jenny-cog-blue);
+  outline-offset: 2px;
+}
+
+img,
+svg {
+  max-width: 100%;
+  height: auto;
+}
+
+code,
+kbd,
+pre {
+  font-family: var(--font-code);
+  font-size: 0.9em;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.skip {
+  position: absolute;
+  left: -999px;
+  top: 0.5rem;
+  background: var(--jenny-lilac);
+  color: var(--ink);
+  padding: 0.4rem 0.8rem;
+  border-radius: var(--radius);
+  z-index: 10;
+
+  &:focus {
+    left: 0.5rem;
+  }
+}
+
+// Header -----------------------------------------------------------------------------
+
+.masthead {
+  background: var(--bg);
+  border-bottom: 3px solid var(--jenny-cog-blue);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.masthead__inner {
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 0.6rem 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.5rem;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--text);
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 1.3rem;
+  letter-spacing: 0.01em;
+
+  img {
+    width: 36px;
+    height: auto;
+  }
+}
+
+.topnav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.1rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.topnav a {
+  color: var(--text);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  padding-bottom: 2px;
+
+  &:hover,
+  &:focus-visible {
+    border-bottom-color: var(--jenny-lilac);
+  }
+}
+
+.search {
+  margin-left: auto;
+  position: relative;
+
+  input {
+    font: inherit;
+    font-size: 0.95rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 0.3rem 0.6rem;
+    width: 13rem;
+
+    &:focus {
+      border-color: var(--jenny-cog-blue);
+    }
+  }
+}
+
+.search__results {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.4rem);
+  width: min(26rem, 90vw);
+  max-height: 70vh;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-top: 3px solid var(--jenny-lilac);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+
+  li {
+    padding: 0.5rem 0.9rem;
+    border-bottom: 1px solid var(--rule);
+
+    &:last-child {
+      border-bottom: 0;
+    }
+  }
+
+  a {
+    font-weight: 600;
+  }
+
+  p {
+    margin: 0.2rem 0 0;
+    font-size: 0.875rem;
+    color: var(--muted);
+  }
+}
+
+// Footer -----------------------------------------------------------------------------
+
+.footer {
+  border-top: 3px solid var(--jenny-lilac);
+  margin-top: 4rem;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.footer__inner {
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 1.25rem;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+
+  p {
+    margin: 0;
+  }
+}
+
+// Landing page -----------------------------------------------------------------------
+
+.hero {
+  border-bottom: 1px solid var(--rule);
+}
+
+.hero__inner {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 3.5rem 1.25rem 3rem;
+  display: flex;
+  align-items: center;
+  gap: 2.5rem;
+
+  h1 {
+    font-size: clamp(2.6rem, 6vw, 3.6rem);
+    margin: 0;
+    line-height: 1.1;
+  }
+}
+
+.hero__logo {
+  flex: 0 0 auto;
+  width: clamp(110px, 18vw, 173px);
+}
+
+.hero__tagline {
+  font-size: 1.25rem;
+  max-width: 38rem;
+  margin: 0.75rem 0 1.5rem;
+}
+
+.hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.button {
+  display: inline-block;
+  padding: 0.55rem 1.1rem;
+  border-radius: var(--radius);
+  background: var(--jenny-lilac);
+  border: 2px solid var(--jenny-lilac);
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--jenny-cog-blue);
+    border-color: var(--jenny-cog-blue);
+  }
+}
+
+.button--quiet {
+  background: transparent;
+  color: var(--text);
+
+  &:hover,
+  &:focus-visible {
+    background: var(--jenny-cog-blue);
+    color: var(--ink);
+  }
+}
+
+.rule {
+  background: var(--surface);
+  border-bottom: 1px solid var(--rule);
+}
+
+.rule__inner {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 2.5rem 1.25rem;
+}
+
+.rings {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 2rem;
+
+  svg {
+    width: 100%;
+  }
+
+  figcaption {
+    font-size: 1.1rem;
+
+    strong {
+      display: block;
+      font-size: 1.35rem;
+      margin-bottom: 0.5rem;
+    }
+  }
+}
+
+// The rings are brand-coloured fills, so their text is always --ink, in both modes.
+.rings__adapters {
+  fill: var(--jenny-cog-blue);
+}
+
+.rings__application {
+  fill: var(--ring-middle);
+}
+
+.rings__domain {
+  fill: var(--jenny-lilac);
+}
+
+.rings__label,
+.rings__note,
+.rings__small {
+  fill: var(--ink);
+  text-anchor: middle;
+  font-family: var(--font-body);
+}
+
+.rings__label {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.rings__note {
+  font-size: 13px;
+  font-style: italic;
+}
+
+.rings__small {
+  font-size: 12px;
+}
+
+.rings__arrows line {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.rings__head {
+  fill: var(--ink);
+}
+
+.home__content {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 1rem 1.25rem 0;
+}
+
+.home__content h2#where-next + ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+  margin: 1rem 0;
+
+  li {
+    border: 1px solid var(--rule);
+    border-left: 4px solid var(--jenny-cog-blue);
+    border-radius: var(--radius);
+    padding: 0.7rem 0.9rem;
+    margin: 0;
+  }
+
+  li:nth-child(odd) {
+    border-left-color: var(--jenny-lilac);
+  }
+}
+
+// Documentation layout ---------------------------------------------------------------
+
+.docs__layout {
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 0;
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 2.5rem;
+}
+
+.sidebar {
+  font-size: 0.95rem;
+  align-self: start;
+  position: sticky;
+  top: 5rem;
+  max-height: calc(100vh - 6rem);
+  overflow-y: auto;
+  border-right: 2px solid var(--jenny-lilac);
+  padding-right: 1rem;
+
+  ul {
+    list-style: none;
+    margin: 0 0 1.25rem;
+    padding: 0;
+  }
+
+  li a {
+    display: block;
+    padding: 0.2rem 0.6rem;
+    border-radius: var(--radius);
+    color: var(--text);
+    text-decoration: none;
+
+    &:hover,
+    &:focus-visible {
+      background: var(--surface);
+    }
+  }
+
+  li.active a {
+    background: var(--jenny-lilac);
+    color: var(--ink);
+    font-weight: 600;
+  }
+}
+
+.sidebar__title {
+  margin: 0 0 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+}
+
+// Prose ------------------------------------------------------------------------------
+
+.prose {
+  min-width: 0;
+  max-width: var(--measure);
+
+  h1 {
+    font-size: 2.2rem;
+    line-height: 1.2;
+    margin: 0 0 0.5rem;
+  }
+
+  h2 {
+    font-size: 1.45rem;
+    margin: 2.25rem 0 0.6rem;
+    padding-bottom: 0.25rem;
+    border-bottom: 2px solid var(--jenny-cog-blue);
+  }
+
+  h3 {
+    font-size: 1.15rem;
+    margin: 1.75rem 0 0.4rem;
+  }
+
+  .zola-anchor {
+    margin-left: 0.4rem;
+    color: var(--muted);
+    text-decoration: none;
+    opacity: 0;
+  }
+
+  h2:hover .zola-anchor,
+  h3:hover .zola-anchor,
+  .zola-anchor:focus-visible {
+    opacity: 1;
+  }
+
+  :not(pre) > code {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 0.05em 0.3em;
+    overflow-wrap: anywhere;
+  }
+
+  pre {
+    padding: 0.9rem 1rem;
+    border-radius: var(--radius);
+    border: 1px solid var(--rule);
+    border-left: 4px solid var(--jenny-lilac);
+    overflow-x: auto;
+    line-height: 1.45;
+    font-size: 0.85rem;
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    display: block;
+    overflow-x: auto;
+    font-size: 0.95rem;
+  }
+
+  th,
+  td {
+    text-align: left;
+    padding: 0.4rem 0.6rem;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+
+  th {
+    border-bottom: 2px solid var(--jenny-cog-blue);
+  }
+
+  blockquote {
+    margin: 1.25rem 0;
+    padding: 0.5rem 1rem;
+    border-left: 4px solid var(--jenny-cog-blue);
+    background: var(--surface);
+    border-radius: 0 var(--radius) var(--radius) 0;
+  }
+
+  .markdown-alert-note,
+  .markdown-alert-tip,
+  .markdown-alert-important,
+  .markdown-alert-warning,
+  .markdown-alert-caution {
+    border-left-color: var(--jenny-lilac);
+  }
+}
+
+.prose--narrow {
+  margin: 3rem auto;
+  padding: 0 1.25rem;
+}
+
+.lede {
+  font-size: 1.2rem;
+  color: var(--muted);
+  margin-top: 0;
+}
+
+// "Go deeper" lists at the end of a features page.
+.prose h2#go-deeper + ul {
+  list-style: none;
+  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+
+.cards {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 0.9rem;
+  margin: 1.5rem 0;
+}
+
+.card {
+  border: 1px solid var(--rule);
+  border-top: 4px solid var(--jenny-cog-blue);
+  border-radius: var(--radius);
+  padding: 0.8rem 1rem;
+
+  &:nth-child(odd) {
+    border-top-color: var(--jenny-lilac);
+  }
+
+  p {
+    margin: 0.3rem 0 0;
+    font-size: 0.93rem;
+    color: var(--muted);
+  }
+}
+
+.status {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: var(--jenny-cog-blue);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 0.05rem 0.55rem;
+  vertical-align: middle;
+}
+
+.pager {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 3rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+}
+
+.pager__next {
+  margin-left: auto;
+  text-align: right;
+}
+
+// Code highlighting (giallo): its required rules, from Zola's documentation.
+.giallo-l {
+  display: inline-block;
+  min-height: 1lh;
+  width: 100%;
+}
+
+.giallo-ln {
+  display: inline-block;
+  user-select: none;
+  margin-right: 0.4em;
+  padding: 0.4em;
+  min-width: 3ch;
+  text-align: right;
+  opacity: 0.8;
+}
+
+// Small screens ----------------------------------------------------------------------
+
+@media (max-width: 860px) {
+  .docs__layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    padding-top: 1rem;
+  }
+
+  .sidebar {
+    position: static;
+    max-height: none;
+    border-right: 0;
+    border-bottom: 2px solid var(--jenny-lilac);
+    padding: 0 0 0.75rem;
+
+    ul {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem;
+      margin-bottom: 0.75rem;
+    }
+
+    li a {
+      border: 1px solid var(--rule);
+      padding: 0.1rem 0.5rem;
+    }
+  }
+
+  .rings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  body {
+    font-size: 1rem;
+  }
+
+  .masthead {
+    position: static;
+  }
+
+  .search {
+    margin-left: 0;
+    width: 100%;
+
+    input {
+      width: 100%;
+    }
+  }
+
+  .search__results {
+    left: 0;
+    right: auto;
+    width: 100%;
+  }
+
+  .hero__inner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1.25rem;
+    padding-top: 2rem;
+  }
+
+  .prose h1 {
+    font-size: 1.8rem;
+  }
+}

@@ -1,0 +1,20 @@
+{% extends "docs.html" %}
+
+{% block title %}{{ section.title }} | {{ config.title }}{% endblock title %}
+{% block description %}{{ section.description | default(value=config.description) }}{% endblock description %}
+
+{% block article %}
+<h1>{{ section.title }}</h1>
+{% if section.description %}<p class="lede">{{ section.description }}</p>{% endif %}
+{{ section.content | safe }}
+{% if section.pages %}
+<ul class="cards">
+  {% for p in section.pages %}
+  <li class="card">
+    <a href="{{ p.permalink }}"><strong>{{ p.title }}</strong></a>
+    {% if p.description %}<p>{{ p.description }}</p>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock article %}

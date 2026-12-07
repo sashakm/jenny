@@ -2,3 +2,5 @@
 .*swp
 /target
 coverage.xml
+/site/public
+/site/static/brand

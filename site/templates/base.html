@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{% block title %}{{ config.title }}: {{ config.description }}{% endblock title %}</title>
+  <meta name="description" content="{% block description %}{{ config.description }}{% endblock description %}">
+  <link rel="icon" href="{{ get_url(path='brand/jenny-logo.ico') }}" sizes="16x16 32x32 48x48 64x64 128x128 256x256">
+  <link rel="icon" href="{{ get_url(path='brand/jenny-logo.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ get_url(path='site.css') }}">
+</head>
+<body class="{% block body_class %}{% endblock body_class %}">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="masthead__inner">
+      <a class="brand" href="{{ get_url(path='@/_index.md') }}">
+        <img src="{{ get_url(path='brand/jenny-logo.svg') }}" alt="" width="36" height="41">
+        <span>jenny</span>
+      </a>
+      <nav class="topnav" aria-label="Site">
+        <ul>
+          <li><a href="{{ get_url(path='@/features/_index.md') }}">Features</a></li>
+          <li><a href="{{ get_url(path='@/tutorials/_index.md') }}">Tutorials</a></li>
+          <li><a href="{{ get_url(path='@/configuration/_index.md') }}">Configuration</a></li>
+          <li><a href="{{ get_url(path='@/coming.md') }}">Coming</a></li>
+          <li><a href="{{ config.extra.docs_rs }}">API docs</a></li>
+          <li><a href="{{ config.extra.repository }}">GitHub</a></li>
+        </ul>
+      </nav>
+      <div class="search" role="search">
+        <label class="visually-hidden" for="search">Search the site</label>
+        <input id="search" type="search" placeholder="Search" autocomplete="off">
+        <ul class="search__results" id="search-results" hidden></ul>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    {% block main %}{% endblock main %}
+  </main>
+
+  <footer class="footer">
+    <div class="footer__inner">
+      <img src="{{ get_url(path='brand/jenny-logo.svg') }}" alt="" width="28" height="32">
+      <p>
+        jenny is licensed under MIT or Apache-2.0.
+        This site describes <code>main</code>, not a released version.
+        <a href="{{ config.extra.repository }}/tree/main/site">Edit it on GitHub</a>.
+      </p>
+    </div>
+  </footer>
+
+  <script src="{{ get_url(path='elasticlunr.min.js') }}" defer></script>
+  <script src="{{ get_url(path='search_index.en.js') }}" defer></script>
+  <script src="{{ get_url(path='search.js') }}" defer></script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+# The jenny website (https://sashakm.github.io/jenny/). Build it with `just site`;
+# site/README.md says how it is laid out and what belongs on it.
+base_url = "https://sashakm.github.io/jenny"
+title = "jenny"
+description = "A pragmatic hexagonal webservice framework for Rust."
+default_language = "en"
+compile_sass = true
+build_search_index = true
+generate_feeds = false
+
+[markdown]
+smart_punctuation = false
+insert_anchor_links = "right"
+external_links_target_blank = false
+github_alerts = true
+
+[markdown.highlighting]
+# A fence naming a language giallo does not know fails the build. Cedar has no
+# grammar: write its policies as `text`.
+error_on_missing_language = true
+light_theme = "github-light"
+dark_theme = "github-dark"
+style = "inline"
+
+[link_checker]
+internal_level = "error"
+external_level = "error"
+skip_prefixes = [
+  # The crates are not on crates.io until the first release, so docs.rs answers 404
+  # for every jenny page until then. Item paths are checked against `cargo doc`
+  # instead (site/README.md). Remove this entry once jenny is published.
+  "https://docs.rs/jenny",
+  "https://docs.rs/cargo-jenny",
+]
+# GitHub gives a README's headings their ids (`user-content-…`) in the browser, so the
+# anchors a link to one names are not in the HTML the checker fetches.
+skip_anchor_prefixes = ["https://github.com/"]
+
+[search]
+include_title = true
+include_description = true
+include_content = true
+truncate_content_length = 2000
+index_format = "elasticlunr_javascript"
+
+[extra]
+repository = "https://github.com/sashakm/jenny"
+docs_rs = "https://docs.rs/jenny/latest/jenny/"

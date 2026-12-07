@@ -1194,3 +1194,19 @@ test-identity:
   done
   JENNY_TEST_KEYCLOAK_ISSUER="$issuer" \
       cargo test -p jenny --features server,security --example identity
+
+# The website in site/ (Zola; site/README.md). scripts/build-site.sh copies the logo
+# and favicon from docs/media/Logo first, and is what the Pages workflow runs.
+[doc('build the website into site/public (zola)')]
+site *args:
+  scripts/build-site.sh build {{args}}
+
+[doc('serve the website locally, rebuilding on changes (zola)')]
+site-serve *args:
+  scripts/build-site.sh serve {{args}}
+
+# Internal and external links. Where a proxy blocks outbound requests (the sandbox),
+# `just site-check --skip-external-links` checks the internal ones only; CI never skips.
+[doc('check the website: build it and check its internal and external links (zola)')]
+site-check *args:
+  scripts/build-site.sh check {{args}}
