@@ -1,0 +1,23 @@
+# Configuration for the `file-drop` example: a shared drop folder in an S3 bucket.
+#
+# The bucket is not here: set JENNY__OBJECTS__URL=s3://<bucket>[/<prefix>], with the
+# standard AWS_* variables for the endpoint and credentials (or the role's, on AWS).
+# Any other value can be overridden the same way (JENNY__SERVER__ADDRESS=[::]:9000) or
+# by a CLI flag (--address).
+service_name: file-drop
+
+server:
+  address: "[::]:8000"
+
+objects:
+  # url: from JENNY__OBJECTS__URL
+  options:
+    # Uploads with `If-None-Match: *` or `If-Match` are written only if the condition
+    # holds, decided by the server with the write. jenny leaves this off for S3 until a
+    # service turns it on, because a server that ignored the headers would overwrite
+    # without anyone noticing: set it only for one that honours them (AWS S3 does).
+    conditional_put: etag
+
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }

@@ -1022,6 +1022,10 @@ test-nats:
       cargo test -p jenny --features server,messaging,security,grpc,streams,websocket --example kitchen-sink -- \
       a_scoped_key only_declared_and_verified a_user_sets_their_profile a_scopes_members a_delegate_links \
       a_grpc_method a_writer_follows
+  # The feature-flags example: its flags in a bucket of the test's own namespace, one
+  # test with two replicas on it.
+  JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" \
+      cargo test -p jenny --features server,messaging --example feature-flags
 
 # The graph tests read `JENNY_TEST_AGE_URL` and skip without it (fail, under CI). This
 # gives them one, twice: Postgres 18 with Apache AGE preloaded, as the image ships it,
@@ -1110,3 +1114,7 @@ test-objects:
   # The example's end-to-end suite, with its attachments in the bucket.
   JENNY__OBJECTS__URL="$JENNY_TEST_S3_URL/example-$$" \
       cargo test -p jenny --features server,objects --example kitchen-sink
+  # The file-drop example: its files under a prefix of the test's own, written
+  # conditionally (`conditional_put: etag`, from its config.yaml).
+  JENNY__OBJECTS__URL="$JENNY_TEST_S3_URL/file-drop-$$" \
+      cargo test -p jenny --features server,objects --example file-drop
