@@ -1026,6 +1026,9 @@ test-nats:
   # test with two replicas on it.
   JENNY__MESSAGING__NATS__URL="$JENNY_TEST_NATS_URL" \
       cargo test -p jenny --features server,messaging --example feature-flags
+  # The streaming example: two replicas on the TLS NATS (its stream source needs a NATS
+  # that requires authentication), a namespace and a JetStream stream per test.
+  cargo test -p jenny --features server,messaging,streams,websocket,security,grpc --example streaming
 
 # The graph tests read `JENNY_TEST_AGE_URL` and skip without it (fail, under CI). This
 # gives them one, twice: Postgres 18 with Apache AGE preloaded, as the image ships it,
