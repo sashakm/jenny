@@ -144,6 +144,12 @@ required-features = ["server", "objects"]
 test = true
 
 [[example]]
+name = "follows"
+path = "../../examples/follows/main.rs"
+required-features = ["server", "graph"]
+test = true
+
+[[example]]
 name = "tasks"
 path = "../../examples/tasks/main.rs"
 
