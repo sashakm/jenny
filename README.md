@@ -2,6 +2,16 @@
 
 A pragmatic hexagonal webservice framework for Rust.
 
+[![CI](https://github.com/sashakm/jenny/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sashakm/jenny/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/sashakm/jenny/graph/badge.svg?branch=main)](https://codecov.io/gh/sashakm/jenny)
+[![crates.io](https://img.shields.io/crates/v/jenny.svg)](https://crates.io/crates/jenny)
+[![docs.rs](https://img.shields.io/docsrs/jenny)](https://docs.rs/jenny)
+[![dependency status](https://deps.rs/repo/github/sashakm/jenny/status.svg)](https://deps.rs/repo/github/sashakm/jenny)
+[![MSRV](https://img.shields.io/badge/MSRV-1.94-blue.svg)](https://github.com/sashakm/jenny/blob/main/Cargo.toml)
+[![downloads](https://img.shields.io/crates/d/jenny.svg)](https://crates.io/crates/jenny)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
 ## The one rule
 
 **Dependencies point inward.** The domain depends on nothing external. Infrastructure
