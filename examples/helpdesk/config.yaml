@@ -1,0 +1,100 @@
+# Configuration for the `helpdesk` example: a multi-tenant support-ticket service on
+# Postgres, NATS JetStream and object storage. Paths are relative to the directory
+# `cargo run` starts in, the repository's root.
+#
+# The backends' URLs carry credentials or differ per machine, so they are not here: set
+# JENNY__PERSISTENCE__POSTGRES__URL, JENNY__MESSAGING__NATS__URL and JENNY__OBJECTS__URL
+# (with the standard AWS_* variables for S3). Any other value can be overridden the same
+# way (JENNY__SERVER__ADDRESS=[::]:9000) or by a CLI flag (--address).
+service_name: helpdesk
+
+server:
+  address: "[::]:8000"
+  # Health, readiness and status (and metrics, when jenny is built with
+  # `telemetry-prometheus`) on a port of their own, for the platform's probes and
+  # scrapers, never exposed with the API (ADR-020). `/j/scopes` and `/j/keys` stay on
+  # the API's: their callers are its users.
+  management:
+    address: "[::]:8081"
+
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }
+
+# Each slot of the SLA task runs on one replica only: the one that takes its lease, a row
+# in `jenny_leases` (ADR-029). The ttl, in seconds, must exceed the clock skew between
+# replicas.
+tasks:
+  lease:
+    backend: postgres
+    ttl: 30
+
+persistence:
+  postgres:
+    # url: from JENNY__PERSISTENCE__POSTGRES__URL
+    max_connections: 10
+    # Events raised with a write are committed with it, in `jenny_outbox`, and a relay
+    # forwards them to the bus, from where the gateway forwards them to JetStream
+    # (ADR-016). A ticket is never saved without its event, nor an event sent for a
+    # ticket that was not.
+    outbox: true
+
+messaging:
+  # The bus topics, `<namespace>.<event name>`, and so the JetStream subjects,
+  # `<stream>.<namespace>.<event name>`.
+  namespace: helpdesk
+  nats:
+    # url: from JENNY__MESSAGING__NATS__URL
+    refresh_interval: 30
+  # How the notifier's failures are handled (ADR-006): retried after 1 s, then 5 s; the
+  # third failure ends the message in the dead letters, a subject the stream captures.
+  inbound:
+    max_deliver: 3
+    backoff: [1, 5]
+    dead_letter: HELPDESK.dead
+
+objects:
+  # url: from JENNY__OBJECTS__URL
+  options: {}
+
+security:
+  # Integrations' keys (ADR-023), minted by an operator with the service's own binary
+  # (`helpdesk keys mint`, see main.rs) and verified without a lookup. The key below is a
+  # throwaway test key; in a deployment the PEM is a mounted secret.
+  # ANCHOR: signed_keys
+  signed_keys:
+    max_ttl: 90d
+    keys:
+      - kid: example-1
+        path: docs/data/test-keys/ed25519.pem
+    # Revoked keys' ids in `jenny_revoked_keys`, re-read by every replica.
+    revocation:
+      store: postgres
+      refresh_interval: 30s
+      max_staleness: 5m
+  # ANCHOR_END: signed_keys
+  # Who may do what: policies/*.cedar, validated against the schema in strict mode, and
+  # looked at again every `reload.interval`.
+  policies:
+    files: [examples/helpdesk/policies/]
+    schema: examples/helpdesk/policies/schema.cedarschema
+    reload: { interval: 10s }
+  # Tenants, teams and memberships, stored in Postgres beside the tickets (main.rs).
+  scopes:
+    refresh_interval: 10s    # other replicas' writes; this replica's apply at once
+    max_staleness: 5m        # then nothing is allowed: 503 with Retry-After, readiness fails
+
+applications:
+  helpdesk:
+    # The JetStream stream events go to, and the notifier reads from. jenny never
+    # creates streams: an operator makes it, capturing `HELPDESK.>` (main.rs).
+    events_stream: HELPDESK
+    # When the SLA task looks for overdue tickets: every minute (seven-field cron,
+    # seconds first).
+    sla_schedule: "0 * * * * * *"
+    # People's tokens: access tokens the identity provider signed for this service,
+    # verified against its published keys (jenny-security's OidcConfig).
+    authentication:
+      issuer: [http://localhost:8180/realms/helpdesk]
+      jwks_url: http://localhost:8180/realms/helpdesk/protocol/openid-connect/certs
+      valid_audience: [helpdesk]

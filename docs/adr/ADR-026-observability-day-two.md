@@ -115,6 +115,7 @@ containing `123`.
 | `jenny.task.last_success` | `s` | gauge | `task` | Unix seconds of the last run that succeeded |
 | `jenny.task.skipped` | `{run}` | counter | `task`, `reason` | `overlap`, the previous run is still going; `lease_held`, another replica holds the slot's lease (ADR-029) |
 | `jenny.build.info` | `{build}` | gauge | `service.version`, `jenny.version` | the service identity and the framework's version |
+| `helpdesk.tickets.opened` (`examples/helpdesk`) | `{ticket}` | counter | `priority` | a service's own metric, as an example: `low`, `normal`, `high` or `urgent`, the example's `Priority` enum; recorded by the use case once the ticket and its event are committed |
 
 Where they come from:
 
