@@ -7,12 +7,20 @@
 <h1>{{ section.title }}</h1>
 {% if section.description %}<p class="lede">{{ section.description }}</p>{% endif %}
 {{ section.content | safe }}
-{% if section.pages %}
+{#- A section's pages, then its subsections (the helpdesk tutorial is one), by weight. -#}
+{% if section.pages or section.subsections %}
 <ul class="cards">
   {% for p in section.pages %}
   <li class="card">
     <a href="{{ p.permalink }}"><strong>{{ p.title }}</strong></a>
     {% if p.description %}<p>{{ p.description }}</p>{% endif %}
+  </li>
+  {% endfor %}
+  {% for path in section.subsections %}
+  {% set sub = get_section(path=path) %}
+  <li class="card">
+    <a href="{{ sub.permalink }}"><strong>{{ sub.title }}</strong></a>
+    {% if sub.description %}<p>{{ sub.description }}</p>{% endif %}
   </li>
   {% endfor %}
 </ul>

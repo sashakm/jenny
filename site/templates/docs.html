@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{#- A page with the documentation sidebar: every features page, then the other sections. -#}
+{#- A page with the documentation sidebar: every features page, the tutorials, then the other sections. -#}
 {% block body_class %}docs{% endblock body_class %}
 
 {% block main %}
@@ -13,9 +13,17 @@
       <li{% if current_path == p.path %} class="active" aria-current="page"{% endif %}><a href="{{ p.permalink }}">{{ p.title }}</a></li>
       {% endfor %}
     </ul>
+    {% set tutorials = get_section(path="tutorials/_index.md") %}
+    {% set helpdesk = get_section(path="tutorials/helpdesk/_index.md") %}
+    <p class="sidebar__title"><a href="{{ tutorials.permalink }}">Tutorials</a></p>
+    <ul>
+      {% for p in tutorials.pages %}
+      <li{% if current_path == p.path %} class="active" aria-current="page"{% endif %}><a href="{{ p.permalink }}">{{ p.title }}</a></li>
+      {% endfor %}
+      <li{% if current_path is starting_with(pat=helpdesk.path) %} class="active"{% if current_path == helpdesk.path %} aria-current="page"{% endif %}{% endif %}><a href="{{ helpdesk.permalink }}">{{ helpdesk.title }}</a></li>
+    </ul>
     <p class="sidebar__title">Guides</p>
     <ul>
-      <li{% if current_path == "/tutorials/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/tutorials/_index.md') }}">Tutorials</a></li>
       <li{% if current_path == "/configuration/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/configuration/_index.md') }}">Configuration</a></li>
       <li{% if current_path == "/coming/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/coming.md') }}">Coming</a></li>
     </ul>
