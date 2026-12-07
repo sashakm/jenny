@@ -29,7 +29,7 @@
 //! grpcurl -plaintext localhost:8000 list
 //! grpcurl -plaintext -d '{"title": "Shopping"}' localhost:8000 notes.v1.Notes/Create
 //! grpcurl -plaintext -d '{"filter": ["title:contains:Shop"]}' localhost:8000 notes.v1.Notes/List
-//! # with `security` and `streams`, as the `$WRITER` key minted in main.rs's streams
+//! # with `security` and `streams`, as the `$WRITER` key minted in README.md's streams
 //! # section: a note's events, and its patches from version 1 on
 //! grpcurl -plaintext -H "authorization: ApiKey $WRITER" -d "{\"resource\": \"$ID\"}" \
 //!   localhost:8000 notes.v1.Notes/WatchEvents

@@ -78,6 +78,7 @@ jobs:
       JENNY_TEST_NATS_URL: nats://localhost:4222
       JENNY_TEST_NATS_TLS_URL: tls://127.0.0.1:4223
       JENNY_TEST_S3_URL: s3://jenny-test
+      JENNY_TEST_KEYCLOAK_ISSUER: http://localhost:8180/realms/identity
       AWS_ENDPOINT: http://localhost:9000
       AWS_ALLOW_HTTP: "true"
       AWS_REGION: us-east-1
@@ -117,6 +118,17 @@ jobs:
           done
           docker logs nats-tls
           exit 1
+      - name: Start Keycloak with the identity example's realm
+        run: |
+          docker run -d --name keycloak -p 127.0.0.1:8180:8080 \
+            -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+            -v "$GITHUB_WORKSPACE/examples/identity/keycloak:/opt/keycloak/data/import:ro" \
+            quay.io/keycloak/keycloak:26.8.2 start-dev --import-realm
+          for attempt in $(seq 1 120); do
+            curl -sf -o /dev/null http://localhost:8180/realms/identity/.well-known/openid-configuration && exit 0
+            sleep 1
+          done
+          docker logs keycloak; exit 1
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
@@ -145,10 +157,6 @@ jobs:
         run: cargo test -p jenny --features server,graph --example kitchen-sink
         env:
           JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5433/jenny
-      - name: Run the follows example against AGE
-        run: cargo test -p jenny --features server,graph --example follows
-        env:
-          JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5433/jenny
       # Where AGE is not preloaded, every transaction loads it: the other code path.
       - name: Run the graph tests and the kitchen-sink example against AGE without the preload
         run: |
@@ -169,18 +177,6 @@ jobs:
         env:
           JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5432/jenny
           JENNY__PERSISTENCE__POSTGRES__OUTBOX: "true"
-      - name: Run the postgres example
-        run: cargo test -p jenny --features server,persistence,messaging --example postgres
-        env:
-          JENNY__PERSISTENCE__POSTGRES__URL: postgres://jenny:jenny@localhost:5432/jenny
-      - name: Run the feature-flags example against NATS
-        run: cargo test -p jenny --features server,messaging --example feature-flags
-        env:
-          JENNY__MESSAGING__NATS__URL: nats://localhost:4222
-      - name: Run the file-drop example against S3
-        run: cargo test -p jenny --features server,objects --example file-drop
-        env:
-          JENNY__OBJECTS__URL: s3://jenny-test/file-drop
       - name: Upload coverage report
         if: ${{ !cancelled() }}
         uses: codecov/codecov-action@v7

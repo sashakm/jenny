@@ -1,6 +1,9 @@
 //! Standalone task scheduling. When your application runs inside the jenny
 //! server runtime, prefer `JennyServer::schedule` — the server then drives the
 //! scheduler alongside the HTTP host, and runs every task as `System[<service>/tasks]`.
+//!
+//! How to run it: `examples/tasks/README.md`.
+
 use jenny::Principal;
 use jenny::port::Context;
 use jenny::task::{ScheduledTask, Task, TaskScheduler};

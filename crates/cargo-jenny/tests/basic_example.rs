@@ -35,6 +35,9 @@ const COMPARED: &[(&str, &str)] = &[
 
 /// Everything at the top of `examples/basic`, sorted.
 const EXAMPLE_ROOT: &[&str] = &[
+    // What the example shows and how to run it; every example has one. Upper case sorts
+    // first.
+    "README.md",
     "adapter",
     "application",
     "config.yaml",
@@ -143,7 +146,7 @@ fn the_basic_example_is_what_cargo_jenny_new_generates() {
     root.sort();
     assert_eq!(
         root, EXAMPLE_ROOT,
-        "examples/basic holds only the generated rings, config.yaml, main.rs and \
-         example_test.rs"
+        "examples/basic holds only the generated rings, config.yaml, main.rs, \
+         example_test.rs and README.md"
     );
 }

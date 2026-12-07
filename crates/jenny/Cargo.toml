@@ -156,6 +156,12 @@ required-features = ["server", "security"]
 test = true
 
 [[example]]
+name = "identity"
+path = "../../examples/identity/main.rs"
+required-features = ["server", "security"]
+test = true
+
+[[example]]
 name = "tasks"
 path = "../../examples/tasks/main.rs"
 

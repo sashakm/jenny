@@ -1,14 +1,8 @@
 //! The smallest complete jenny service, and exactly what `cargo jenny new` generates with
-//! default features: one resource, its value-object rule, a `Memory` store, REST CRUD and a listing.
+//! default features: one resource, its value-object rule, a `Memory` store, REST CRUD and a
+//! listing.
 //!
-//! `domain/`, `application/` and `adapter/` are the generated files, unchanged (a test in
-//! `cargo-jenny` keeps them so); this file is the generated `lib.rs` and `main.rs` in one.
-//! `examples/kitchen-sink` exercises every backend and most of the framework, and the
-//! examples that follow show one backend each.
-//!
-//! ```sh
-//! cargo run --example basic --features server -- --config-path examples/basic/config.yaml
-//! ```
+//! What it shows, how to run it and how it is tested: `examples/basic/README.md`.
 
 mod adapter;
 mod application;
