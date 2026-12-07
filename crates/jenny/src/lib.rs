@@ -89,6 +89,8 @@
 //! | `telemetry-otlp` / `telemetry-prometheus` | telemetry backends (imply `server`); logs reach Loki over OTLP |
 //! | `full` | every adapter and the runtime |
 
+#![forbid(unsafe_code)]
+
 /// One set of field constraints on a DTO, struct or enum; a `Validate` impl, with the
 /// `openapi` feature a `utoipa::ToSchema`, and with `protobuf` a `prost::Message` and
 /// its descriptor (ADR-021) out of it.

@@ -38,6 +38,8 @@
 //! [`Authorizer`]: jenny_core::port::outbound::Authorizer
 //! [`Credentials`]: jenny_core::domain::Credentials
 
+#![forbid(unsafe_code)]
+
 pub mod authentication;
 pub mod authorization;
 pub mod identity;

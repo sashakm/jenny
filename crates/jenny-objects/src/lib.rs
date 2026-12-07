@@ -33,6 +33,8 @@
 //!
 //! [`Blobs`]: jenny_core::port::Blobs
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;

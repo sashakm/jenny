@@ -103,6 +103,10 @@
 //! }
 //! ```
 
+// The unit tests set environment variables, which is `unsafe` since edition 2024;
+// `forbid` cannot be lifted for them, so it holds for every build but the tests'.
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
 mod config;
 mod context;
 mod endpoints;
