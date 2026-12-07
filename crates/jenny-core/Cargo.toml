@@ -2,6 +2,7 @@
 name = "jenny-core"
 version.workspace = true
 rust-version.workspace = true
+homepage.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true

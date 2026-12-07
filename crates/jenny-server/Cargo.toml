@@ -4,6 +4,7 @@ version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "The runtime and composition root of jenny services"
@@ -97,7 +98,10 @@ openapi = ["dep:utoipa", "jenny-rest/openapi"]
 swagger-ui = ["openapi", "dep:utoipa-swagger-ui"]
 # OTLP export (gRPC or HTTP/protobuf) for traces, logs (→ Loki through Alloy or an OTel
 # Collector), and metrics push.
-telemetry-otlp = ["dep:opentelemetry-otlp", "dep:opentelemetry-appender-tracing"]
+telemetry-otlp = [
+    "dep:opentelemetry-otlp",
+    "dep:opentelemetry-appender-tracing",
+]
 # A Prometheus scrape endpoint at <framework_path>/metrics (pull-based metrics).
 telemetry-prometheus = ["dep:opentelemetry-prometheus", "dep:prometheus"]
 

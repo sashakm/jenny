@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "Scaffolding and a dev environment for jenny services: `cargo jenny new`, `add resource` and `dev`"
 categories = ["development-tools::cargo-plugins", "web-programming"]
 # Compares the output with examples/basic, which only the repository has.

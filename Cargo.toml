@@ -20,6 +20,7 @@ version = "0.1.0"
 rust-version = "1.94"
 authors = ["Sasha Kleine-Möllhoff <sashakm@bricknet.de>"]
 repository = "https://github.com/sashakm/jenny"
+homepage = "https://sashakm.github.io/jenny"
 license = "MIT OR Apache-2.0"
 edition = "2024"
 
@@ -86,7 +87,12 @@ tokio-util = { version = "0.7", features = ["time"] }
 # axum does.
 tokio-tungstenite = "0.29"
 tower = "0.5"
-tower-http = { version = "0.7", features = ["cors", "trace", "request-id", "util"] }
+tower-http = { version = "0.7", features = [
+    "cors",
+    "trace",
+    "request-id",
+    "util",
+] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = [
     "env-filter",
@@ -94,7 +100,10 @@ tracing-subscriber = { version = "0.3", features = [
     "fmt",
 ] }
 tracing-opentelemetry = "0.34"
-object_store = { version = "0.14", default-features = false, features = ["aws", "fs"] }
+object_store = { version = "0.14", default-features = false, features = [
+    "aws",
+    "fs",
+] }
 opentelemetry = "0.33"
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.33", features = [
@@ -130,16 +139,30 @@ x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 # Verifying a client certificate against `security.certificates.user_issuers`
 # (jenny-security, ADR-023 Decisions 6): rustls' own webpki and pki-types, on the
 # aws-lc-rs algorithms rustls already brings.
-rustls-webpki = { version = "0.103", default-features = false, features = ["std", "aws-lc-rs"] }
-rustls-pki-types = { version = "1.12", default-features = false, features = ["std"] }
+rustls-webpki = { version = "0.103", default-features = false, features = [
+    "std",
+    "aws-lc-rs",
+] }
+rustls-pki-types = { version = "1.12", default-features = false, features = [
+    "std",
+] }
 # TLS termination (jenny-server) and the NATS client's provider (jenny-messaging).
 # Without default features, so the provider is named: aws-lc-rs, with the post-quantum
 # X25519MLKEM768 key exchange preferred (rustls deprecated ring's provider for lacking
 # one; async-nats still pulls ring in for itself). reqwest (`security`) and object_store
 # (`objects`) bring aws-lc-rs anyway; without them it is a new build (aws-lc-sys needs a
 # C toolchain). A provider the process installed wins (see jenny-server's `tls`).
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum", "logging"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = [
+    "std",
+    "tls12",
+    "aws_lc_rs",
+    "prefer-post-quantum",
+    "logging",
+] }
+tokio-rustls = { version = "0.26", default-features = false, features = [
+    "tls12",
+    "logging",
+] }
 # Test certificates, CAs and CRLs made in-process.
 rcgen = "0.14"
 # The TLS tests' HTTP/1.1 and HTTP/2 client, on the hyper axum already uses.

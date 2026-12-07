@@ -1,4 +1,4 @@
-# jenny
+# <img src="https://raw.githubusercontent.com/sashakm/jenny/main/docs/media/Logo/jenny-logo.svg" alt="" height="40" align="center"> jenny
 
 A pragmatic hexagonal webservice framework for Rust.
 
