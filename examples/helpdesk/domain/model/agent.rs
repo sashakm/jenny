@@ -119,6 +119,7 @@ impl std::fmt::Display for RosterKey {
 }
 
 /// The aggregate: one row of `agents`, a person on one team's roster.
+// ANCHOR: agent
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Aggregate)]
 pub struct Agent {
     id: RosterKey,
@@ -126,6 +127,7 @@ pub struct Agent {
     team: ScopeId,
     name: AgentName,
 }
+// ANCHOR_END: agent
 
 impl Agent {
     pub fn new(principal: AgentId, team: ScopeId, name: AgentName) -> Self {

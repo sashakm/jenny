@@ -395,6 +395,7 @@ async fn attach(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ANCHOR: download
 async fn attachment(
     State(api): State<Api>,
     Path((id, name)): Path<(String, String)>,
@@ -418,6 +419,7 @@ async fn attachment(
     ];
     Ok((headers, file.into_bytes()).into_response())
 }
+// ANCHOR_END: download
 
 async fn list_notifications(
     State(api): State<Api>,

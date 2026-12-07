@@ -8,12 +8,14 @@ entity Role;
 
 // A tenant, a team, or a tenant's admins. `in [Scope]` because scopes nest: a team's parent is its tenant.
 // jenny adds every stored scope above the ones a request names (ADR-025).
+// ANCHOR: principals
 entity Scope in [Scope];
 
 // A person (from a JWT) or an integration (from a signed key). `in [Scope]` because a
 // member of a scope is `in` it, and in every scope above it: an agent of
 // `acme.support` is `in Scope::"acme"` too.
 entity User in [Role, Scope];
+// ANCHOR_END: principals
 
 // The service itself: `System::"helpdesk/tasks"` for the SLA task,
 // `System::"helpdesk/events"` for the notifier (ADR-033).
@@ -22,6 +24,7 @@ entity System in [Role, Scope];
 // What minting and revoking signed keys ask about (`/j/keys`).
 entity Service;
 
+// ANCHOR: ticket
 // A ticket, inside its team (`Resource::within`, application/access.rs). `team` and
 // `tenant` give the policies the scopes it is in as values: Cedar's `in` needs a scope
 // to test the caller against, and these name one without a policy naming a tenant.
@@ -31,6 +34,7 @@ entity Ticket in [Scope] {
   tenant: Scope,
   admins: Scope,
 };
+// ANCHOR_END: ticket
 
 // A team's tickets as a whole: what listing them asks about.
 entity Tickets in [Scope] {
