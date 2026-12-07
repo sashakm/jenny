@@ -32,8 +32,9 @@ if ! command -v "$zola" > /dev/null; then
 fi
 
 brand="$site/static/brand"
+rm -rf "$brand"   # generated: only what the loop below copies
 mkdir -p "$brand"
-for file in jenny-logo.svg jenny-logo.png jenny-logo.ico; do
+for file in jenny-logo.svg jenny-logo.ico; do
   cp "$root/docs/media/Logo/$file" "$brand/$file"
 done
 

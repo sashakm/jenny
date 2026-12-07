@@ -18,6 +18,7 @@
   --link: #5a2d61; // a dark lilac hue for links, 10.6 : 1 on --bg
   --rule: #dde1e6;
   --ring-middle: #eef1f4;
+  --focus: #1b1f23; // focus ring and input border: 16.6 : 1 here, Cog Blue (1.5 : 1) would fail
 
   --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
   --font-code: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -35,6 +36,7 @@
     --link: #f1e4f2; // 14.4 : 1 on --bg
     --rule: #333a42;
     --ring-middle: #e9ecef;
+    --focus: var(--jenny-cog-blue); // 11.4 : 1 on --bg
   }
 }
 
@@ -70,7 +72,7 @@ a:focus-visible {
 }
 
 :focus-visible {
-  outline: 3px solid var(--jenny-cog-blue);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -183,7 +185,7 @@ pre {
     width: 13rem;
 
     &:focus {
-      border-color: var(--jenny-cog-blue);
+      border-color: var(--focus);
     }
   }
 }

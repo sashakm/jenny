@@ -10,8 +10,8 @@ just site-check                         # build, then check internal and externa
 just site-check --skip-external-links   # only where a proxy blocks outbound requests
 ```
 
-The recipes call `scripts/build-site.sh`, which copies the logo and favicon from
-`docs/media/Logo/` into `static/brand/` (git-ignored) and then runs Zola; the workflow
+The recipes call `scripts/build-site.sh`, which copies the logo (SVG) and favicon (ICO)
+from `docs/media/Logo/` into `static/brand/` (git-ignored) and then runs Zola; the workflow
 calls the script directly. `ZOLA=/path/to/zola` picks another binary.
 
 ## Where things live

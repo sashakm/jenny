@@ -29,7 +29,7 @@
       return;
     }
     var index = window.elasticlunr.Index.load(window.searchIndex);
-    var options = { bool: "AND", expand: true, fields: { title: { boost: 2 }, body: { boost: 1 } } };
+    var options = { bool: "AND", expand: true, fields: { title: { boost: 2 }, description: { boost: 1 }, body: { boost: 1 } } };
     var timer;
 
     function show() {
