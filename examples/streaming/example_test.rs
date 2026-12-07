@@ -708,15 +708,20 @@ async fn a_change_on_one_replica_reaches_every_client_of_the_other() {
             (&read["column"], &read["assignee"]),
             (&json!("done"), &json!("ada"))
         );
-        // From there on, new events.
+        // From there on, new events. The move made while it was away may still be on its
+        // way through the gateway, and arrive after the `reset`: the stream promises
+        // nothing about what happened before it opened, either way.
         assert_eq!(
             b.move_card(&editor, &card, "doing", 2).await,
             StatusCode::OK
         );
-        assert_eq!(
-            resumed.next_about("card.moved", &card).await.data["payload"]["column"],
-            "doing"
-        );
+        loop {
+            let moved = resumed.next_about("card.moved", &card).await;
+            if moved.data["payload"]["column"] == "doing" {
+                break;
+            }
+            assert_eq!(moved.data["payload"]["column"], "done", "{moved:?}");
+        }
 
         // A stream needs `subscribe` on top of the route: an auditor may `GET` the board,
         // and passes the gate on its stream, but follows nothing.
