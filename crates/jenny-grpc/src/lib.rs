@@ -35,6 +35,8 @@
 //! on the DTO), and hands it to the use case as REST's `IfMatch` does. A mismatch is
 //! `DomainError::Stale`, `FAILED_PRECONDITION`.
 
+#![forbid(unsafe_code)]
+
 mod adapter;
 mod codec;
 pub mod health;

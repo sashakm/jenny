@@ -1,0 +1,113 @@
+// Rendered by jenny's ProtoContract from the Dto derives. Do not edit:
+// change the Rust types, then rerun the contract test with UPDATE_PROTO=1.
+syntax = "proto3";
+
+package boards.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// Who a card is for: `{ "assignee": "ada" }`, or `null` for no one.
+message AssignRequest {
+  optional string assignee = 1 [json_name = "assignee"];
+}
+
+message CardList {
+  repeated CardResponse items = 1 [json_name = "items"];
+}
+
+// A new card: `{ "title": "Write the post", "column": "todo" }`.
+message CardRequest {
+  string title = 1 [json_name = "title"];
+  // `todo`, `doing` or `done`.
+  string column = 2 [json_name = "column"];
+  uint32 position = 3 [json_name = "position"];
+}
+
+message CardResponse {
+  string id = 1 [json_name = "id"];
+  string board = 2 [json_name = "board"];
+  string title = 3 [json_name = "title"];
+  string column = 4 [json_name = "column"];
+  uint32 position = 5 [json_name = "position"];
+  optional string assignee = 6 [json_name = "assignee"];
+}
+
+// One message of a live resource.
+message Change {
+  oneof kind {
+    Patch patch = 1 [json_name = "patch"];
+    Reset reset = 2 [json_name = "reset"];
+  }
+}
+
+message Created {
+  string id = 1 [json_name = "id"];
+}
+
+// An event, as it was published.
+message Event {
+  // The envelope's id.
+  string id = 1 [json_name = "id"];
+  // Such as `note.updated`.
+  string name = 2 [json_name = "name"];
+  // The resource it is about, empty when none.
+  string resource = 3 [json_name = "resource"];
+  // The scopes it is in.
+  repeated string scopes = 4 [json_name = "scopes"];
+  google.protobuf.Timestamp occurred_at = 5 [json_name = "occurred_at"];
+  // The event's JSON payload.
+  google.protobuf.Value payload = 6 [json_name = "payload"];
+}
+
+// Where a card goes: `{ "column": "doing", "position": 0 }`.
+message MoveRequest {
+  string column = 1 [json_name = "column"];
+  uint32 position = 2 [json_name = "position"];
+}
+
+// The RFC 6902 operations that turn the previous version into `version`.
+message Patch {
+  uint64 version = 1 [json_name = "version"];
+  // Each a JSON object, `{ "op", "path", … }`, applied in order.
+  repeated google.protobuf.Value operations = 2 [json_name = "operations"];
+}
+
+// The client's copy cannot be brought up to date: it re-reads.
+message Reset {
+  // For a live resource, the version to re-read at least; 0 on an event stream.
+  uint64 version = 1 [json_name = "version"];
+}
+
+// One message of an event stream.
+message StreamEvent {
+  oneof kind {
+    Event event = 1 [json_name = "event"];
+    Reset reset = 2 [json_name = "reset"];
+  }
+}
+
+// What an event stream is asked for.
+message Subscribe {
+  // The resource's id, for a stream of one resource's events.
+  string resource = 1 [json_name = "resource"];
+  // The scope's id, for a stream of the events within a scope and those below it.
+  string scope = 2 [json_name = "scope"];
+  // The last event id the client saw, when it reconnects: a Reset comes first.
+  string last_event_id = 3 [json_name = "last_event_id"];
+}
+
+// What a live resource is asked for.
+message WatchRequest {
+  // The resource's id.
+  string id = 1 [json_name = "id"];
+  // The version the client read, 0 for none: anything else than the current one
+  // gets a Reset first.
+  uint64 since = 2 [json_name = "since"];
+}
+
+// A board's changes as they happen: the streams the REST routes serve as SSE.
+service Boards {
+  rpc Watch(Subscribe) returns (stream StreamEvent);
+  rpc WatchCard(WatchRequest) returns (stream Change);
+}

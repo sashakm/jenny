@@ -50,6 +50,8 @@
 //!
 //! [`EventPublisher`]: jenny_core::port::outbound::EventPublisher
 
+#![forbid(unsafe_code)]
+
 pub mod connection;
 pub mod consumer;
 pub mod eventbus;

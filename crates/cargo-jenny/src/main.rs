@@ -14,6 +14,8 @@
 //! cargo jenny proto          # write proto/<package>.proto (a `grpc` project); --check compares
 //! ```
 
+#![forbid(unsafe_code)]
+
 mod dev;
 mod idp;
 mod names;

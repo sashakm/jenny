@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod aggregate;
 mod dto;
 mod query_format;

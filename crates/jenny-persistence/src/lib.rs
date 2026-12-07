@@ -45,6 +45,8 @@
 //! same database, for a port whose questions are traversals: openCypher with bound
 //! parameters and an allowlist of labels, rows decoded with serde, the graph created
 //! before serving. See the `graph` module.
+
+#![forbid(unsafe_code)]
 pub mod criteria;
 mod documents;
 mod error;

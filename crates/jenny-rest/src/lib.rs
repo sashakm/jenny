@@ -100,6 +100,8 @@
 //!
 //! [`DomainError`]: jenny_core::domain::DomainError
 
+#![forbid(unsafe_code)]
+
 mod adapter;
 mod body;
 #[cfg(feature = "streams")]

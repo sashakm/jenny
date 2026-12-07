@@ -1,0 +1,52 @@
+# Configuration for the `streaming` example: a board of cards in a NATS key-value bucket,
+# its events streamed to the clients of every replica through a JetStream stream.
+#
+# Any value can be overridden by the environment (JENNY__SERVER__ADDRESS=[::]:8001,
+# JENNY__MESSAGING__NATS__AUTH__PASSWORD=…) or by a CLI flag (--address).
+service_name: streaming
+
+server:
+  address: "[::]:8000"
+  streams:
+    # Every replica's events, from the JetStream stream the service's gateway publishes
+    # to (main.rs), which must exist and capture `BOARD.>`. `source: bus` shows a client
+    # only the events of the replica it is connected to: enough for one replica.
+    source: { nats: { stream: BOARD } }
+    # An idle SSE stream gets a comment line, a WebSocket a ping, this often. Ingress and
+    # load-balancer idle timeouts must be longer (ADR-027).
+    heartbeat_seconds: 15
+    max_per_instance: 1000
+    # Per replica: a client on two replicas may hold twice as many.
+    max_per_principal: 10
+  # Reflection, for `grpcurl`.
+  endpoints:
+    grpc_reflection: { enabled: true }
+
+messaging:
+  # The prefix of the bucket's name, `<namespace>-card`, and of the event subjects,
+  # `BOARD.<namespace>.card.moved`: the service name unless set. Replicas share it.
+  # namespace: streaming
+  nats:
+    # The NATS source needs a server that requires authentication: the stream filters on
+    # event headers, which are trusted only then (ADR-022).
+    # `docker run -p 4222:4222 nats -js --user board --pass board`
+    url: nats://localhost:4222
+    auth:
+      user: board
+      # password: …   # JENNY__MESSAGING__NATS__AUTH__PASSWORD
+
+security:
+  # Signed API keys: `streaming keys mint --owner ada --attr 'roles=["Editor"]'`. The key
+  # below is a throwaway test key; in a deployment the PEM is a mounted secret.
+  signed_keys:
+    max_ttl: 30d
+    keys:
+      - kid: example-1
+        path: docs/data/test-keys/ed25519.pem
+  # Who may read, move and follow what (policies/board.cedar).
+  policies:
+    files: [examples/streaming/policies/]
+
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }

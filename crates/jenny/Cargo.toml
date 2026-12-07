@@ -162,6 +162,13 @@ required-features = ["server", "security"]
 test = true
 
 [[example]]
+name = "streaming"
+path = "../../examples/streaming/main.rs"
+# Streams need NATS for more than one replica, Cedar for `subscribe`, and gRPC for `Watch`.
+required-features = ["server", "messaging", "streams", "websocket", "security", "grpc"]
+test = true
+
+[[example]]
 name = "tasks"
 path = "../../examples/tasks/main.rs"
 

@@ -44,6 +44,8 @@
 //!               arrows of dependency all point toward the centre
 //! ```
 
+#![forbid(unsafe_code)]
+
 pub mod credentials;
 pub mod delegation;
 pub mod domain;
