@@ -1,0 +1,60 @@
+// The project tracker's Cedar schema. With a schema, jenny validates every policy,
+// template and link in strict mode, and refuses requests that do not fit it: a policy
+// that names an action, a type or an attribute declared nowhere here does not load.
+//
+// The lines marked SCOPES are there because the service stores scopes (ADR-025). jenny
+// refuses to load a schema without the first two (`Scope in [Scope]`, and principals
+// `in [.., Scope]`) once `JennyServer::with_scopes` has been called; without the others,
+// the requests that need them are refused.
+
+// A role a caller holds: the `roles` attribute of its key, `Role::"<name>"` to Cedar.
+entity Role;
+
+// SCOPES: a tenant, a team or a project. `in [Scope]` because scopes nest: a project's
+// parent is its team, a team's its tenant. jenny adds every stored scope above the ones
+// a request names, so `resource in Scope::"acme"` holds for everything under `acme`.
+entity Scope in [Scope];
+
+// SCOPES: the caller. `in [Scope]` because a member of a scope is `in` it, and in every
+// scope above it: jenny makes the caller's stored memberships its parents. A member of
+// `acme.platform.web` is therefore `in Scope::"acme.platform"` and `in Scope::"acme"`.
+entity User in [Role, Scope];
+
+// An issue. SCOPES: `in [Scope]` because the tracker puts each issue inside its project
+// (`Resource::within`, application/issues.rs), which is what puts it under the team and
+// the tenant above the project.
+//
+// `teams` and `tenants` are the scopes directly above the project, and the root scopes
+// above it. They exist because a policy cannot say "the caller is a member of some scope
+// this issue is under": Cedar's `in` needs a scope to test against, and these give the
+// policies one without naming a tenant. A key scoped to a project never relies on them:
+// jenny tests it against the issue's parents.
+entity Issue in [Scope] {
+  teams: Set<Scope>,
+  tenants: Set<Scope>,
+};
+
+// A project's issues as a whole: what listing them asks about. The same attributes, so
+// one policy covers reading an issue and listing its project's.
+entity Issues in [Scope] {
+  teams: Set<Scope>,
+  tenants: Set<Scope>,
+};
+
+action "read-issue", "write-issue", "delete-issue"
+  appliesTo { principal: [User], resource: [Issue] };
+action "list-issues"
+  appliesTo { principal: [User], resource: [Issues] };
+
+// SCOPES: what the `scopes` endpoint group (jenny-server) and jenny-core's `ScopeAdmin`
+// ask, always about `Scope::"<id>"`: `create-scope` on each parent of a new scope (on
+// the scope itself for a new tenant), `update-scope` on a scope and on each parent added
+// or removed, `merge-scope` on both scopes of a merge.
+action "create-scope", "read-scope", "update-scope", "delete-scope",
+  "add-member", "remove-member", "merge-scope"
+  appliesTo { principal: [User], resource: [Scope] };
+
+// SCOPES: what linking, unlinking and listing links ask (`Delegation`, ADR-025), about
+// the scope the link belongs to.
+action "link-policy", "unlink-policy", "read-policy-links"
+  appliesTo { principal: [User], resource: [Scope] };
