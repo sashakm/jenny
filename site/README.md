@@ -11,8 +11,9 @@ just site-check --skip-external-links   # only where a proxy blocks outbound req
 ```
 
 The recipes call `scripts/build-site.sh`, which copies the logo (SVG) and favicon (ICO)
-from `docs/media/Logo/` into `static/brand/` (git-ignored) and then runs Zola; the workflow
-calls the script directly. `ZOLA=/path/to/zola` picks another binary.
+from `docs/media/Logo/` into `static/brand/` and the repository's `examples/` into
+`quoted/` (both git-ignored), and then runs Zola; the workflow calls the script directly.
+`ZOLA=/path/to/zola` picks another binary.
 
 ## Where things live
 
@@ -22,8 +23,10 @@ calls the script directly. `ZOLA=/path/to/zola` picks another binary.
 | `content/_index.md` | the landing page's text (its layout is `templates/index.html`) |
 | `content/features/` | one page per feature area, ordered by `weight` |
 | `content/coming.md` | the roadmap: only what is not built |
-| `content/tutorials/`, `content/configuration/` | placeholders until #95 and #96 |
+| `content/tutorials/` | the tutorials: `first-service.md`, and `helpdesk/`, one page per chapter, both ordered by `weight` |
+| `content/configuration/` | a placeholder until #96 |
 | `templates/` | the theme: `base.html` (header, footer), `docs.html` (the sidebar), `page.html`, `section.html`, `index.html` |
+| `templates/components/code.md` | the `code` component, which quotes the examples (below) |
 | `sass/site.scss` | the styles, from `docs/media/design.md` |
 | `static/search.js` | the search box over Zola's index; no framework |
 
@@ -37,6 +40,33 @@ or repeats what the rustdoc explains item by item.
 The site describes `main`. A change to public behaviour or configuration updates the
 page that describes it in the same pull request (see `CLAUDE.md`), and something built
 moves from `content/coming.md` to a features page.
+
+## Code in the tutorials is quoted, never copied
+
+Pre-1.0, jenny's API changes often, and code written only in markdown rots unnoticed. So
+every Rust, YAML, Cedar and SQL block in `content/tutorials/` comes from an example that
+CI compiles and tests, through the `code` component (Zola 0.23 replaced shortcodes with
+Tera components):
+
+```text
+{{ <code path="examples/helpdesk/domain/model/ticket.rs" anchor="value_object" /> }}
+{{ <code path="examples/basic/domain/model/item.rs" from="pub struct ItemName" to="}" /> }}
+```
+
+- `anchor` quotes the lines between `ANCHOR: <name>` and `ANCHOR_END: <name>` comments in
+  the file (`//`, `#` or `--`, whatever the language comments with), without the marker
+  lines, and without those of another region nested inside it. Add the anchors a page
+  needs to the example as plain comments; they change no behaviour.
+- `from` (and `to`, default `}`) is for `examples/basic`, which carries no markers: a test
+  keeps it byte for byte what `cargo jenny new` generates, so markers there would land in
+  every generated project. It quotes from the one line that starts with `from` through
+  the first line after it that is exactly `to`.
+- A file that is not there, an anchor that is missing or doubled, or a `from` that starts
+  no line or several, fails `just site` and `just site-check`: the example moved on, and
+  the page has to follow. A caption links the quoted lines on GitHub.
+
+Shell commands and HTTP exchanges may be written inline; a response shown must be what
+the example's test asserts.
 
 ## The brand
 
