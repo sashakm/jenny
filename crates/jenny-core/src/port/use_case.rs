@@ -32,7 +32,7 @@
 //!
 //! Put `#[jenny::use_cases]` on that `impl` block and every `pub async fn` in it gets a
 //! `use_case` span named `notes.archive` and a `jenny.usecase.duration` measurement
-//! labelled with its outcome, through [`observe`](__private::observe). The attribute
+//! labelled with its outcome (through a hidden helper, `__private::observe`). The attribute
 //! wraps method bodies and nothing else: it generates no ports, adapters or wiring, so
 //! the dependency graph is still the struct's fields (ADR-012).
 

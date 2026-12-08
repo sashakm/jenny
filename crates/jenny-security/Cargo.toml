@@ -8,6 +8,7 @@ authors.workspace = true
 homepage.workspace = true
 repository.workspace = true
 description = "JWT/API-key authentication and Cedar policy authorization for the jenny framework"
+readme = "README.md"
 
 [lib]
 path = "src/lib.rs"

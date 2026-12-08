@@ -8,6 +8,7 @@ homepage.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "The runtime and composition root of jenny services"
+readme = "README.md"
 
 [lib]
 path = "src/lib.rs"

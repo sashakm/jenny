@@ -70,7 +70,7 @@
 //! traces, and a span with a parent (a sampled `traceparent` among them) follows it.
 //!
 //! With `telemetry-otlp`, [`TelemetryConfig::init`] also installs [`W3cTraceContext`]
-//! as `jenny_core::trace`'s propagation hook, so a `traceparent` on a request continues
+//! as [`jenny_core::trace`]'s propagation hook, so a `traceparent` on a request continues
 //! its trace through the request span, the events it raises, the outbox relay and every
 //! consumer (ADR-026).
 //!
@@ -360,7 +360,7 @@ impl TelemetryHandle {
     /// builds with the `telemetry-prometheus` feature.
     ///
     /// The `jenny-server` runtime serves it as the `metrics` endpoint group; use this to
-    /// mount `jenny_server::metrics_handler` in a hand-rolled axum app.
+    /// mount [`jenny_server::metrics_handler`](crate::metrics_handler) in a hand-rolled axum app.
     #[cfg(feature = "telemetry-prometheus")]
     pub fn prometheus_registry(&self) -> Option<&prometheus::Registry> {
         self.prometheus_registry.as_ref()

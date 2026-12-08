@@ -337,7 +337,9 @@ header or a `BREAKING CHANGE:` footer: release-plz reads only the first line. Pu
 `main` updates the release PR; merging it publishes, once a reviewer approves the
 `release` environment. Never run `cargo publish`,
 `cargo yank` or `cargo owner` (the project settings deny them); use `just package` to
-check publishability. Details: `RELEASING.md`.
+check publishability. Details: `RELEASING.md`. Every workspace crate needs a `README.md`
+and a `readme` key in its manifest (crates.io's page for it); `crates/jenny`'s
+`tests/crate_readmes.rs` enforces it for each member of the root `Cargo.toml`.
 
 ## Known gaps (not yet built, recorded in ADRs)
 

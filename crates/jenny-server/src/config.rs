@@ -445,7 +445,7 @@ pub struct GrpcConfig {
 
 /// `server.streams` (ADR-022), with the `messaging` feature: where the stream hub behind
 /// [`JennyServer::feed`](crate::JennyServer::feed) gets its events, and, with
-/// `streams`, the runtime every event stream shares (`jenny_core::streams`).
+/// `streams`, the runtime every event stream shares ([`jenny_core::streams`]).
 ///
 /// ```yaml
 /// server:
@@ -459,7 +459,7 @@ pub struct GrpcConfig {
 /// ```
 ///
 /// - **`heartbeat_seconds`**, **`max_per_instance`**, **`max_per_principal`**: the
-///   heartbeat interval and the open-stream limits (`jenny_core::streams::StreamLimits`),
+///   heartbeat interval and the open-stream limits ([`jenny_core::streams::StreamLimits`]),
 ///   shared by every stream the server serves. A stream past a limit is refused before
 ///   it opens: `429` problem JSON. Each must be at least 1.
 /// - **`queue`**: the bounded queue each feed subscriber gets
@@ -1081,7 +1081,7 @@ pub struct IdentityConfig {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
-    /// Who the service is (`JENNY__SERVICE_NAME`). Overrides the name `jenny::service!()`
+    /// Who the service is (`JENNY__SERVICE_NAME`). Overrides the name [`jenny::service!()`](jenny_core::service!)
     /// read from the package, and is the default for `telemetry.service_name`, for
     /// `messaging.namespace` and for `/health/status`. Empty is a startup error.
     pub service_name: Option<String>,
@@ -1175,7 +1175,7 @@ impl ConfigSource {
     /// Deserialise [`ServerConfig`] and apply the CLI overrides on top.
     ///
     /// The service's identity is not resolved yet: [`ServerConfig::identify`] does that
-    /// with what `jenny::service!()` read.
+    /// with what [`jenny::service!()`](jenny_core::service!) read.
     pub fn server_config(&self, args: &ServerArgs) -> anyhow::Result<ServerConfig> {
         let mut config: ServerConfig = self.0.clone().try_deserialize()?;
         // Before anything starts, rather than when the connection is first made.

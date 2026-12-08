@@ -21,7 +21,7 @@
 //! Nothing in [`domain`] or [`port`] pulls in a database driver, an HTTP or gRPC
 //! framework, or a message broker. That is what makes "the domain depends on
 //! nothing external" checkable rather than aspirational: if a domain module needs
-//! an import from outside `jenny_core::domain` / `jenny_core::port`, the dependency
+//! an import from outside [`jenny_core::domain`](crate::domain) / [`jenny_core::port`](crate::port), the dependency
 //! rule has been broken.
 //!
 //! ### Dependencies point inward

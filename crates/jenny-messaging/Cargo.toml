@@ -8,6 +8,7 @@ homepage.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "The event bus and messaging adapters of the jenny framework"
+readme = "README.md"
 
 [lib]
 path = "src/lib.rs"

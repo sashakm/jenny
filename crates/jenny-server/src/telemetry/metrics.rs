@@ -1,4 +1,4 @@
-//! The OpenTelemetry backend of `jenny::metrics`: every handle a service or the
+//! The OpenTelemetry backend of [`jenny::metrics`](jenny_core::metrics): every handle a service or the
 //! framework builds becomes an instrument of the meter provider.
 
 use std::sync::Arc;

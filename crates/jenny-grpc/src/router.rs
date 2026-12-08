@@ -74,7 +74,7 @@ enum Target {
 /// Per call it reads `x-request-id` (a UUID, minted otherwise) and echoes it in the
 /// response metadata; traces the call in a `debug` span with `rpc.system`,
 /// `rpc.service`, `rpc.method`, `rpc.grpc.status_code` and the request id, continued
-/// from `traceparent`/`tracestate` through `jenny_core::trace`; records
+/// from `traceparent`/`tracestate` through [`jenny_core::trace`]; records
 /// `rpc.server.call.duration` for the application's services, a method no service
 /// declares as `other`; authenticates and authorizes as the adapter says; and answers
 /// `UNIMPLEMENTED` for a service or method no one declares.

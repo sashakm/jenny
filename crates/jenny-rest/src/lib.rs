@@ -122,8 +122,10 @@ pub mod socket;
 /// The underlying web framework, re-exported so a service needs one dependency rather
 /// than three. Reach for it whenever you want something jenny does not wrap:
 /// `axum::extract::{Path, Query, State}`, `axum::routing::any`, `axum::Router`.
+#[doc(no_inline)]
 pub use axum;
 /// The tower middleware collection — compression, timeouts, request ids, tracing.
+#[doc(no_inline)]
 pub use tower_http;
 
 #[doc(no_inline)]

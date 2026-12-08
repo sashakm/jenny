@@ -10,6 +10,8 @@ repository.workspace = true
 categories = ["web-programming"]
 description = "A pragmatic hexagonal webservice framework"
 readme = "../../README.md"
+# Reads the workspace's manifests, which only the repository has.
+exclude = ["tests/crate_readmes.rs"]
 
 [dependencies]
 jenny-core = { workspace = true }

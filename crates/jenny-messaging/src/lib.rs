@@ -71,7 +71,7 @@ pub mod stream;
 /// Beside them the bus writes, when the envelope has them, what the event is about and
 /// where: [`EVENT_RESOURCE`](jenny_core::port::EVENT_RESOURCE) (`event-resource`) and
 /// [`EVENT_SCOPES`](jenny_core::port::EVENT_SCOPES) (`event-scopes`), defined in
-/// `jenny_core::port::headers` because the outbox keeps them too (ADR-022).
+/// [`jenny_core::port::headers`] because the outbox keeps them too (ADR-022).
 pub mod headers {
     /// The envelope's [`id`](jenny_core::port::outbound::EventEnvelope::id). Also sent to
     /// JetStream as `Nats-Msg-Id`, so a replayed event is deduplicated there.
@@ -87,9 +87,11 @@ pub mod headers {
 /// The NATS client, re-exported because its `Client` and `ConnectOptions` are part of
 /// this crate's public surface (and, through `JennyServer::nats_options`, the runtime's):
 /// a service can reach them without depending on the same async-nats major itself.
+#[doc(no_inline)]
 pub use async_nats;
 /// The in-process broker, re-exported because its `EventConsumer` trait is part of
 /// this crate's public surface: subscribing a listener means implementing it.
+#[doc(no_inline)]
 pub use topmesys;
 pub mod subscription;
 
