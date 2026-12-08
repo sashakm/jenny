@@ -344,7 +344,7 @@ and a `readme` key in its manifest (crates.io's page for it); `crates/jenny`'s
 ## Known gaps (not yet built, recorded in ADRs)
 
 Planned features are ADR stubs with status `Proposed` (ADR-028 to
-030); ADR-022 is Accepted, its event feed built by #51, its NATS source by #109 and SSE with the shared runtime by #52, WebSocket by #53, the live resource over SSE by #54, and gRPC by #110 (implemented); ADR-021 is Accepted and implemented (#16–#18: the derive and contract, `Body<T>`, `jenny-grpc` with `cargo jenny proto`); ADR-027 and ADR-034 are Accepted and built by #31–#36 (ADR-027's platform chart is deferred);
+030, and ADR-035: QUIC, HTTP/3 and WebTransport); ADR-022 is Accepted, its event feed built by #51, its NATS source by #109 and SSE with the shared runtime by #52, WebSocket by #53, the live resource over SSE by #54, and gRPC by #110 (implemented); ADR-021 is Accepted and implemented (#16–#18: the derive and contract, `Body<T>`, `jenny-grpc` with `cargo jenny proto`); ADR-027 and ADR-034 are Accepted and built by #31–#36 (ADR-027's platform chart is deferred);
 ADR-024 is Accepted and implemented (#38–#42); ADR-025 is Accepted, its policy reload built by #44, scopes and memberships by #45, delegation through templates by #46, merging by #47 (implemented; free-form delegated policies deferred); all are indexed in the README's Roadmap with the order agreed. Gaps in what is built:
 
 JSON Merge Patch and PATCH in
