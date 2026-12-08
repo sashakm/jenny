@@ -68,6 +68,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - name: Release from a manual run
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: sed -i 's/^release_always = false$/release_always = true/' release-plz.toml
       - name: Run release-plz release
         uses: release-plz/action@v0.5
         with:
