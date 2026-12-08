@@ -159,6 +159,25 @@ async fn create(...) -> ApiResult<(StatusCode, Body<Created>)> {
 
 Both `?` operators — the `TryFrom` and the use case — go through the same conversion.
 
+The mapping, which gRPC and the inbound event handlers follow in their own terms:
+
+| `DomainError` | Status | `type` |
+|---|---|---|
+| `NotFound` | 404 | `urn:jenny:problem:not-found` |
+| `Invalid` | 400, with `errors` | `urn:jenny:problem:invalid` |
+| `Unauthenticated` | 401, with `WWW-Authenticate` | `urn:jenny:problem:unauthenticated` |
+| `Forbidden` | 403 | `urn:jenny:problem:forbidden` |
+| `Conflict` | 409 | `urn:jenny:problem:conflict` |
+| `Stale` | 412 | `urn:jenny:problem:precondition-failed` |
+| `Unprocessable` | 422 | `urn:jenny:problem:unprocessable` |
+| `Internal` | 500, detail withheld | `urn:jenny:problem:internal` |
+| `Unavailable` | 503, with `Retry-After`, detail withheld | `urn:jenny:problem:unavailable` |
+
+`Invalid` is a malformed request, or input that breaks an invariant of its own;
+`Unprocessable` is a well-formed request that a domain rule refuses (following yourself).
+Both are final: gRPC answers each `INVALID_ARGUMENT`, and an inbound event that fails with
+either is not retried.
+
 Choices worth recording:
 
 - **RFC 9457, not a bespoke envelope.** Clients that already understand problem details

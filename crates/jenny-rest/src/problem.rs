@@ -73,6 +73,7 @@ pub const PROBLEM_CONTENT_TYPE: &str = "application/problem+json";
 /// | `Stale` | 412 |
 /// | `Internal` | 500 |
 /// | `Unavailable` | 503, with `Retry-After` |
+/// | `Unprocessable` | 422 |
 ///
 /// ### Detail is withheld on 5xx
 ///
@@ -229,7 +230,8 @@ impl Problem {
     }
 
     /// The request was understood but cannot be applied — a JSON Patch whose path does
-    /// not exist, or that touches a field the resource does not let you change.
+    /// not exist, or that touches a field the resource does not let you change, or a
+    /// [`DomainError::Unprocessable`] that a domain rule refused.
     pub fn unprocessable(detail: impl Into<String>) -> Self {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -340,6 +342,7 @@ impl From<DomainError> for Problem {
                 detail,
                 retry_after,
             } => Self::unavailable(detail).with_retry_after(retry_after),
+            DomainError::Unprocessable { detail } => Self::unprocessable(detail),
         }
     }
 }
@@ -455,9 +458,27 @@ mod tests {
                 DomainError::unavailable("x", Duration::from_secs(1)),
                 StatusCode::SERVICE_UNAVAILABLE,
             ),
+            (
+                DomainError::unprocessable("x"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
         ] {
             assert_eq!(Problem::from(error).status(), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn unprocessable_is_a_422_with_its_detail() {
+        let (status, body) = body_of(Problem::from(DomainError::unprocessable(
+            "you cannot follow yourself",
+        )))
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["type"], "urn:jenny:problem:unprocessable");
+        assert_eq!(body["title"], "Unprocessable Content");
+        assert_eq!(body["status"], 422);
+        assert_eq!(body["detail"], "you cannot follow yourself");
+        assert!(body.get("errors").is_none(), "{body}");
     }
 
     #[tokio::test]

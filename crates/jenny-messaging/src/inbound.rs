@@ -124,7 +124,8 @@ pub enum Outcome {
 
 impl Outcome {
     /// Whether a redelivery could succeed: a failure that depends on the moment
-    /// (`Internal`, `Stale`, `Conflict`, `Unavailable`) rather than on the message.
+    /// (`Internal`, `Stale`, `Conflict`, `Unavailable`) rather than on the message;
+    /// `Unprocessable`, like `Invalid`, is the message itself, and final.
     pub fn is_retryable(&self) -> bool {
         match self {
             Outcome::Handled | Outcome::Undecodable(_) => false,
@@ -136,7 +137,8 @@ impl Outcome {
                 DomainError::NotFound
                 | DomainError::Invalid { .. }
                 | DomainError::Forbidden { .. }
-                | DomainError::Unauthenticated { .. } => false,
+                | DomainError::Unauthenticated { .. }
+                | DomainError::Unprocessable { .. } => false,
             },
         }
     }
@@ -1069,6 +1071,7 @@ mod tests {
             DomainError::invalid("bad"),
             DomainError::forbidden("no"),
             DomainError::unauthenticated("who"),
+            DomainError::unprocessable("refused by a rule"),
         ] {
             assert!(!Outcome::Failed(permanent).is_retryable());
         }

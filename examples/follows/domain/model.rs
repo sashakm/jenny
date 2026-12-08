@@ -4,7 +4,6 @@
 //! between two people, which lives in the graph and has no state of its own to version.
 //! What the domain guards is who may follow whom.
 
-use jenny::port::UseCaseError;
 use jenny::{Aggregate, DomainError, DomainResult};
 use serde::{Deserialize, Serialize};
 
@@ -138,10 +137,12 @@ pub struct Follow {
 }
 
 impl Follow {
-    /// `who` following `whom`, or [`FollowError::Yourself`] when they are the same.
-    pub fn new(who: Handle, whom: Handle) -> Result<Self, FollowError> {
+    /// `who` following `whom`, or [`Unprocessable`](DomainError::Unprocessable) when
+    /// they are the same: a request that is well formed and that the rule still refuses
+    /// (422), not a malformed one (`Invalid`, 400).
+    pub fn new(who: Handle, whom: Handle) -> DomainResult<Self> {
         if who == whom {
-            return Err(FollowError::Yourself);
+            return Err(DomainError::unprocessable("nobody can follow themselves"));
         }
         Ok(Self { who, whom })
     }
@@ -152,46 +153,6 @@ impl Follow {
 
     pub fn whom(&self) -> &Handle {
         &self.whom
-    }
-}
-
-/// Why a follow or an unfollow failed.
-///
-/// Following yourself is a request that is well formed and still cannot be applied, which
-/// no [`DomainError`] says (`Invalid` is a malformed request, 400), so it is an error of
-/// the domain's own, and the REST adapter answers it 422.
-#[derive(Debug)]
-pub enum FollowError {
-    /// Someone tried to follow (or unfollow) themselves.
-    Yourself,
-    /// Anything else: an unknown person (404), a store or graph that failed (500).
-    Domain(DomainError),
-}
-
-impl From<DomainError> for FollowError {
-    fn from(error: DomainError) -> Self {
-        Self::Domain(error)
-    }
-}
-
-impl std::fmt::Display for FollowError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Yourself => f.write_str("nobody can follow themselves"),
-            Self::Domain(error) => error.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for FollowError {}
-
-/// So `#[use_cases]` can label a failed follow in its span and metrics.
-impl UseCaseError for FollowError {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Yourself => "yourself",
-            Self::Domain(error) => error.kind(),
-        }
     }
 }
 
@@ -275,7 +236,7 @@ mod tests {
         );
         assert!(matches!(
             Follow::new(handle("ada"), handle("ada")),
-            Err(FollowError::Yourself)
+            Err(DomainError::Unprocessable { .. })
         ));
     }
 

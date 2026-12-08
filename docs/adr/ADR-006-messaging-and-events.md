@@ -130,7 +130,7 @@ contain dots), because the right answer depends on whether the effect is idempot
 | The handler | The message |
 |---|---|
 | succeeded | ack |
-| undecodable payload, `Invalid`, `NotFound`, `Forbidden`, `Unauthenticated` | term, with a warning |
+| undecodable payload, `Invalid`, `Unprocessable` (since #134), `NotFound`, `Forbidden`, `Unauthenticated` | term, with a warning |
 | `Internal`, `Stale`, `Conflict` | nak, delayed by `backoff` (seconds, default `[1, 5, 30]`, the last repeating), until `max_deliver` (default 5); then term |
 | `Unavailable` (since #99; from an unavailable authentication in the use case too, since #122) | nak, delayed by the error's `retry_after` (at least 1 s), however often: never termed nor dead-lettered for it |
 

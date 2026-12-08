@@ -76,8 +76,8 @@ domain without knowing about HTTP.
 
 ### The failure vocabulary
 
-`DomainError` had six variants when this was decided (eight since: `Stale`, ADR-014, and
-`Unavailable`, #99, below), chosen because they are the categories every transport can
+`DomainError` had six variants when this was decided (nine since: `Stale`, ADR-014,
+`Unavailable`, #99, and `Unprocessable`, #134, below), chosen because they are the categories every transport can
 express:
 
 | Variant | HTTP | gRPC |
@@ -105,6 +105,12 @@ caller as an internal failure's is. Since #122 an unavailable authentication
 too, with its `retry_after`, where it used to become `Internal`: a use case that
 authenticates on its own answers 503 / `UNAVAILABLE` / a delayed redelivery, exactly as
 for an unavailable authorization.
+
+Since #134 a ninth, `Unprocessable { detail }` (HTTP 422, gRPC `INVALID_ARGUMENT`, an
+inbound event termed like `Invalid`), says "well formed, understood, and a domain rule
+still refuses it": following yourself. `Invalid` stays the malformed request or the
+input that breaks an invariant of its own. Before it, a service that wanted a 422 had to
+define an error type of its own and map it in every adapter.
 
 There is no machine-readable error-code vocabulary. A code catalogue is only worth
 having if consumers actually branch on it, and one invented up front reliably drifts

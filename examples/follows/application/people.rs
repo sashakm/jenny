@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use jenny::{Context, DomainResult, Loaded, StoreExt, use_cases};
 
-use crate::domain::model::{
-    DisplayName, Follow, FollowError, Handle, Person, Suggestion, SuggestionLimit,
-};
+use crate::domain::model::{DisplayName, Follow, Handle, Person, Suggestion, SuggestionLimit};
 use crate::domain::port::{FollowGraph, PersonStore};
 
 /// Someone joining.
@@ -47,28 +45,18 @@ impl People {
     /// systems in one database, but not one transaction (graph writes cannot yet commit
     /// with a store's, ADR-019). Nothing is written to the store, so there is nothing
     /// to leave half done, and the graph's write is idempotent: a retry is safe.
-    pub async fn follow(
-        &self,
-        who: Handle,
-        whom: Handle,
-        _cx: &Context,
-    ) -> Result<(), FollowError> {
+    pub async fn follow(&self, who: Handle, whom: Handle, _cx: &Context) -> DomainResult<()> {
         let follow = Follow::new(who, whom)?;
         self.both_exist(&follow).await?;
-        Ok(self.graph.follow(&follow).await?)
+        self.graph.follow(&follow).await
     }
 
     /// `who` no longer follows `whom`; done already if they did not. The same rules
     /// as [`follow`](Self::follow).
-    pub async fn unfollow(
-        &self,
-        who: Handle,
-        whom: Handle,
-        _cx: &Context,
-    ) -> Result<(), FollowError> {
+    pub async fn unfollow(&self, who: Handle, whom: Handle, _cx: &Context) -> DomainResult<()> {
         let follow = Follow::new(who, whom)?;
         self.both_exist(&follow).await?;
-        Ok(self.graph.unfollow(&follow).await?)
+        self.graph.unfollow(&follow).await
     }
 
     /// Whom `who` follows, by handle.
@@ -196,20 +184,17 @@ mod tests {
         let cx = Context::new();
         let yourself = people.follow(handle("ada"), handle("ada"), &cx).await;
         assert!(
-            matches!(yourself, Err(FollowError::Yourself)),
+            matches!(yourself, Err(DomainError::Unprocessable { .. })),
             "{yourself:?}"
         );
         let yourself = people.unfollow(handle("ada"), handle("ada"), &cx).await;
         assert!(
-            matches!(yourself, Err(FollowError::Yourself)),
+            matches!(yourself, Err(DomainError::Unprocessable { .. })),
             "{yourself:?}"
         );
         for (who, whom) in [("ada", "cy"), ("cy", "ada")] {
             let unknown = people.follow(handle(who), handle(whom), &cx).await;
-            assert!(
-                matches!(unknown, Err(FollowError::Domain(DomainError::NotFound))),
-                "{unknown:?}"
-            );
+            assert!(matches!(unknown, Err(DomainError::NotFound)), "{unknown:?}");
         }
         let unknown = people
             .suggestions(handle("cy"), SuggestionLimit::default(), &cx)
