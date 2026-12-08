@@ -2247,6 +2247,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "serde",
+ "serde_ignored",
  "serde_json",
  "tempfile",
  "tokio",

@@ -56,9 +56,14 @@ changing it, and write a new one (see the `write-adr` skill) for a new decision.
   is transient: stored scopes or policies that are stale or not loaded yet.
 - **The website stays current.** `site/` describes what `main` does. A change to public
   behaviour or configuration updates the page in `site/content/` that describes it in the
-  same pull request (a features page; the configuration guide once #96 exists), and
-  something built moves off `site/content/coming.md`. The site is a showcase, not a
-  reference: `site/README.md` says what belongs on it. The tutorials quote
+  same pull request (a features page), and something built moves off
+  `site/content/coming.md`. A configuration key added, renamed, removed or given another
+  default updates both the configuration guide's page for its section
+  (`site/content/configuration/reference/<section>.md`) and
+  `site/content/configuration/reference.yaml`, the complete configuration the guide
+  quotes, which `jenny-server`'s `tests/configuration_reference.rs` loads with every
+  feature on, refusing a key the runtime does not read. Apart from that guide, the site
+  is a showcase, not a reference: `site/README.md` says what belongs on it. The tutorials quote
   `examples/basic` and `examples/helpdesk` (`// ANCHOR: <name>` regions, and unique
   lines in `basic`, which carries no markers), so an edit there can break `just site`:
   keep the anchors, and run `just site-check`.
