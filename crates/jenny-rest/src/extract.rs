@@ -240,7 +240,6 @@ impl<S: Send + Sync> FromRequestParts<S> for Listing {
 /// can take both.
 ///
 /// ```
-/// # use std::sync::Arc;
 /// use jenny_rest::{ApiResult, Body, Query};
 /// use serde::Deserialize;
 ///
@@ -263,12 +262,12 @@ pub struct Query<T>(pub T);
 /// matched, so routing, `MatchedPath` and a derived `PATCH` (ADR-014) see no difference.
 /// A segment that does not deserialize (`/notes/not-a-uuid` for a `Path<Uuid>`) is a
 /// `400` problem document, type `urn:jenny:problem:invalid`, whose `detail` is axum's
-/// message, which names the segment and what was wrong with it. What axum treats as a
+/// message: the value and what was wrong with it (for a `Uuid`, the uuid crate's own
+/// words), and for a tuple or a struct which segment. What axum treats as a
 /// fault of the service rather than of the request (a `T` with the wrong number of
 /// parameters for its route) stays a `500`, its message logged and withheld.
 ///
 /// ```
-/// # use std::sync::Arc;
 /// use jenny_rest::{ApiResult, Body, Path};
 /// use uuid::Uuid;
 ///
