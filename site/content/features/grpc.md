@@ -36,5 +36,8 @@ the standard health and reflection services.
   [`jenny::proto`](https://docs.rs/jenny/latest/jenny/proto/index.html),
   [`Body`](https://docs.rs/jenny-rest/latest/jenny_rest/struct.Body.html)
 - Decision: [ADR-021 protobuf contracts](https://github.com/sashakm/jenny/blob/main/docs/adr/ADR-021-protobuf-contracts.md)
-- Example: [`kitchen-sink`](https://github.com/sashakm/jenny/tree/main/examples/kitchen-sink)
+- Tutorial: [One service, three protocols](@/tutorials/multi-protocol.md)
+- Examples: [`multi-protocol`](https://github.com/sashakm/jenny/tree/main/examples/multi-protocol),
+  one set of use cases as JSON, protobuf and gRPC with a test across them;
+  [`kitchen-sink`](https://github.com/sashakm/jenny/tree/main/examples/kitchen-sink)
   (`adapter/inbound/grpc.rs`); `cargo jenny new --features grpc` generates the same
