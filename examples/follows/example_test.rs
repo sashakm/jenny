@@ -322,6 +322,10 @@ async fn follows(url: String, schema: String, graph: String, admin: PgPool) {
     let problem: Value = response.json().await.unwrap();
     assert_eq!(problem["status"], 422, "{problem}");
     assert_eq!(
+        problem["type"], "urn:jenny:problem:unprocessable",
+        "{problem}"
+    );
+    assert_eq!(
         api.unfollow("ada", "ada").await,
         StatusCode::UNPROCESSABLE_ENTITY
     );
