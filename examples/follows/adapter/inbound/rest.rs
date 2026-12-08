@@ -1,16 +1,17 @@
 //! HTTP in: the DTOs, their conversion into commands, and the status codes.
 //!
 //! A malformed handle is 400, a taken one 409, an unknown person 404, and following
-//! yourself 422: a [`FollowError`] of the domain's own, which [`From`] below turns into
-//! problem JSON. Everything else is jenny's `DomainError` mapping.
+//! yourself 422 (`DomainError::Unprocessable`): all of it jenny's `DomainError`
+//! mapping. A query that does not parse (`?limit=abc`) is a 400 problem too, through
+//! jenny's `Query`.
 
-use axum::extract::{Path, Query, State};
-use jenny::rest::{ApiResult, Body, Ctx, Problem, Routes, StatusCode, Versioned};
+use axum::extract::State;
+use jenny::rest::{ApiResult, Body, Ctx, Path, Query, Routes, StatusCode, Versioned};
 use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 
 use crate::application::people::{Join, People};
-use crate::domain::model::{DisplayName, FollowError, Handle, Person, SuggestionLimit};
+use crate::domain::model::{DisplayName, Handle, Person, SuggestionLimit};
 
 /// Someone joining.
 #[derive(Debug, Default, Deserialize, Dto)]
@@ -75,15 +76,6 @@ impl TryFrom<PersonRequest> for Join {
             handle: Handle::new(dto.handle)?,
             display_name: DisplayName::new(dto.display_name)?,
         })
-    }
-}
-
-impl From<FollowError> for Problem {
-    fn from(error: FollowError) -> Self {
-        match error {
-            FollowError::Yourself => Problem::unprocessable(error.to_string()),
-            FollowError::Domain(error) => error.into(),
-        }
     }
 }
 

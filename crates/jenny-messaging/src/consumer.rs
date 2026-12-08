@@ -11,7 +11,7 @@
 //! | The handler | The message |
 //! |---|---|
 //! | succeeded | ack |
-//! | the payload did not decode; `Invalid`, `NotFound`, `Forbidden`, `Unauthenticated` | term, with a warning |
+//! | the payload did not decode; `Invalid`, `Unprocessable`, `NotFound`, `Forbidden`, `Unauthenticated` | term, with a warning |
 //! | `Internal`, `Stale`, `Conflict` | nak, redelivered after `backoff`, until `max_deliver`; then term |
 //! | `Unavailable` (an authorizer that cannot decide now, its stored scopes stale; an identity source that is down) | nak, redelivered after the error's `retry_after` (at least 1 s), however often: never termed nor dead-lettered for it |
 //!

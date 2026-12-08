@@ -34,7 +34,7 @@
 //! `Blobs` port writes them (streaming and multipart are *Not built yet*, ADR-018).
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use jenny::Dto;
@@ -42,7 +42,9 @@ use jenny::port::{Blob, BlobInfo};
 use jenny::rest::header::{
     CONTENT_DISPOSITION, CONTENT_TYPE, ETAG, IF_MATCH, IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS,
 };
-use jenny::rest::{ApiResult, Body, Ctx, HeaderMap, HeaderValue, Problem, Routes, StatusCode};
+use jenny::rest::{
+    ApiResult, Body, Ctx, HeaderMap, HeaderValue, Path, Problem, Query, Routes, StatusCode,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::application::files::{Condition, DropFolder, Upload};

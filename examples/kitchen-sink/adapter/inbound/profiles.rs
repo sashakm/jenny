@@ -12,9 +12,9 @@
 //!   -H 'content-type: application/json' -d '{"attributes": {"department": "editorial"}}'
 //! ```
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use jenny::Dto;
-use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Routes, Versioned};
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Path, Routes, Versioned};
 use jenny::security::UserProfiles;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

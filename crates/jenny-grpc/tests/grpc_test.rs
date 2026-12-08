@@ -93,6 +93,7 @@ async fn get(State(notes): State<Notes>, cx: Context, request: NoteId) -> GrpcRe
         "forbidden" => DomainError::forbidden("no"),
         "conflict" => DomainError::conflict("taken"),
         "stale" => DomainError::stale("version 3 is not 2"),
+        "yourself" => DomainError::unprocessable("nobody can follow themselves"),
         "broken" => DomainError::internal("password=hunter2 at db-7"),
         id => {
             return Ok(Note {
@@ -304,6 +305,7 @@ async fn each_domain_error_is_its_status_and_internal_details_stay_in() {
         ("forbidden", Code::PermissionDenied),
         ("conflict", Code::Aborted),
         ("stale", Code::FailedPrecondition),
+        ("yourself", Code::InvalidArgument),
         ("broken", Code::Internal),
     ] {
         let status = get_note(&mut client, id(name)).await.unwrap_err();

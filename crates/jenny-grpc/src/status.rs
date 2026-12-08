@@ -28,6 +28,7 @@ pub const RETRY_PUSHBACK: &str = "grpc-retry-pushback-ms";
 /// | `Stale` | `FAILED_PRECONDITION` |
 /// | `Internal` | `INTERNAL`, with the detail and its causes logged and never sent |
 /// | `Unavailable` | `UNAVAILABLE`, the retry hint in the message and in [`RETRY_PUSHBACK`]; the detail logged at `warn`, never sent |
+/// | `Unprocessable` | `INVALID_ARGUMENT`: the request cannot succeed as sent, whatever the server's state (`FAILED_PRECONDITION` is `Stale`'s) |
 ///
 /// [`AuthenticationError::Unavailable`] is `UNAVAILABLE` too, with the retry hint in the
 /// message and, in milliseconds, in the [`RETRY_PUSHBACK`] metadata.
@@ -109,6 +110,9 @@ pub fn domain_status(error: DomainError) -> Status {
             warn!(error = %detail, "unavailable answering a gRPC call");
             unavailable("unavailable", retry_after)
         }
+        // gRPC has no 422. The request cannot succeed as sent, whatever the server's
+        // state, which is `INVALID_ARGUMENT`; `FAILED_PRECONDITION` is `Stale`'s.
+        DomainError::Unprocessable { detail } => Status::invalid_argument(detail),
     }
 }
 
@@ -174,9 +178,17 @@ mod tests {
                 DomainError::unavailable("x", Duration::from_secs(1)),
                 Code::Unavailable,
             ),
+            (DomainError::unprocessable("x"), Code::InvalidArgument),
         ] {
             assert_eq!(GrpcError::from(error).status().code(), code);
         }
+    }
+
+    #[test]
+    fn unprocessable_is_invalid_argument_with_its_detail() {
+        let status = domain_status(DomainError::unprocessable("you cannot follow yourself"));
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(status.message(), "you cannot follow yourself");
     }
 
     #[test]

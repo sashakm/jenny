@@ -34,10 +34,10 @@ impl std::fmt::Display for Endpoint {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use jenny_rest::{ApiResult, Body, Ctx, Routes};
+/// use jenny_rest::{ApiResult, Body, Ctx, Path, Routes};
 /// # use jenny_core::domain::DomainError;
 /// # use jenny_core::port::Context;
-/// # use axum::extract::{Path, State};
+/// # use axum::extract::State;
 /// # #[derive(Clone)] struct NoteUseCases;
 /// # impl NoteUseCases {
 /// #     async fn list(&self, _: &Context) -> Result<String, DomainError> { Ok(String::new()) }

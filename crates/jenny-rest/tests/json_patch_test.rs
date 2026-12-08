@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use jenny_core::domain::{Aggregate, DomainError, DomainResult};
@@ -14,7 +14,7 @@ use jenny_core::memory::Memory;
 use jenny_core::port::{Store, StoreExt};
 use jenny_rest::Body as RestBody;
 use jenny_rest::{
-    ApiResult, IfMatch, JSON_PATCH_CONTENT_TYPE, RestAdapter, RouteId, Routes, StatusCode,
+    ApiResult, IfMatch, JSON_PATCH_CONTENT_TYPE, Path, RestAdapter, RouteId, Routes, StatusCode,
     Versioned,
 };
 use serde::{Deserialize, Serialize};

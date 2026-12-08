@@ -159,6 +159,25 @@ async fn create(...) -> ApiResult<(StatusCode, Body<Created>)> {
 
 Both `?` operators — the `TryFrom` and the use case — go through the same conversion.
 
+The mapping, which gRPC and the inbound event handlers follow in their own terms:
+
+| `DomainError` | Status | `type` |
+|---|---|---|
+| `NotFound` | 404 | `urn:jenny:problem:not-found` |
+| `Invalid` | 400, with `errors` | `urn:jenny:problem:invalid` |
+| `Unauthenticated` | 401, with `WWW-Authenticate` | `urn:jenny:problem:unauthenticated` |
+| `Forbidden` | 403 | `urn:jenny:problem:forbidden` |
+| `Conflict` | 409 | `urn:jenny:problem:conflict` |
+| `Stale` | 412 | `urn:jenny:problem:precondition-failed` |
+| `Unprocessable` | 422 | `urn:jenny:problem:unprocessable` |
+| `Internal` | 500, detail withheld | `urn:jenny:problem:internal` |
+| `Unavailable` | 503, with `Retry-After`, detail withheld | `urn:jenny:problem:unavailable` |
+
+`Invalid` is a malformed request, or input that breaks an invariant of its own;
+`Unprocessable` is a well-formed request that a domain rule refuses (following yourself).
+Both are final: gRPC answers each `INVALID_ARGUMENT`, and an inbound event that fails with
+either is not retried.
+
 Choices worth recording:
 
 - **RFC 9457, not a bespoke envelope.** Clients that already understand problem details
@@ -175,8 +194,11 @@ Choices worth recording:
   know which.
 
 `jenny_rest::Body` (once `jenny_rest::Json`, a newtype over `axum::Json`) reads and
-writes bodies with every rejection a `Problem`, and the runtime installs problem-shaped
-404 and 405 fallbacks. The result is that every failure a client can provoke has one
+writes bodies with every rejection a `Problem`, `jenny_rest::Query` and `jenny_rest::Path`
+(#134) wrap axum's extractors and answer a query string or path segment that does not
+deserialize as a `400` problem with axum's message as the `detail` (axum's own answer
+in `text/plain`; what axum counts as the service's fault, a `Path` that does not fit its
+route, stays a `500`), and the runtime installs problem-shaped 404 and 405 fallbacks. The result is that every failure a client can provoke has one
 content type and one shape. `Body` negotiates JSON and, with `protobuf`, binary protobuf
 by `Content-Type` and `Accept` (ADR-021); a `Problem` stays JSON whatever `Accept` says,
 and an `Accept` nothing satisfies is a `406` in JSON for `GET` and `HEAD`; an unsafe

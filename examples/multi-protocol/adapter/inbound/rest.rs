@@ -9,8 +9,8 @@
 //! `GET` and the writes return the version as an `ETag`; `PUT` takes it back as
 //! `If-Match` and answers 412 when the bookmark has moved on.
 
-use axum::extract::{Path, State};
-use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Routes, StatusCode, Versioned};
+use axum::extract::State;
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Path, Routes, StatusCode, Versioned};
 use uuid::Uuid;
 
 use crate::adapter::inbound::contract::{BookmarkList, BookmarkRequest, BookmarkResponse};

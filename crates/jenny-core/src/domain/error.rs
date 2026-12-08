@@ -26,6 +26,7 @@ pub type ErrorSource = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// | [`Stale`](Self::Stale) | 412 | `FAILED_PRECONDITION` |
 /// | [`Internal`](Self::Internal) | 500 | `INTERNAL` |
 /// | [`Unavailable`](Self::Unavailable) | 503, `Retry-After` | `UNAVAILABLE`, `grpc-retry-pushback-ms` |
+/// | [`Unprocessable`](Self::Unprocessable) | 422 | `INVALID_ARGUMENT` |
 #[derive(Debug, Error)]
 pub enum DomainError {
     /// The addressed thing does not exist.
@@ -83,6 +84,15 @@ pub enum DomainError {
         detail: String,
         retry_after: Duration,
     },
+
+    /// The request is well formed and understood, and a domain rule still refuses it:
+    /// following yourself, closing an order that has shipped. Use
+    /// [`Invalid`](Self::Invalid) when the request itself is malformed or its input
+    /// breaks an invariant of its own (a missing field, a title too long); use this when
+    /// the input is fine on its own and the domain will not apply it. Like `Invalid` it
+    /// is final: sending the same request again cannot succeed.
+    #[error("unprocessable: {detail}")]
+    Unprocessable { detail: String },
 }
 
 impl DomainError {
@@ -128,6 +138,13 @@ impl DomainError {
         }
     }
 
+    /// Well formed, and refused by a domain rule; see [`Unprocessable`](Self::Unprocessable).
+    pub fn unprocessable(detail: impl Into<String>) -> Self {
+        Self::Unprocessable {
+            detail: detail.into(),
+        }
+    }
+
     /// Not available right now; worth asking again after `retry_after`.
     pub fn unavailable(detail: impl Into<String>, retry_after: Duration) -> Self {
         Self::Unavailable {
@@ -165,6 +182,7 @@ impl DomainError {
             Self::Stale { .. } => "stale",
             Self::Internal { .. } => "internal",
             Self::Unavailable { .. } => "unavailable",
+            Self::Unprocessable { .. } => "unprocessable",
         }
     }
 
@@ -255,6 +273,17 @@ mod tests {
                 .to_string()
                 .contains("missing field 'title'")
         );
+    }
+
+    #[test]
+    fn unprocessable_is_its_own_kind() {
+        let err = DomainError::unprocessable("you cannot follow yourself");
+        assert!(
+            matches!(&err, DomainError::Unprocessable { detail } if detail == "you cannot follow yourself")
+        );
+        assert_eq!(err.kind(), "unprocessable");
+        assert_eq!(err.retry_after(), None);
+        assert_eq!(err.to_string(), "unprocessable: you cannot follow yourself");
     }
 
     #[test]

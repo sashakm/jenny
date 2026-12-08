@@ -5,8 +5,10 @@
 //! as problem JSON. A `PUT` without one sets the flag whatever it was, creating it
 //! (`201`) when there is none.
 
-use axum::extract::{Path, Query, State};
-use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Routes, StatusCode, Versioned};
+use axum::extract::State;
+use jenny::rest::{
+    ApiResult, Body, Ctx, IfMatch, Listing, Path, Query, Routes, StatusCode, Versioned,
+};
 use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 

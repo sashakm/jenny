@@ -14,7 +14,7 @@ jenny = { version = "0.1", features = ["rest"] }
 ## What it holds
 
 - `RestAdapter` (plain or JSON Patch mode) and `Routes`, a resource's routes
-- `Body` (JSON, and with `protobuf` binary protobuf), `Problem` (RFC 9457 errors), `Listing` and `Versioned`/`IfMatch`
+- `Body` (JSON, and with `protobuf` binary protobuf), `Problem` (RFC 9457 errors), `Query` and `Path` (rejecting as problems), `Listing` and `Versioned`/`IfMatch`
 - the authentication, authorization and CORS layers, with Cedar asked about the matched route template
 - with `streams`, `Routes::events` and `Routes::changes` (Server-Sent Events); with `websocket`, `Routes::socket`
 

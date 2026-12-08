@@ -8,8 +8,8 @@
 //!
 //! ```
 //! use std::sync::Arc;
-//! use axum::extract::{Path, State};
-//! use jenny_rest::{ApiResult, Body, Ctx, Routes};
+//! use axum::extract::State;
+//! use jenny_rest::{ApiResult, Body, Ctx, Path, Routes};
 //! # use jenny_core::domain::{DomainError, Validate, ValidationErrors};
 //! # use jenny_core::port::Context;
 //! # use serde::{Deserialize, Serialize};
@@ -121,7 +121,8 @@ pub mod socket;
 
 /// The underlying web framework, re-exported so a service needs one dependency rather
 /// than three. Reach for it whenever you want something jenny does not wrap:
-/// `axum::extract::{Path, Query, State}`, `axum::routing::any`, `axum::Router`.
+/// `axum::extract::State`, `axum::routing::any`, `axum::Router`. Take [`Path`] and
+/// [`Query`] from jenny rather than from axum: they reject as problem documents.
 #[doc(no_inline)]
 pub use axum;
 /// The tower middleware collection — compression, timeouts, request ids, tracing.
@@ -140,7 +141,7 @@ pub use metrics::HttpMetrics;
 #[doc(inline)]
 pub use body::{Body, JSON_CONTENT_TYPE, PROTOBUF_CONTENT_TYPE, Wire};
 #[doc(inline)]
-pub use extract::{Ctx, Listing, REQUEST_ID_HEADER, RouteId};
+pub use extract::{Ctx, Listing, Path, Query, REQUEST_ID_HEADER, RouteId};
 #[doc(inline)]
 pub use patch::JSON_PATCH_CONTENT_TYPE;
 #[doc(inline)]

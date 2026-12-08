@@ -16,8 +16,8 @@
 //! shape, ignoring what it does not take, so a patch applies to exactly what a client
 //! read — and one that tries to change an ignored field is refused with 422.
 
-use axum::extract::{Path, State};
-use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Routes, StatusCode, Versioned};
+use axum::extract::State;
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Path, Routes, StatusCode, Versioned};
 use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

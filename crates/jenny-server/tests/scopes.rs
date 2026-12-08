@@ -275,6 +275,11 @@ async fn the_endpoints_manage_scopes_and_the_authorizer_sees_each_write_at_once(
             .0,
         404
     );
+    // A segment that is not UTF-8 once decoded is a 400 problem document, not axum's
+    // plain text (#134).
+    let (status, _, body) = request(addr, "GET", "/j/scopes/%FF", Some("admin"), None).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["type"], "urn:jenny:problem:invalid", "{body}");
     // A query a member route does not take is a problem document too.
     let (status, _, body) = request(
         addr,
