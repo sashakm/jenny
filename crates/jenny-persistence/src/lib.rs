@@ -82,6 +82,7 @@ pub use postgres::{Postgres, PostgresConfig};
 #[doc(inline)]
 pub use query_format::{QueryFormat, QueryFormatExt};
 /// The driver underneath, for a port implemented by hand against [`Postgres::pool`].
+#[doc(no_inline)]
 pub use sqlx;
 #[doc(inline)]
 pub use table::PgTable;

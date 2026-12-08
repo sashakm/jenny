@@ -1,4 +1,4 @@
-//! W3C trace context in and out of headers, for `jenny_core::trace` (ADR-026).
+//! W3C trace context in and out of headers, for [`jenny_core::trace`] (ADR-026).
 
 use jenny_core::port::Headers;
 use jenny_core::trace::{RemoteParent, TracePropagation};

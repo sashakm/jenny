@@ -48,6 +48,11 @@ default = []
 # descriptors, and `ProtoContract`, which renders and checks the `.proto`.
 protobuf = ["dep:prost", "dep:prost-types"]
 
+# `proto` is behind `protobuf`: without it docs.rs has no `jenny_core::proto`, and every
+# link to its items from the other crates' docs would 404.
+[package.metadata.docs.rs]
+all-features = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 # Capturing what the scheduler logs when a lease is lost.

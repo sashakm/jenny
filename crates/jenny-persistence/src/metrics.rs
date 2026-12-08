@@ -1,5 +1,5 @@
 //! Postgres client metrics, after OpenTelemetry's database conventions, recorded through
-//! `jenny_core::metrics`.
+//! [`jenny_core::metrics`].
 
 use std::borrow::Cow;
 use std::future::Future;

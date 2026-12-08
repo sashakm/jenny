@@ -5,7 +5,7 @@
 //! optional static entities, as [`PolicyDocuments`]. The authorizer parses and validates
 //! them into a snapshot of its own and swaps it in whole, so a source only reads.
 //! [`PolicyFiles`] reads them from files, which is what `security.policies` configures in
-//! jenny-server. The trait lives here rather than in `jenny_core::port` because what it
+//! jenny-server. The trait lives here rather than in [`jenny_core::port`] because what it
 //! carries is Cedar (ADR-001).
 
 use std::fmt;
