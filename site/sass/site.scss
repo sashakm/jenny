@@ -249,6 +249,13 @@ pre {
   }
 }
 
+// The crates.io release badge (img.shields.io), pushed to the footer's right edge.
+.footer__badge {
+  margin-left: auto;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
 // Landing page -----------------------------------------------------------------------
 
 .hero {
