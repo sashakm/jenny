@@ -18,10 +18,16 @@
   language, which otherwise follows the file's extension. `text` captions the quote with
   a markdown line instead of HTML, for llms-full.txt (components/llms.md).
 
-  scripts/build-site.sh copies examples/ into site/quoted/ before Zola runs.
+  scripts/build-site.sh copies examples/ into site/quoted/ before Zola runs. A path
+  under site/ (`site/content/configuration/reference.yaml`, which a test of jenny-server
+  loads) is read where it is, since Zola reads site/ itself.
 -#}
 {% component code(path: string, anchor: string = None, from: string = None, to: string = "}", lang: string = None, text: bool = false, @config) %}
-{%- set source = load_data(path="quoted/" ~ path, format="plain") -%}
+{%- if path is starting_with(pat="site/") -%}
+  {%- set source = load_data(path=path | replace(from="site/", to=""), format="plain") -%}
+{%- else -%}
+  {%- set source = load_data(path="quoted/" ~ path, format="plain") -%}
+{%- endif -%}
 {%- if anchor is not none -%}
   {%- set opened = source | split(pat="ANCHOR: " ~ anchor ~ "\n") -%}
   {%- if opened | length != 2 -%}

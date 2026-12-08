@@ -1,8 +1,6 @@
-# <img src="https://raw.githubusercontent.com/sashakm/jenny/main/docs/media/Logo/jenny-logo.svg" alt="" height="40" align="center"> jenny
+# <img src="https://raw.githubusercontent.com/sashakm/jenny/main/docs/media/Logo/jenny-logo.svg" alt="" height="80" align="center"> jenny
 
 A pragmatic hexagonal webservice framework for Rust.
-
-**Website: <https://sashakm.github.io/jenny/>** — what jenny does, feature by feature.
 
 [![CI](https://github.com/sashakm/jenny/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sashakm/jenny/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/sashakm/jenny/graph/badge.svg?branch=main)](https://codecov.io/gh/sashakm/jenny)

@@ -119,6 +119,8 @@ opentelemetry_sdk = { workspace = true, features = ["testing"] }
 base64 = { workspace = true }
 http = { workspace = true }
 tempfile = { workspace = true }
+# Unknown keys in the configuration guide's reference file (`tests/configuration_reference.rs`).
+serde_ignored = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 utoipa = { workspace = true }

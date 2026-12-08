@@ -1,0 +1,273 @@
+# A complete jenny configuration: every section the runtime reads, with as many keys as
+# can be set together, each at a value that loads. It is not a configuration to deploy:
+# paths, URLs and secrets are placeholders.
+#
+# The configuration guide (https://sashakm.github.io/jenny/configuration/) quotes it,
+# region by region (the ANCHOR comments), and crates/jenny-server/tests/
+# configuration_reference.rs loads it with every feature on: a key the runtime does not
+# read, or a value of the wrong type, fails that test. A key added, renamed or removed
+# in code updates this file and the guide's page in the same pull request (CLAUDE.md).
+#
+# ANCHOR: reference
+# ANCHOR: service
+service_name: notes                 # default: the package name (jenny::service!())
+service_version: "1.4.0"            # default: the package version
+system:
+  roles: [Maintenance]              # held by System[notes/tasks] and System[notes/events]
+# ANCHOR_END: service
+# ANCHOR: tasks
+tasks:
+  lease:                            # unset: every replica runs every task
+    backend: postgres               # memory | postgres | nats
+    ttl: 30                         # seconds
+# ANCHOR_END: tasks
+# ANCHOR: server
+# ANCHOR: server_listener
+server:
+  address: "[::]:8000"
+  body_limit: 262144                # bytes
+  api_path: /api
+  framework_path: /j
+  shutdown_delay_seconds: 5
+  shutdown_timeout_seconds: 30
+# ANCHOR_END: server_listener
+  # ANCHOR: server_tls
+  tls:
+    cert: /etc/tls/server/tls.crt
+    key: /etc/tls/server/tls.key
+    client_ca: /etc/tls/client-ca/ca.crt
+    client_auth: optional           # none | optional | required
+    crls: [/etc/tls/client-ca/ca.crl]
+    refresh_interval: 10            # seconds
+  # ANCHOR_END: server_tls
+  # ANCHOR: server_forwarded
+  forwarded_client_cert:
+    enabled: true
+    format: xfcc                    # xfcc | nginx
+    header: x-forwarded-client-cert # default: the format's
+    trusted_proxies: ["10.0.12.34/32"]
+  # ANCHOR_END: server_forwarded
+  # ANCHOR: server_management
+  management:
+    address: "[::]:8081"
+    tls:
+      cert: /etc/tls/server/tls.crt
+      key: /etc/tls/server/tls.key
+      client_ca: /etc/tls/client-ca/ca.crt
+      client_auth: optional
+  # ANCHOR_END: server_management
+  # ANCHOR: server_endpoints
+  endpoints:
+    probes: { enabled: true, listener: management, path: /j/health, log_requests: false }
+    status: { enabled: true }
+    metrics:
+      enabled: true
+      listener: management
+      path: /j/metrics
+      log_requests: false
+      auth:
+        username: prometheus
+        password: change-me         # JENNY__SERVER__ENDPOINTS__METRICS__AUTH__PASSWORD
+    openapi: { enabled: true, listener: management }
+    swagger: { enabled: true }      # follows openapi's listener
+    public_status: { enabled: true, listener: api, path: /status }
+    jwks: { enabled: true }
+    keys: { enabled: true, log_requests: true }
+    profile: { enabled: true }
+    scopes: { enabled: true, path: /j/scopes }
+    grpc_health: { enabled: true, listener: grpc }
+    grpc_reflection: { enabled: false }
+  # ANCHOR_END: server_endpoints
+  # ANCHOR: server_grpc
+  grpc:
+    address: "[::]:50051"
+    tls:
+      cert: /etc/tls/server/tls.crt
+      key: /etc/tls/server/tls.key
+    max_message_size: 4194304       # bytes; default: body_limit
+  # ANCHOR_END: server_grpc
+  # ANCHOR: server_streams
+  streams:
+    heartbeat_seconds: 15
+    max_per_instance: 1000
+    max_per_principal: 10
+    queue: 64
+    source: { nats: { stream: NOTES } }   # or bus, the default
+  # ANCHOR_END: server_streams
+# ANCHOR_END: server
+# ANCHOR: telemetry
+telemetry:
+  service_name: notes               # default: the top-level service_name
+  service_version: "1.4.0"          # default: the top-level service_version
+  logs:
+    stdout:
+      format: json                  # pretty | compact | json
+      level: info,jenny_server=debug   # RUST_LOG syntax; RUST_LOG replaces it
+    otlp:
+      level: debug                  # what goes over OTLP, log records and spans
+  otlp:
+    endpoint: http://otel-collector:4317
+    protocol: grpc                  # grpc | http
+  sampling:
+    ratio: 0.25                     # 0.0..=1.0, parent-based
+# ANCHOR_END: telemetry
+# ANCHOR: messaging
+messaging:
+  buffer_size: 64
+  namespace: notes                  # default: service_name
+  events:
+    headers:
+      caller: true
+      source: true
+      trace: true
+  inbound:
+    principal: system               # system | envelope
+    max_deliver: 5
+    backoff: [1, 5, 30]             # seconds; the last repeats
+    dead_letter: NOTES.dead
+    max_in_flight: 1
+    ack_wait: 30                    # seconds
+    subscriptions:
+      - subject: notes.orders.created
+        principal: envelope
+        max_deliver: 10
+        backoff: [2, 10]
+        dead_letter: NOTES.orders.dead
+  nats:
+    url: tls://nats-1:4222,tls://nats-2:4222
+    refresh_interval: 30            # seconds
+    tls:
+      ca: /etc/tls/nats/ca.crt
+      cert: /etc/tls/nats/tls.crt
+      key: /etc/tls/nats/tls.key
+      handshake_first: false
+      server_name: nats.internal
+    auth:                           # at most one of creds, nkey, user + password, token
+      creds: /etc/nats/notes.creds
+# ANCHOR_END: messaging
+# ANCHOR: persistence
+persistence:
+  postgres:
+    url: postgres://notes@db:5432/notes   # JENNY__PERSISTENCE__POSTGRES__URL, with the password
+    max_connections: 10
+    min_connections: 0
+    acquire_timeout_seconds: 5
+    create_tables: true
+    outbox: true
+# ANCHOR_END: persistence
+# ANCHOR: objects
+objects:
+  url: s3://notes-attachments/notes
+  options:                          # object_store's, by name; or AWS_*
+    region: eu-central-1
+    endpoint: https://s3.eu-central-1.amazonaws.com
+    conditional_put: etag
+# ANCHOR_END: objects
+# ANCHOR: security
+security:
+  # ANCHOR: security_signed_keys
+  signed_keys:
+    max_ttl: 30d
+    min_rsa_bits: 2048
+    keys:
+      - kid: "2026-12"
+        path: /etc/jenny-keys/2026-12.pem
+      - kid: "2026-09"
+        path: /etc/jenny-keys/2026-09.pem
+        verify_only: true
+        algorithm: EdDSA
+    revocation:
+      store: postgres               # memory | postgres | nats
+      refresh_interval: 30s
+      max_staleness: 5m
+      on_stale: closed              # closed | open
+  # ANCHOR_END: security_signed_keys
+  # ANCHOR: security_certificates
+  certificates:
+    principal_id: uri_san_or_common_name
+    user_issuers: [/etc/pki/people-ca.pem]
+  # ANCHOR_END: security_certificates
+  # ANCHOR: security_policies
+  policies:
+    files: [policies/]
+    schema: policies/schema.cedarschema
+    entities: policies/entities.json
+    namespace: Notes
+    reload:
+      enabled: true
+      interval: 10s
+  # ANCHOR_END: security_policies
+  # ANCHOR: security_scopes
+  scopes:
+    store: postgres                 # memory | postgres | nats
+    refresh_interval: 10s
+    max_staleness: 5m
+    max_links_per_scope: 100
+  # ANCHOR_END: security_scopes
+  # ANCHOR: security_identity
+  identity:
+    attributes:
+      roles:
+        type: { set: string }
+        from: [{ claim: realm_access.roles }, { claim: groups }]
+      email:
+        type: string
+        from: [{ claim: email, if: email_verified }, { userinfo: email }]
+      team:
+        type: { entity: Team }
+        from: [{ claim: team_id }]
+        cedar: true
+      department:
+        type: string
+        from: [{ claim: dept }, { profile: department }]
+        on_api_key: reread          # snapshot | reread
+      cert_emails:
+        type: { set: string }
+        from: [{ certificate: san_email }]
+      address:
+        type: { record: { city: string, zip: string } }
+        from: [{ claim: address }]
+      display_name:
+        type: string
+        user_editable: true
+    profiles:
+      cache_ttl: 60s
+      failure_ttl: 5s
+    userinfo:
+      url: https://idp.example.com/oauth2/userinfo
+      timeout: 2s
+      failure_ttl: 5s
+      max_cache_ttl: 1h
+      required: false
+    introspection:
+      url: https://idp.example.com/oauth2/introspect
+      client_id: notes
+      client_secret_path: /etc/jenny-idp/client-secret   # or client_secret
+      timeout: 2s
+      failure_ttl: 5s
+      max_cache_ttl: 1h
+  # ANCHOR_END: security_identity
+# ANCHOR_END: security
+# ANCHOR: applications
+applications:
+  notes:                            # yours: ServerContext::app_section("notes")
+    greeting: hello
+    # ANCHOR: authentication
+    authentication:                 # the scaffold's convention: an OidcConfig
+      issuer: [https://idp.example.com/realms/notes]
+      jwks_url: https://idp.example.com/realms/notes/protocol/openid-connect/certs
+      jwks_cache_ttl: 1800          # seconds
+      client_id: notes
+      client_secret: change-me      # where the provider needs one: set it through the environment
+      valid_audience: [notes]
+      valid_authorizing_parties: [notes, notes-web]
+      skip_issuer_validation: false
+      skip_audience_validation: false
+      min_rsa_bits: 2048
+    api_keys:                       # an ApiKeyConfig, if you read one
+      path: /etc/notes/api-keys.json
+      static_load: false
+      refresh_interval: 5           # seconds
+    # ANCHOR_END: authentication
+# ANCHOR_END: applications
+# ANCHOR_END: reference
