@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{#- A page with the documentation sidebar: every features page, the tutorials, then the other sections. -#}
+{#- A page with the documentation sidebar: every features page, the tutorials, the configuration guide, then the other sections. -#}
 {% block body_class %}docs{% endblock body_class %}
 
 {% block main %}
@@ -22,10 +22,23 @@
       {% endfor %}
       <li{% if current_path is starting_with(pat=helpdesk.path) %} class="active"{% if current_path == helpdesk.path %} aria-current="page"{% endif %}{% endif %}><a href="{{ helpdesk.permalink }}">{{ helpdesk.title }}</a></li>
     </ul>
+    {% set configuration = get_section(path="configuration/_index.md") %}
+    {% set reference = get_section(path="configuration/reference/_index.md") %}
+    <p class="sidebar__title"><a href="{{ configuration.permalink }}">Configuration</a></p>
+    <ul>
+      {#- How it works, the reference and its pages, then the recipes. -#}
+      {% set how = get_page(path="configuration/how-it-works.md") %}
+      {% set recipes = get_page(path="configuration/recipes.md") %}
+      <li{% if current_path == how.path %} class="active" aria-current="page"{% endif %}><a href="{{ how.permalink }}">{{ how.title }}</a></li>
+      <li{% if current_path == reference.path %} class="active" aria-current="page"{% endif %}><a href="{{ reference.permalink }}">{{ reference.title }}</a></li>
+      {% for p in reference.pages %}
+      <li{% if current_path == p.path %} class="active" aria-current="page"{% endif %}><a href="{{ p.permalink }}">· {{ p.title }}</a></li>
+      {% endfor %}
+      <li{% if current_path == recipes.path %} class="active" aria-current="page"{% endif %}><a href="{{ recipes.permalink }}">{{ recipes.title }}</a></li>
+    </ul>
     <p class="sidebar__title">Guides</p>
     <ul>
       <li{% if current_path == "/agents/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/agents/index.md') }}">For coding agents</a></li>
-      <li{% if current_path == "/configuration/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/configuration/_index.md') }}">Configuration</a></li>
       <li{% if current_path == "/coming/" %} class="active" aria-current="page"{% endif %}><a href="{{ get_url(path='@/coming.md') }}">Coming</a></li>
     </ul>
     <p class="sidebar__title">Reference</p>

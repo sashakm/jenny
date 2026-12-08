@@ -166,8 +166,8 @@ is the service's, passed through untouched. Add the key to `config.yaml`, a fiel
 `Config` struct in `src/lib.rs` (with a default), and read it in `build` with
 `server.context().app_section("<name>")`. Any value can be overridden by an environment
 variable: `JENNY__APPLICATIONS__<NAME>__<KEY>` (set it with `env` when the name has a
-dash, which no shell variable may). The [runtime](@/features/runtime.md) page
-says how configuration is layered.
+dash, which no shell variable may). The [configuration guide](@/configuration/_index.md)
+says how configuration is layered and lists every key the runtime reads.
 
 ## Before calling a change done
 

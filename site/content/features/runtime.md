@@ -34,6 +34,8 @@ closing backends in dependency order.
 
 ## Go deeper
 
+- Configuration: [how it works](@/configuration/how-it-works.md), and every key in the
+  [reference](@/configuration/reference/_index.md)
 - API docs: [`JennyServer`](https://docs.rs/jenny-server/latest/jenny_server/struct.JennyServer.html),
   [`jenny-server`](https://docs.rs/jenny-server/latest/jenny_server/)
 - Decisions: [ADR-007 the server runtime](https://github.com/sashakm/jenny/blob/main/docs/adr/ADR-007-server-runtime.md),
