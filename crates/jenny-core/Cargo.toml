@@ -8,6 +8,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "Domain vocabulary, ports and tasks for the jenny framework"
+readme = "README.md"
 
 [lib]
 path = "src/lib.rs"

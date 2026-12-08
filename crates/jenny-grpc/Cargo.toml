@@ -8,6 +8,7 @@ homepage.workspace = true
 authors.workspace = true
 repository.workspace = true
 description = "The gRPC driving adapter of the jenny framework, on tonic, without generated code"
+readme = "README.md"
 
 [lib]
 path = "src/lib.rs"
