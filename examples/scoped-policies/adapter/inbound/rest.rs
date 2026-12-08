@@ -17,9 +17,9 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use jenny::domain::ScopeId;
-use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Routes, StatusCode, Versioned};
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Path, Routes, StatusCode, Versioned};
 use jenny::{Authorizer, Context, DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 

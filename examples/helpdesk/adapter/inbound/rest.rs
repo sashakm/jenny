@@ -35,14 +35,14 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use jenny::domain::ScopeId;
 use jenny::port::Blob;
-use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Routes, StatusCode, Versioned};
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Path, Routes, StatusCode, Versioned};
 use jenny::{Authorizer, Context, DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

@@ -164,7 +164,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -176,8 +176,8 @@ use tracing::{info, warn};
 use jenny_core::domain::{CredentialKind, DomainError, Principal, PrincipalKind};
 use jenny_core::port::Store;
 use jenny_core::port::outbound::{AccessRequest, Authenticator, Authorizer, Resource};
-use jenny_rest::Problem;
 use jenny_rest::security::Authentication;
+use jenny_rest::{Path, Problem};
 use jenny_security::authentication::revocation::{
     Revocation, RevocationList, RevocationStore, RevokeRequest, RevokedKey, revoke,
 };

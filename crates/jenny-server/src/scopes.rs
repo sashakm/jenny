@@ -73,7 +73,7 @@ use std::collections::BTreeSet;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -88,7 +88,7 @@ use jenny_core::domain::scope::{Member, MemberKind, Scope, ScopeId};
 use jenny_core::port::outbound::{Authenticator, Authorizer};
 use jenny_core::scopes::ScopeAdmin;
 use jenny_rest::security::Authentication;
-use jenny_rest::{Ctx, IfMatch, Problem, Versioned};
+use jenny_rest::{Ctx, IfMatch, Path, Problem, Versioned};
 
 /// The table `security.scopes.store: postgres` keeps scopes in.
 pub const SCOPES_TABLE: &str = "jenny_scopes";
