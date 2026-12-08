@@ -39,8 +39,11 @@ that accepts its ADR and settles the open questions.
   `cargo jenny new --features cluster` with a StatefulSet chart ([#168](https://github.com/sashakm/jenny/issues/168)). Not planned:
   the ADR's step 4, several services cooperating, and Byzantine fault tolerance.
 - **QUIC**: a QUIC transport for the cluster, HTTP/3 beside the API listener's TCP, and
-  WebTransport for event streams and sockets, each with its TCP form kept
-  ([ADR-035](https://github.com/sashakm/jenny/blob/main/docs/adr/ADR-035-quic-and-http3.md), proposed).
+  WebTransport for event streams, sockets and live resources, each with its TCP form kept
+  ([ADR-035](https://github.com/sashakm/jenny/blob/main/docs/adr/ADR-035-quic-and-http3.md), proposed). Planned, after `jenny-cluster`: accepting the ADR
+  ([#215](https://github.com/sashakm/jenny/issues/215)), `jenny_server::quic` and an opt-in QUIC cluster transport ([#216](https://github.com/sashakm/jenny/issues/216)), HTTP/3 on the API
+  listener, with gRPC over it where gRPC shares it ([#217](https://github.com/sashakm/jenny/issues/217)), WebTransport ([#218](https://github.com/sashakm/jenny/issues/218)), and QUIC as
+  the default cluster transport, with HTTP/3 in the scaffold and chart ([#219](https://github.com/sashakm/jenny/issues/219)).
 
 ## Deferred parts of what is built
 
