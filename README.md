@@ -1370,18 +1370,23 @@ marked *accepted* are decided and wait for the issues named, unless marked built
 | [ADR-025](docs/adr/ADR-025-scopes-and-delegated-policies.md) | resource scopes and delegated Cedar policies: policies reloaded without a restart, scopes and memberships, delegation through Cedar templates, merging scopes (accepted; policy reload built by [#44](https://github.com/sashakm/jenny/issues/44), scopes and memberships by [#45](https://github.com/sashakm/jenny/issues/45), delegation through templates by [#46](https://github.com/sashakm/jenny/issues/46), merging scopes by [#47](https://github.com/sashakm/jenny/issues/47); implemented, with free-form delegated policies deferred) | ADR-011, ADR-023, ADR-024 |
 | [ADR-027](docs/adr/ADR-027-container-image-and-helm-chart.md) | a `Containerfile` and a Helm chart with cert-manager from the scaffold (accepted; the image built by [#31](https://github.com/sashakm/jenny/issues/31), the chart by [#35](https://github.com/sashakm/jenny/issues/35), the listeners' certificates by [#36](https://github.com/sashakm/jenny/issues/36); the platform chart later) | ADR-009, ADR-020, ADR-023, ADR-031 |
 | [ADR-034](docs/adr/ADR-034-container-based-dev-environment.md) | a container-based dev environment: `cargo jenny dev`, a step-ca dev PKI, dev identity providers (accepted; built by [#32](https://github.com/sashakm/jenny/issues/32), [#33](https://github.com/sashakm/jenny/issues/33) and [#34](https://github.com/sashakm/jenny/issues/34), and TLS on the listeners by [#36](https://github.com/sashakm/jenny/issues/36)) | ADR-009, ADR-027 |
-| **After day 2** | | |
-| [ADR-028](docs/adr/ADR-028-rust-frontends-with-dioxus.md) | Rust frontends with Dioxus, and a typed `jenny-client` | most of the above |
-| [ADR-030](docs/adr/ADR-030-server-side-wasm-components.md) | server-side WebAssembly components | ADR-023, ADR-025 |
-| **Milestone 3.0** | | |
-| [ADR-029](docs/adr/ADR-029-clustered-deployments.md) | clustered deployments: Raft-replicated state, then several services | everything |
+| **Milestone 2** | | |
+| [ADR-028](docs/adr/ADR-028-rust-frontends-with-dioxus.md) | Rust frontends with Dioxus, and a typed `jenny-client` (proposed; the series [#61](https://github.com/sashakm/jenny/issues/61) accepting the ADR, [#62](https://github.com/sashakm/jenny/issues/62) a core that builds for wasm32, [#63](https://github.com/sashakm/jenny/issues/63) `jenny-client` over REST, [#64](https://github.com/sashakm/jenny/issues/64) a UI adapter serving a single-page application, [#157](https://github.com/sashakm/jenny/issues/157) event streams and live resources in `jenny-client`) | most of the above |
+| [ADR-030](docs/adr/ADR-030-server-side-wasm-components.md) | server-side WebAssembly components (proposed; the series [#158](https://github.com/sashakm/jenny/issues/158) accepting the ADR, [#159](https://github.com/sashakm/jenny/issues/159) `jenny-wasm`, a runtime with limits, and validator components, [#160](https://github.com/sashakm/jenny/issues/160) signed components installed and reloaded as the `Component` principal, [#161](https://github.com/sashakm/jenny/issues/161) event-handler components with granted capabilities, [#162](https://github.com/sashakm/jenny/issues/162) attribute-resolver components) | ADR-023, ADR-025 |
+| **Milestone 3** | | |
+| [ADR-029](docs/adr/ADR-029-clustered-deployments.md) | clustered deployments: Raft-replicated state (proposed; step 1, leases, built by [#20](https://github.com/sashakm/jenny/issues/20); the series [#163](https://github.com/sashakm/jenny/issues/163) accepting the ADR, [#164](https://github.com/sashakm/jenny/issues/164) change notification across replicas, [#165](https://github.com/sashakm/jenny/issues/165) `jenny-cluster`, openraft over a pluggable transport, gRPC first, [#166](https://github.com/sashakm/jenny/issues/166) `RaftStore`, `RaftLease` and `RaftChangeNotifier`, [#167](https://github.com/sashakm/jenny/issues/167) a signed hash chain and `cluster verify`, [#168](https://github.com/sashakm/jenny/issues/168) `cargo jenny new --features cluster`, a StatefulSet chart and `just test-cluster`; step 4, several services, is not planned) | everything |
 
-The day-2 work goes in this order (ADR-031, authenticating to NATS, ADR-032, enriched
-event headers, ADR-020, the management listener, ADR-026, observability for day 2,
-ADR-029's step 1, leases so a scheduled task runs once per slot rather than once per
-replica, ADR-023, signed API keys, a key-algorithm policy and mTLS, ADR-027 with ADR-034
-(the series [#30](https://github.com/sashakm/jenny/issues/30)–[#36](https://github.com/sashakm/jenny/issues/36)), ADR-024 (the series [#38](https://github.com/sashakm/jenny/issues/38)–[#42](https://github.com/sashakm/jenny/issues/42)), ADR-025 (the series [#43](https://github.com/sashakm/jenny/issues/43)–[#47](https://github.com/sashakm/jenny/issues/47)) and ADR-021 (the series [#100](https://github.com/sashakm/jenny/issues/100), [#16](https://github.com/sashakm/jenny/issues/16)–[#18](https://github.com/sashakm/jenny/issues/18)) are built):
-ADR-022 is the last (accepted, the series [#50](https://github.com/sashakm/jenny/issues/50)–[#54](https://github.com/sashakm/jenny/issues/54), [#109](https://github.com/sashakm/jenny/issues/109) for its NATS source and [#110](https://github.com/sashakm/jenny/issues/110) for gRPC).
+Day 2 is complete, and was released as jenny 0.1.0. Day 2 was built in this order: ADR-031,
+authenticating to NATS, ADR-032, enriched event headers, ADR-020, the management
+listener, ADR-026, observability for day 2, ADR-029's step 1, leases so a scheduled task
+runs once per slot rather than once per replica, ADR-023, signed API keys, a key-algorithm
+policy and mTLS, ADR-027 with ADR-034 (the series [#30](https://github.com/sashakm/jenny/issues/30)–[#36](https://github.com/sashakm/jenny/issues/36)), ADR-024 (the series
+[#38](https://github.com/sashakm/jenny/issues/38)–[#42](https://github.com/sashakm/jenny/issues/42)), ADR-025 (the series [#43](https://github.com/sashakm/jenny/issues/43)–[#47](https://github.com/sashakm/jenny/issues/47)), ADR-021 (the series [#100](https://github.com/sashakm/jenny/issues/100),
+[#16](https://github.com/sashakm/jenny/issues/16)–[#18](https://github.com/sashakm/jenny/issues/18)) and ADR-022 (the series [#50](https://github.com/sashakm/jenny/issues/50)–[#54](https://github.com/sashakm/jenny/issues/54), [#109](https://github.com/sashakm/jenny/issues/109) for its NATS source and
+[#110](https://github.com/sashakm/jenny/issues/110) for gRPC).
+
+Milestone 2 comes next, ADR-028 and ADR-030, then Milestone 3, ADR-029. Each series begins
+with its "accept the ADR" issue, which settles the open questions before anything is built.
 
 Smaller gaps in what is already built are listed at the end of each accepted ADR, under
 *Not built yet*.
