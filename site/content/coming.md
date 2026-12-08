@@ -38,6 +38,9 @@ that accepts its ADR and settles the open questions.
   ([#166](https://github.com/sashakm/jenny/issues/166)), a signed hash chain over the Raft log with `cluster verify` ([#167](https://github.com/sashakm/jenny/issues/167)), and
   `cargo jenny new --features cluster` with a StatefulSet chart ([#168](https://github.com/sashakm/jenny/issues/168)). Not planned:
   the ADR's step 4, several services cooperating, and Byzantine fault tolerance.
+- **QUIC**: a QUIC transport for the cluster, HTTP/3 beside the API listener's TCP, and
+  WebTransport for event streams and sockets, each with its TCP form kept
+  ([ADR-035](https://github.com/sashakm/jenny/blob/main/docs/adr/ADR-035-quic-and-http3.md), proposed).
 
 ## Deferred parts of what is built
 
