@@ -52,7 +52,7 @@ streams = ["dep:futures"]
 websocket = ["streams", "axum/ws"]
 
 [dev-dependencies]
-jenny-security = { workspace = true }
+jenny-security = { path = "../jenny-security" }
 # Reading SSE bodies, and a paused clock for heartbeats and expiry.
 futures = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

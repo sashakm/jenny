@@ -126,7 +126,7 @@ tower = { workspace = true, features = ["util"] }
 utoipa = { workspace = true }
 uuid = { workspace = true }
 # gRPC test messages and an in-process client (`tests/grpc.rs`).
-jenny-macros = { workspace = true, features = ["protobuf"] }
+jenny-macros = { path = "../jenny-macros", features = ["protobuf"] }
 tonic-prost = { workspace = true }
 
 # Everything is feature-gated, so docs.rs would otherwise show next to nothing.

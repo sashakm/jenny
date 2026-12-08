@@ -41,7 +41,7 @@ streams = ["dep:serde_json"]
 
 [dev-dependencies]
 async-trait = { workspace = true }
-jenny-macros = { workspace = true, features = ["protobuf"] }
+jenny-macros = { path = "../jenny-macros", features = ["protobuf"] }
 serde = { workspace = true }
 # `#[derive(Dto)]` emits `::utoipa` impls when anything turns on `jenny-macros/openapi`.
 utoipa = { workspace = true }
