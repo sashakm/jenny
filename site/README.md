@@ -23,7 +23,7 @@ from `docs/media/Logo/` into `static/brand/` and the repository's `examples/` in
 | `content/_index.md` | the landing page's text (its layout is `templates/index.html`) |
 | `content/features/` | one page per feature area, ordered by `weight` |
 | `content/coming.md` | the roadmap: only what is not built |
-| `content/tutorials/` | the tutorials: `first-service.md`, and `helpdesk/`, one page per chapter, both ordered by `weight` |
+| `content/tutorials/` | the tutorials: `first-service.md`, `helpdesk/` (one page per chapter) and `multi-protocol.md`, ordered by `weight` |
 | `content/configuration/` | the configuration guide: `how-it-works.md`, `recipes.md`, and `reference/`, one page per top-level section; `reference.yaml`, the complete configuration its pages quote, which `crates/jenny-server/tests/configuration_reference.rs` loads |
 | `content/agents/index.md` | the guide for coding agents building a service with jenny (`/agents/`) |
 | `templates/` | the theme: `base.html` (header, footer), `docs.html` (the sidebar), `page.html`, `section.html`, `index.html` |

@@ -64,7 +64,7 @@ changing it, and write a new one (see the `write-adr` skill) for a new decision.
   quotes, which `jenny-server`'s `tests/configuration_reference.rs` loads with every
   feature on, refusing a key the runtime does not read. Apart from that guide, the site
   is a showcase, not a reference: `site/README.md` says what belongs on it. The tutorials quote
-  `examples/basic` and `examples/helpdesk` (`// ANCHOR: <name>` regions, and unique
+  `examples/basic`, `examples/helpdesk` and `examples/multi-protocol` (`// ANCHOR: <name>` regions, and unique
   lines in `basic`, which carries no markers), so an edit there can break `just site`:
   keep the anchors, and run `just site-check`.
 - **One version for every crate** (`[workspace.package] version`). Never bump a single

@@ -1,0 +1,39 @@
+# Configuration for the `multi-protocol` example: bookmarks in memory, served as HTTP with
+# JSON, HTTP with protobuf and gRPC. Paths are relative to the directory `cargo run`
+# starts in, the repository's root.
+#
+# Any value can be overridden by the environment (JENNY__SERVER__ADDRESS=[::]:8001) or
+# by a CLI flag (--address).
+service_name: multi-protocol
+
+# ANCHOR: server
+server:
+  # REST and gRPC on one port: a request whose `content-type` is `application/grpc` goes
+  # to the gRPC adapter, anything else to REST. gRPC needs HTTP/2, which this listener
+  # speaks without TLS too (h2c), as `grpcurl -plaintext` does.
+  address: "[::]:8000"
+  # gRPC on a port of its own instead; the API port then answers gRPC `UNIMPLEMENTED`.
+  # grpc:
+  #   address: "[::]:50051"
+  endpoints:
+    # `grpc.health.v1.Health` is on by default, beside the HTTP probes. Reflection hands
+    # out the whole contract, so it is off unless turned on: here, for `grpcurl`.
+    grpc_reflection: { enabled: true }
+# ANCHOR_END: server
+
+security:
+  # Signed API keys: `multi-protocol keys mint --owner ada --attr 'roles=["admin"]'` (see
+  # README.md). The key below is a throwaway test key; in a deployment the PEM is a
+  # mounted secret.
+  signed_keys:
+    max_ttl: 30d
+    keys:
+      - kid: example-1
+        path: docs/data/test-keys/ed25519.pem
+  # Who may do what, over either protocol (policies/bookmarks.cedar).
+  policies:
+    files: [examples/multi-protocol/policies/]
+
+telemetry:
+  logs:
+    stdout: { format: pretty, level: info }

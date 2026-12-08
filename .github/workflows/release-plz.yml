@@ -52,7 +52,7 @@ jobs:
   release:
     name: Publish merged release
     needs: pending
-    if: ${{ needs.pending.outputs.release == 'true' }}
+    if: ${{ needs.pending.outputs.release == 'true' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     environment:
       name: release
