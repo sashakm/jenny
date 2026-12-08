@@ -190,6 +190,14 @@ required-features = ["server", "security"]
 test = true
 
 [[example]]
+name = "multi-protocol"
+path = "../../examples/multi-protocol/main.rs"
+# One set of use cases as HTTP/JSON, HTTP/protobuf and gRPC; signed keys and Cedar gate
+# both protocols. `grpc` implies `protobuf`, which is named for the reader.
+required-features = ["server", "protobuf", "grpc", "security"]
+test = true
+
+[[example]]
 name = "streaming"
 path = "../../examples/streaming/main.rs"
 # Streams need NATS for more than one replica, Cedar for `subscribe`, and gRPC for `Watch`.

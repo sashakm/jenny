@@ -1,0 +1,74 @@
+// Rendered by jenny's ProtoContract from the Dto derives. Do not edit:
+// change the Rust types, then rerun the contract test with UPDATE_PROTO=1.
+syntax = "proto3";
+
+package bookmarks.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// A page of bookmarks: a message of its own, since protobuf has no top-level arrays.
+message BookmarkList {
+  repeated BookmarkResponse items = 1 [json_name = "items"];
+}
+
+// Which bookmark.
+message BookmarkRef {
+  string id = 1 [json_name = "id"];
+}
+
+// A bookmark to create, or what replaces one.
+message BookmarkRequest {
+  // An absolute `http` or `https` URL.
+  string url = 1 [json_name = "url"];
+  string title = 2 [json_name = "title"];
+  // Lower-cased, sorted and without repeats once stored.
+  repeated string tags = 3 [json_name = "tags"];
+}
+
+// A bookmark as clients read it.
+//
+// Field 5 was a `description`, removed before 1.0: its number and its name stay
+// reserved, so no later field can reuse either and confuse an old client.
+message BookmarkResponse {
+  string id = 1 [json_name = "id"];
+  string url = 2 [json_name = "url"];
+  string title = 3 [json_name = "title"];
+  repeated string tags = 4 [json_name = "tags"];
+  // When it was created, in UTC.
+  google.protobuf.Timestamp created = 6 [json_name = "created"];
+  reserved 5;
+  reserved "description";
+}
+
+// A page of bookmarks, in REST's syntax: `filter` like `title:contains:rust`, `sort`
+// like `-created`; 0 leaves `page` and `page_size` at their defaults.
+message ListBookmarks {
+  repeated string filter = 1 [json_name = "filter"];
+  repeated string sort = 2 [json_name = "sort"];
+  uint32 page = 3 [json_name = "page"];
+  uint32 page_size = 4 [json_name = "page_size"];
+}
+
+// What replaces a bookmark, written only while it is still at `expected_version` when
+// that is set: gRPC's `If-Match`.
+message UpdateBookmark {
+  string id = 1 [json_name = "id"];
+  BookmarkRequest bookmark = 2 [json_name = "bookmark"];
+  // The version `Get` returned; left out, the update is unconditional.
+  optional uint64 expected_version = 3 [json_name = "expected_version"];
+}
+
+// A bookmark, with the version an `Update` names as `expected_version`: REST's `ETag`.
+message VersionedBookmark {
+  BookmarkResponse bookmark = 1 [json_name = "bookmark"];
+  uint64 version = 2 [json_name = "version"];
+}
+
+// Bookmarks over gRPC: the use cases the REST routes call.
+service Bookmarks {
+  rpc Create(BookmarkRequest) returns (VersionedBookmark);
+  rpc Delete(BookmarkRef) returns (BookmarkResponse);
+  rpc Get(BookmarkRef) returns (VersionedBookmark);
+  rpc List(ListBookmarks) returns (BookmarkList);
+  rpc Update(UpdateBookmark) returns (VersionedBookmark);
+}
