@@ -6,22 +6,25 @@
 #
 # Any value can be overridden by an environment variable
 # (JENNY__SERVER__ADDRESS=[::]:9000) or a CLI flag (--address).
+# Every key, its default and the feature it needs: https://sashakm.github.io/jenny/configuration/
 
 # Who the service is: names event topics, NATS buckets and consumers, and the system
 # principal its scheduled tasks and event handlers run as. Defaults to the package name;
 # `service_version` (default: the package version) works the same way.
+# https://sashakm.github.io/jenny/configuration/reference/service/
 service_name: basic
 
 # With several replicas, run each slot of a scheduled task on one of them only: the one
 # that acquires its lease. Unset, every replica runs every task. `postgres` needs the
 # persistence feature and `persistence.postgres`, `nats` the messaging feature and
 # `messaging.nats` (bucket `<namespace>-leases`); `memory` is for one replica. The ttl, in seconds, must
-# exceed the clock skew between replicas.
+# exceed the clock skew between replicas. https://sashakm.github.io/jenny/configuration/reference/tasks/
 # tasks:
 #   lease:
 #     backend: postgres
 #     ttl: 30
 
+# https://sashakm.github.io/jenny/configuration/reference/server/
 server:
   address: "[::]:8000"
   # Where REST adapters mount unless one chose a path in code.
@@ -113,6 +116,7 @@ server:
   #     auth:
   #       username: prometheus
   #       password: change-me
+# https://sashakm.github.io/jenny/configuration/reference/telemetry/
 telemetry:
   # service_name and service_version default to the ones above; set them here to
   # rename the service in telemetry only.
@@ -126,6 +130,8 @@ telemetry:
   # sampling:
   #   ratio: 1.0                             # share of new traces kept; parent-based
 
+# Yours, read with app_section:
+# https://sashakm.github.io/jenny/configuration/how-it-works/#your-own-settings-applications-name
 applications:
   basic:
     greeting: "hello from config.yaml"
