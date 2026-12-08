@@ -58,11 +58,11 @@
 //! (`policies/notes.cedar`'s `note-renamers`).
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, header::CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use jenny::port::Blob;
-use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Routes, StatusCode, Versioned};
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Listing, Path, Routes, StatusCode, Versioned};
 use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

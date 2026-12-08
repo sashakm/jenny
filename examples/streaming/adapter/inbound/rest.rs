@@ -11,9 +11,9 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use jenny::port::EventFeed;
-use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Routes, StatusCode, Versioned};
+use jenny::rest::{ApiResult, Body, Ctx, IfMatch, Path, Routes, StatusCode, Versioned};
 use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

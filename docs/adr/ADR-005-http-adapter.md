@@ -194,8 +194,11 @@ Choices worth recording:
   know which.
 
 `jenny_rest::Body` (once `jenny_rest::Json`, a newtype over `axum::Json`) reads and
-writes bodies with every rejection a `Problem`, and the runtime installs problem-shaped
-404 and 405 fallbacks. The result is that every failure a client can provoke has one
+writes bodies with every rejection a `Problem`, `jenny_rest::Query` and `jenny_rest::Path`
+(#134) wrap axum's extractors and answer a query string or path segment that does not
+deserialize as a `400` problem with axum's message as the `detail` (axum's own answer
+in `text/plain`; what axum counts as the service's fault, a `Path` that does not fit its
+route, stays a `500`), and the runtime installs problem-shaped 404 and 405 fallbacks. The result is that every failure a client can provoke has one
 content type and one shape. `Body` negotiates JSON and, with `protobuf`, binary protobuf
 by `Content-Type` and `Accept` (ADR-021); a `Problem` stays JSON whatever `Accept` says,
 and an `Accept` nothing satisfies is a `406` in JSON for `GET` and `HEAD`; an unsafe

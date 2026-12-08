@@ -4,9 +4,9 @@
 //! unknown product is 400, more than in stock or paying twice is 409, each as problem
 //! JSON (`application/problem+json`).
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use chrono::{DateTime, Utc};
-use jenny::rest::{ApiResult, Body, Ctx, Listing, Routes, StatusCode, Versioned};
+use jenny::rest::{ApiResult, Body, Ctx, Listing, Path, Routes, StatusCode, Versioned};
 use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

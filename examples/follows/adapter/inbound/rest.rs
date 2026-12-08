@@ -2,10 +2,11 @@
 //!
 //! A malformed handle is 400, a taken one 409, an unknown person 404, and following
 //! yourself 422 (`DomainError::Unprocessable`): all of it jenny's `DomainError`
-//! mapping.
+//! mapping. A query that does not parse (`?limit=abc`) is a 400 problem too, through
+//! jenny's `Query`.
 
-use axum::extract::{Path, Query, State};
-use jenny::rest::{ApiResult, Body, Ctx, Routes, StatusCode, Versioned};
+use axum::extract::State;
+use jenny::rest::{ApiResult, Body, Ctx, Path, Query, Routes, StatusCode, Versioned};
 use jenny::{DomainError, Dto, Validate};
 use serde::{Deserialize, Serialize};
 

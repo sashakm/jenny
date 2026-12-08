@@ -2,8 +2,8 @@
 //! [`Store`](jenny_core::port::Store) keeps for every aggregate.
 //!
 //! ```
-//! use axum::extract::{Path, State};
-//! use jenny_rest::{ApiResult, Ctx, IfMatch, Body, StatusCode, Versioned};
+//! use axum::extract::State;
+//! use jenny_rest::{ApiResult, Body, Ctx, IfMatch, Path, StatusCode, Versioned};
 //! # use jenny_core::port::{Loaded, Version};
 //! # use jenny_core::domain::DomainResult;
 //! # #[derive(Clone)] struct Notes;

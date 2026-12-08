@@ -276,6 +276,25 @@ async fn follows(url: String, schema: String, graph: String, admin: PgPool) {
         let (status, problem) = api.get(&format!("/api/people/ada/suggestions{bad}")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {problem}");
     }
+    // A limit that is not a number never reaches the handler: jenny's `Query` answers it
+    // as problem JSON, as every other client error.
+    let response = api
+        .client
+        .get(format!("{}/api/people/ada/suggestions?limit=abc", api.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/problem+json"
+    );
+    let problem: Value = response.json().await.unwrap();
+    assert_eq!(problem["type"], "urn:jenny:problem:invalid", "{problem}");
+    assert!(
+        problem["detail"].as_str().unwrap().contains("limit"),
+        "{problem}"
+    );
 
     // --- unfollowing ------------------------------------------------------------------------
     assert_eq!(api.unfollow("ada", "bob").await, StatusCode::NO_CONTENT);

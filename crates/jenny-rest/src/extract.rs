@@ -4,6 +4,7 @@ use std::ops::{Deref, DerefMut};
 
 use axum::extract::FromRequestParts;
 use http::{Method, request::Parts};
+use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use jenny_core::domain::{Criteria, Principal, Urn};
@@ -221,6 +222,118 @@ impl<S: Send + Sync> FromRequestParts<S> for Listing {
     }
 }
 
+/// The query string, deserialized into `T`: axum's
+/// [`Query`](axum::extract::Query), rejecting as a [`Problem`].
+///
+/// On success it is axum's extractor exactly. A query string that does not deserialize
+/// (`?limit=abc`, a required parameter missing) is a `400` problem document, type
+/// `urn:jenny:problem:invalid`, whose `detail` is axum's message, which names the
+/// parameter and what was wrong with it:
+///
+/// ```json
+/// { "type": "urn:jenny:problem:invalid", "title": "Bad Request", "status": 400,
+///   "detail": "Failed to deserialize query string: limit: invalid digit found in string" }
+/// ```
+///
+/// axum's own answers in `text/plain`, unlike every other failure a client can provoke
+/// (ADR-005). [`Listing`] reads the paging, sorting and filtering parameters; a handler
+/// can take both.
+///
+/// ```
+/// # use std::sync::Arc;
+/// use jenny_rest::{ApiResult, Body, Query};
+/// use serde::Deserialize;
+///
+/// #[derive(Deserialize)]
+/// struct Suggestions {
+///     limit: Option<u32>,
+/// }
+///
+/// async fn suggestions(Query(query): Query<Suggestions>) -> ApiResult<Body<String>> {
+///     Ok(Body(format!("{:?}", query.limit)))
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Query<T>(pub T);
+
+/// The path's parameters, deserialized into `T`: axum's
+/// [`Path`](axum::extract::Path), rejecting as a [`Problem`].
+///
+/// On success it is axum's extractor exactly, and it reads the parameters the router
+/// matched, so routing, `MatchedPath` and a derived `PATCH` (ADR-014) see no difference.
+/// A segment that does not deserialize (`/notes/not-a-uuid` for a `Path<Uuid>`) is a
+/// `400` problem document, type `urn:jenny:problem:invalid`, whose `detail` is axum's
+/// message, which names the segment and what was wrong with it. What axum treats as a
+/// fault of the service rather than of the request (a `T` with the wrong number of
+/// parameters for its route) stays a `500`, its message logged and withheld.
+///
+/// ```
+/// # use std::sync::Arc;
+/// use jenny_rest::{ApiResult, Body, Path};
+/// use uuid::Uuid;
+///
+/// async fn fetch(Path(id): Path<Uuid>) -> ApiResult<Body<String>> {
+///     Ok(Body(id.to_string()))
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Path<T>(pub T);
+
+macro_rules! wrapped_extractor {
+    ($name:ident) => {
+        impl<T> $name<T> {
+            pub fn into_inner(self) -> T {
+                self.0
+            }
+        }
+
+        impl<T> Deref for $name<T> {
+            type Target = T;
+
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+
+        impl<T> DerefMut for $name<T> {
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                &mut self.0
+            }
+        }
+
+        impl<T, S> FromRequestParts<S> for $name<T>
+        where
+            T: DeserializeOwned + Send,
+            S: Send + Sync,
+        {
+            type Rejection = Problem;
+
+            async fn from_request_parts(
+                parts: &mut Parts,
+                state: &S,
+            ) -> Result<Self, Self::Rejection> {
+                match axum::extract::$name::<T>::from_request_parts(parts, state).await {
+                    Ok(axum::extract::$name(value)) => Ok(Self(value)),
+                    Err(rejection) => Err(rejected(rejection.status(), rejection.body_text())),
+                }
+            }
+        }
+    };
+}
+
+wrapped_extractor!(Query);
+wrapped_extractor!(Path);
+
+/// axum's rejection as a problem: a `400` with its message when the request was at
+/// fault, a `500` (the message logged, never sent) when the service was.
+fn rejected(status: http::StatusCode, message: String) -> Problem {
+    if status.is_client_error() {
+        Problem::invalid(message)
+    } else {
+        Problem::internal(message)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,5 +482,128 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(String::from_utf8(bytes.to_vec()).unwrap(), "1 2");
+    }
+
+    /// A request through `router`, with its status, `Content-Type` and body text.
+    async fn raw(router: Router, uri: &str) -> (StatusCode, String, String) {
+        let response = router
+            .oneshot(http::Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .map(|value| value.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (
+            status,
+            content_type,
+            String::from_utf8(bytes.to_vec()).unwrap(),
+        )
+    }
+
+    /// A 400 problem document naming `names`.
+    fn assert_invalid(
+        (status, content_type, body): (StatusCode, String, String),
+        names: &str,
+    ) -> serde_json::Value {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(content_type, crate::PROBLEM_CONTENT_TYPE, "{body}");
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(problem["type"], "urn:jenny:problem:invalid", "{problem}");
+        assert_eq!(problem["status"], 400, "{problem}");
+        let detail = problem["detail"].as_str().unwrap();
+        assert!(detail.contains(names), "{detail} should name {names}");
+        problem
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Page {
+        limit: u32,
+        #[serde(default)]
+        tag: Option<String>,
+    }
+
+    fn query_router() -> Router {
+        Router::new().route(
+            "/notes",
+            get(|Query(page): Query<Page>| async move {
+                format!("{} {}", page.limit, page.tag.unwrap_or_default())
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_query_deserializes_as_axums_does() {
+        let (status, _, body) = raw(query_router(), "/notes?limit=5&tag=a").await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "5 a"));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_query_value_is_a_400_problem() {
+        let problem = assert_invalid(raw(query_router(), "/notes?limit=abc").await, "limit");
+        // axum's own message, as it is.
+        assert!(
+            problem["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("Failed to deserialize query string"),
+            "{problem}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_query_field_is_a_400_problem() {
+        assert_invalid(raw(query_router(), "/notes?tag=a").await, "limit");
+    }
+
+    fn path_router() -> Router {
+        Router::new()
+            .route(
+                "/notes/{id}",
+                get(|Path(id): Path<Uuid>| async move { id.to_string() }),
+            )
+            .route(
+                "/notes/{id}/pages/{page}",
+                get(|Path((id, page)): Path<(Uuid, u32)>| async move { format!("{id} {page}") }),
+            )
+    }
+
+    #[tokio::test]
+    async fn a_path_deserializes_as_axums_does() {
+        let id = Uuid::new_v4();
+        let (status, _, body) = raw(path_router(), &format!("/notes/{id}")).await;
+        assert_eq!((status, body), (StatusCode::OK, id.to_string()));
+        let (status, _, body) = raw(path_router(), &format!("/notes/{id}/pages/3")).await;
+        assert_eq!((status, body), (StatusCode::OK, format!("{id} 3")));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_path_segment_is_a_400_problem() {
+        assert_invalid(raw(path_router(), "/notes/not-a-uuid").await, "UUID");
+        let id = Uuid::new_v4();
+        assert_invalid(
+            raw(path_router(), &format!("/notes/{id}/pages/abc")).await,
+            "abc",
+        );
+    }
+
+    /// A `Path` whose type does not fit its route is the service's fault: a 500, its
+    /// message withheld.
+    #[tokio::test]
+    async fn a_path_that_does_not_fit_its_route_is_an_internal_problem() {
+        let app = Router::new().route(
+            "/notes/{id}/pages/{page}",
+            get(|Path(id): Path<Uuid>| async move { id.to_string() }),
+        );
+        let id = Uuid::new_v4();
+        let (status, content_type, body) = raw(app, &format!("/notes/{id}/pages/1")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(content_type, crate::PROBLEM_CONTENT_TYPE);
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(problem["type"], "urn:jenny:problem:internal");
+        assert!(problem.get("detail").is_none(), "{problem}");
     }
 }

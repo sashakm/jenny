@@ -27,9 +27,10 @@ async fn update(State(notes): State<Notes>, Path(id): Path<Uuid>,
 
 `Versioned` sends the store version as the `ETag`, `IfMatch` hands `If-Match` to the use
 case, and a stale write is `412`. A request that a domain rule refuses, well formed as it
-is, is `DomainError::Unprocessable`, `422`. Every failure a client can provoke, 404s and 405s
-included, is an RFC 9457 problem document whose `instance` is the request id you find in
-the logs and traces.
+is, is `DomainError::Unprocessable`, `422`. Every failure a client can provoke is an
+RFC 9457 problem document whose `instance` is the request id you find in the logs and
+traces: 404s and 405s included, and a query or path segment that does not parse, through
+`jenny::rest::Query` and `Path`.
 
 ## Go deeper
 
