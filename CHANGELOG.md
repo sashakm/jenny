@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0](https://github.com/sashakm/jenny/compare/v0.1.0...v0.2.0) - 2026-12-09
+
+### 🚀 Features
+
+- *(core)* [**breaking**] A 422 DomainError, and query/path rejections as problem JSON ([#220](https://github.com/sashakm/jenny/pull/220))
+
+### 🐛 Bug Fixes
+
+- *(security)* [**breaking**] Hold introspected tokens to an audience, as JWTs are ([#221](https://github.com/sashakm/jenny/pull/221))
+
+### 📚 Documentation
+
+- Roadmap for milestones 2 and 3, crate READMEs, a release badge and traversable facade docs ([#169](https://github.com/sashakm/jenny/pull/169))
+- Remove completed entries from the readme's roadmap ([#212](https://github.com/sashakm/jenny/pull/212))
+- *(adr)* ADR-035, QUIC, HTTP/3 and WebTransport (proposed) ([#214](https://github.com/sashakm/jenny/pull/214))
+
 ## [0.1.0](https://github.com/sashakm/jenny/releases/tag/v0.1.0) - 2026-12-08
 
 ### 🚀 Features
