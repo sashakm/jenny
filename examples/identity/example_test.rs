@@ -115,6 +115,7 @@ impl Service {
                  \x20     client_id: reports\n\
                  \x20     client_secret: reports-dev-secret\n\
                  \x20     valid_audience: [reports]\n\
+                 \x20     valid_authorizing_parties: [reports, reports-cli]\n\
                  applications:\n\
                  \x20 reports:\n\
                  \x20   authentication:\n\
@@ -473,6 +474,25 @@ async fn a_token_the_service_cannot_read_is_accepted_through_introspection() {
             .0,
         StatusCode::FORBIDDEN
     );
+
+    // other-cli's token names `reports` as its audience, so Keycloak vouches for it,
+    // but other-cli is not an authorizing party `reports` accepts: jenny refuses it.
+    let foreign = token(&issuer, "other-cli", "bob", "Bob-dev-1").await;
+    let answer: Value = Client::new()
+        .post(format!("{issuer}/protocol/openid-connect/token/introspect"))
+        .basic_auth("reports", Some("reports-dev-secret"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("token={foreign}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(answer["active"], true, "{answer}");
+    assert_eq!(answer["azp"], "other-cli", "{answer}");
+    let (code, body) = svc.get(As::Bearer(&foreign), "/api/me").await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED, "{body}");
     svc.stop().await;
 }
 
