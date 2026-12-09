@@ -1314,6 +1314,7 @@ security:
       url: https://idp.example.com/oauth2/introspect
       client_id: notes
       client_secret_path: /etc/jenny-idp/client-secret
+      valid_audience: [notes]                          # as OidcConfig's; or valid_authorizing_parties
 ```
 
 A `certificate` source reads a field of the client certificate the request
@@ -1348,8 +1349,11 @@ of their own, gated by `"write-profile"`.
 
 A bearer token that is not a JWS is opaque: with `introspection`, give
 `server.introspection()` to `AuthenticationConfig::with_introspection_enabled`, and the
-provider's answer authenticates it (its `sub` the id, its fields the claims). Both calls
-time out after 2 s, are cached per token (SHA-256) until its `exp`, at most an hour, with
+provider's answer authenticates it (its `sub` the id, its fields the claims), held to
+the same audience rules as a JWT: each list that is set must match, its `aud` one of
+`valid_audience` and its `azp` (else `client_id`) one of `valid_authorizing_parties`;
+without either the service does not start, unless `skip_audience_validation: true`.
+Both calls time out after 2 s, are cached per token (SHA-256) until its `exp`, at most an hour, with
 one call for concurrent requests, and remember a failure for 5 s; nothing is served past
 its cache time. A failed `userinfo` leaves its attributes absent, so a policy needing one
 denies; a `required` one, and introspection always, answer 503 with `Retry-After`

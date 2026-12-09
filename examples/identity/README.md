@@ -44,7 +44,7 @@ cargo run --example identity --features server,security -- \
 
 The realm has two users, `alice` (password `Alice-dev-1`, realm role `admin`,
 department `finance`, office Berlin) and `bob` (`Bob-dev-1`, `member`, `engineering`,
-Lisbon), and four clients:
+Lisbon), and five clients:
 
 | Client | What it is |
 |---|---|
@@ -52,6 +52,7 @@ Lisbon), and four clients:
 | `reports-cli` | a client whose access tokens are signed with ES512, which this service cannot read (below) |
 | `reports-short-lived` | tokens that live one second, for the test of an expired token |
 | `other-service` | another service: its tokens are not for `reports`, and are refused |
+| `other-cli` | another client signing with ES512, its tokens for `reports` too, but not one `reports` accepts them from: introspected, and refused |
 
 For a project of your own, `cargo jenny new --idp keycloak` generates the same setup:
 a realm in `deploy/dev/keycloak`, Keycloak in `compose.yaml`, `just token` for the
@@ -250,9 +251,21 @@ curl $S/api/me -H "authorization: Bearer $CLI"
 # {"id":"<sub>","credential":"opaque_token","attributes":{"department":"engineering",…}}
 ```
 
-jenny checks `active`, `exp` and `sub` in the answer, not `aud`: introspection
-vouches for any of the provider's tokens, so limit which clients' tokens it answers
-for at the provider.
+jenny holds the answer to the same rules as a JWT: `active`, an `exp` that has not
+passed, a `sub`, an `aud` naming `reports` (`valid_audience` under `introspection`), and
+an `azp` (else `client_id`) among `valid_authorizing_parties`, here `reports` and
+`reports-cli`. Keycloak 26 already answers `active: false` to `reports` for a token
+whose `aud` does not name it, but many providers answer for any live token of theirs,
+whichever client asks. `other-cli`'s tokens name `reports` as their audience, so
+Keycloak vouches for them, yet `reports` does not accept that client:
+
+```sh
+OTHER=$(token bob Bob-dev-1 other-cli)
+curl -i $S/api/me -H "authorization: Bearer $OTHER"   # 401, counted as `audience`
+```
+
+Without `valid_audience` or `valid_authorizing_parties` the service does not start,
+unless `skip_audience_validation: true` accepts any client's tokens explicitly.
 
 ## Test it
 

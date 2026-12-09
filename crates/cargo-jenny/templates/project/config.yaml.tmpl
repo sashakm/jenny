@@ -288,7 +288,11 @@ persistence:
 # for `failure_ttl`. A failed userinfo leaves its attributes absent unless `required`;
 # a required one, and introspection always, answer 503 with Retry-After when they fail.
 # Set the secret through the environment
-# (JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET) or a mounted file.
+# (JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET) or a mounted file. As for
+# JWTs, an introspected token is held to `valid_audience` (its `aud`) and
+# `valid_authorizing_parties` (its `azp`, else `client_id`), each when set: many
+# providers vouch for any client's tokens, so the server does not start without either
+# (`skip_audience_validation: true` to accept every client's).
 # Principals are resolved through `server.identity_authenticator(…)`; give
 # `server.identity_schema()` to `CedarAuthorizer::with_identity_schema` before
 # `with_schema` (`security.policies` below does this for you), and Cedar's `User` and
@@ -325,6 +329,7 @@ persistence:
 #       url: https://idp.example.com/oauth2/introspect
 #       client_id: {{project_kebab}}
 #       client_secret_path: /etc/{{project_kebab}}/idp/client-secret
+#       valid_audience: [{{project_kebab}}]   # required, or valid_authorizing_parties
 #       timeout: 2s
 #       failure_ttl: 5s
 #       max_cache_ttl: 1h

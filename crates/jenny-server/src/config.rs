@@ -136,6 +136,7 @@
 //!       url: https://idp.example.com/oauth2/introspect
 //!       client_id: notes
 //!       client_secret_path: /etc/jenny-idp/client-secret   # or JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET
+//!       valid_audience: [notes]   # and/or valid_authorizing_parties (or skip_audience_validation: true)
 //!       timeout: 2s
 //!       failure_ttl: 5s
 //!       max_cache_ttl: 1h

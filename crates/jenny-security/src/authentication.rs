@@ -170,6 +170,9 @@ pub enum FailureReason {
     /// introspection, or a required `userinfo`, failed (an
     /// [`Unavailable`](AuthenticationError::Unavailable) error).
     Unavailable,
+    /// An opaque token the identity provider issued to another client: its
+    /// introspected `aud` or `azp` is not one this service accepts.
+    Audience,
 }
 
 impl FailureReason {
@@ -184,6 +187,7 @@ impl FailureReason {
             Self::RevocationStale => "revocation_stale",
             Self::Inactive => "inactive",
             Self::Unavailable => "unavailable",
+            Self::Audience => "audience",
             Self::Other => "other",
         }
     }
@@ -732,6 +736,7 @@ mod tests {
                     "revoked",
                     "revocation_stale",
                     "inactive",
+                    "audience",
                     "unavailable",
                     "other"
                 ]
@@ -748,10 +753,14 @@ mod tests {
             use base64::Engine as _;
             let recording = jenny_core::testing::metrics::recording();
             let server = serve(std::time::Duration::ZERO, |seen| {
-                let body = if seen.body == "token=opaque-good" {
-                    serde_json::json!({ "active": true, "sub": "u-1" })
-                } else {
-                    serde_json::json!({ "active": false })
+                let body = match seen.body.as_str() {
+                    "token=opaque-good" => {
+                        serde_json::json!({ "active": true, "sub": "u-1", "aud": "notes" })
+                    }
+                    "token=opaque-foreign" => {
+                        serde_json::json!({ "active": true, "sub": "u-1", "aud": "other" })
+                    }
+                    _ => serde_json::json!({ "active": false }),
                 };
                 (200, "application/json", body.to_string())
             })
@@ -759,6 +768,7 @@ mod tests {
             let introspection: introspection::IntrospectionConfig =
                 serde_json::from_value(serde_json::json!({
                     "url": server.url, "client_id": "c", "client_secret": "s",
+                    "valid_audience": ["notes"],
                 }))
                 .unwrap();
             let config = AuthenticationConfig::default()
@@ -779,6 +789,24 @@ mod tests {
             assert!(!inactive.is_unavailable(), "{inactive}");
             assert_eq!(server.calls(), 2);
 
+            // A live token issued to another client: 401, counted as audience.
+            let audience = || {
+                recording
+                    .points("jenny.auth.failures")
+                    .iter()
+                    .filter(|p| p.attribute("reason") == Some("audience"))
+                    .count()
+            };
+            let before = audience();
+            let foreign = config
+                .authenticate(&bearer("opaque-foreign"))
+                .await
+                .unwrap_err();
+            assert!(!foreign.is_unavailable(), "{foreign}");
+            assert!(foreign.to_string().contains("audience"), "{foreign}");
+            assert!(audience() > before);
+            assert_eq!(server.calls(), 3);
+
             // A token whose header decodes is a JWS: never introspected, whether JWTs are
             // enabled or not (here they are not).
             let header = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -788,7 +816,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("jwt authentication"), "{error}");
-            assert_eq!(server.calls(), 2);
+            assert_eq!(server.calls(), 3);
 
             // Without introspection, an opaque token is refused as before.
             let error = AuthenticationConfig::default()
@@ -809,6 +837,7 @@ mod tests {
             let down: introspection::IntrospectionConfig =
                 serde_json::from_value(serde_json::json!({
                     "url": "http://127.0.0.1:9/introspect", "client_id": "c", "client_secret": "s",
+                    "skip_audience_validation": true,
                 }))
                 .unwrap();
             let error = AuthenticationConfig::default()

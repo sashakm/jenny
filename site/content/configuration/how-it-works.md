@@ -144,7 +144,9 @@ error naming the key. What it checks:
   nats` without `messaging.nats.url`, or on a NATS that does not require
   authentication; a store (`tasks.lease`, `security.scopes`, revocation) on
   `postgres` or `nats` without that connection or feature; `inbound.principal:
-  envelope` over an anonymous NATS connection.
+  envelope` over an anonymous NATS connection; `security.identity.introspection`
+  without `valid_audience` or `valid_authorizing_parties` (unless
+  `skip_audience_validation: true`).
 - **Files and backends.** TLS certificates and keys, CAs, signing keys,
   `user_issuers`, Cedar policies and the introspection secret are read and checked;
   the database is migrated, and every configured backend must be reachable before

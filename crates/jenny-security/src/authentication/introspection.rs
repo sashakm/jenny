@@ -14,6 +14,7 @@
 //!       client_id: notes
 //!       client_secret_path: /etc/jenny-idp/client-secret   # a mounted secret, or:
 //!       # client_secret: …          # JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET
+//!       valid_audience: [notes]     # and/or valid_authorizing_parties: [notes-web]
 //!       timeout: 2s                 # the defaults
 //!       failure_ttl: 5s
 //!       max_cache_ttl: 1h
@@ -29,6 +30,15 @@
 //!   credential is an [`OpaqueToken`](jenny_core::domain::CredentialKind::OpaqueToken),
 //!   with the answer's `jti` as its id when there is one.
 //! - `active: false`, an `exp` that has passed, or no `sub`, is refused: 401.
+//! - The answer is held to the same audience rules as a JWT
+//!   ([`OidcConfig`](super::jwt::OidcConfig)): its `aud` (a string or an array) must name
+//!   one of `valid_audience` when that is set, and its `azp` (or, without one, its
+//!   `client_id`) must be one of `valid_authorizing_parties` when that is set. A token
+//!   the provider issued to another client is refused, 401, counted as
+//!   [`audience`](FailureReason::Audience). Many providers answer for any live token of
+//!   theirs, whichever client asks, so the configuration is refused at startup
+//!   without either list, unless `skip_audience_validation: true` accepts that
+//!   explicitly.
 //! - A provider that cannot be asked (see [the shared remote module](crate::remote)) fails
 //!   authentication as [unavailable](jenny_core::domain::AuthenticationError::Unavailable):
 //!   503, `Retry-After` its `failure_ttl`. Introspection is always required: without
@@ -74,6 +84,21 @@ pub struct IntrospectionConfig {
     /// startup, a trailing newline dropped.
     #[serde(default)]
     pub client_secret_path: Option<PathBuf>,
+    /// The audiences this service accepts: the answer's `aud` (a string or an array)
+    /// must contain one of them. As [`OidcConfig::valid_audience`](super::jwt::OidcConfig::valid_audience).
+    #[serde(default)]
+    pub valid_audience: Option<Vec<String>>,
+    /// The authorizing parties this service accepts: the answer's `azp`, or its
+    /// `client_id` when it has no `azp`, must be one of them. As
+    /// [`OidcConfig::valid_authorizing_parties`](super::jwt::OidcConfig::valid_authorizing_parties).
+    #[serde(default)]
+    pub valid_authorizing_parties: Option<Vec<String>>,
+    /// Accept tokens whatever audience and authorizing party they name. Default: false
+    ///
+    /// Without either check, a token the provider issued to *any* client is accepted
+    /// here, so this has to be asked for explicitly.
+    #[serde(default)]
+    pub skip_audience_validation: bool,
     /// How long a call may take. Default: 2 s.
     #[serde(
         default = "remote::default_timeout",
@@ -105,6 +130,9 @@ impl fmt::Debug for IntrospectionConfig {
                 &self.client_secret.as_ref().map(|_| "<redacted>"),
             )
             .field("client_secret_path", &self.client_secret_path)
+            .field("valid_audience", &self.valid_audience)
+            .field("valid_authorizing_parties", &self.valid_authorizing_parties)
+            .field("skip_audience_validation", &self.skip_audience_validation)
             .field("timeout", &self.timeout)
             .field("failure_ttl", &self.failure_ttl)
             .field("max_cache_ttl", &self.max_cache_ttl)
@@ -130,11 +158,18 @@ pub enum IntrospectionConfigError {
     Timeout,
     #[error("the HTTP client could not be built: {0}")]
     Client(String),
+    #[error(
+        "set `valid_audience` or `valid_authorizing_parties`; without either, tokens the \
+         provider issued to any other client are accepted (`skip_audience_validation: true` \
+         allows that explicitly)"
+    )]
+    Audience,
 }
 
 impl IntrospectionConfig {
     /// The client, with its secret read. Fails when there is not exactly one secret, or
-    /// its file cannot be read or is empty.
+    /// its file cannot be read or is empty, and when neither `valid_audience` nor
+    /// `valid_authorizing_parties` is set, unless `skip_audience_validation` says so.
     pub fn load(&self) -> Result<Introspection, IntrospectionConfigError> {
         let secret = match (&self.client_secret, &self.client_secret_path) {
             (Some(secret), None) if !secret.is_empty() => secret.clone(),
@@ -156,10 +191,23 @@ impl IntrospectionConfig {
         if self.timeout.is_zero() {
             return Err(IntrospectionConfigError::Timeout);
         }
+        let valid_audience = self.valid_audience.clone().unwrap_or_default();
+        let valid_authorizing_parties = self.valid_authorizing_parties.clone().unwrap_or_default();
+        if valid_audience.is_empty() && valid_authorizing_parties.is_empty() {
+            if !self.skip_audience_validation {
+                return Err(IntrospectionConfigError::Audience);
+            }
+            warn!(
+                "identity: introspected tokens' audience and authorizing party are not checked. \
+                 This is insecure."
+            );
+        }
         Ok(Introspection {
             url: self.url.clone(),
             client_id: self.client_id.clone(),
             secret,
+            valid_audience,
+            valid_authorizing_parties,
             timeout: self.timeout,
             failure_ttl: self.failure_ttl,
             client: remote::client().map_err(IntrospectionConfigError::Client)?,
@@ -178,6 +226,10 @@ pub enum IntrospectionError {
     /// The provider says it is active, but names no subject.
     #[error("the introspected token names no subject (`sub`)")]
     NoSubject,
+    /// The token was issued to another client: its `aud` names none of
+    /// `valid_audience`, or its `azp` (`client_id`) none of `valid_authorizing_parties`.
+    #[error("the introspected token was issued for another audience or authorizing party")]
+    Audience,
     /// The provider could not be asked.
     #[error("token introspection failed: {0}")]
     Unavailable(SourceError),
@@ -188,6 +240,7 @@ impl IntrospectionError {
     pub fn reason(&self) -> FailureReason {
         match self {
             Self::Inactive | Self::NoSubject => FailureReason::Inactive,
+            Self::Audience => FailureReason::Audience,
             Self::Unavailable(_) => FailureReason::Unavailable,
         }
     }
@@ -200,6 +253,8 @@ pub struct Introspection {
     url: Url,
     client_id: String,
     secret: String,
+    valid_audience: Vec<String>,
+    valid_authorizing_parties: Vec<String>,
     timeout: Duration,
     failure_ttl: Duration,
     client: reqwest::Client,
@@ -211,6 +266,8 @@ impl fmt::Debug for Introspection {
         f.debug_struct("Introspection")
             .field("url", &self.url.as_str())
             .field("client_id", &self.client_id)
+            .field("valid_audience", &self.valid_audience)
+            .field("valid_authorizing_parties", &self.valid_authorizing_parties)
             .field("timeout", &self.timeout)
             .field("failure_ttl", &self.failure_ttl)
             .finish_non_exhaustive()
@@ -240,6 +297,9 @@ impl Introspection {
         if answer.get("active") != Some(&Value::Bool(true)) || expired {
             return Err(IntrospectionError::Inactive);
         }
+        if !self.issued_for_this_service(&answer) {
+            return Err(IntrospectionError::Audience);
+        }
         let Some(subject) = answer
             .get("sub")
             .and_then(Value::as_str)
@@ -258,6 +318,31 @@ impl Introspection {
             .with_attributes((*answer).clone())
             .build()
             .with_credential(credential))
+    }
+
+    /// Whether the answer's `aud` and `azp` (or `client_id`) are ones this service
+    /// accepts. An empty list checks nothing.
+    fn issued_for_this_service(&self, answer: &Map<String, Value>) -> bool {
+        let audience_ok = self.valid_audience.is_empty()
+            || match answer.get("aud") {
+                Some(Value::String(aud)) => self.valid_audience.contains(aud),
+                Some(Value::Array(auds)) => auds
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|aud| self.valid_audience.iter().any(|valid| valid == aud)),
+                _ => false,
+            };
+        let party_ok = self.valid_authorizing_parties.is_empty()
+            || answer
+                .get("azp")
+                .and_then(Value::as_str)
+                .or_else(|| answer.get("client_id").and_then(Value::as_str))
+                .is_some_and(|party| {
+                    self.valid_authorizing_parties
+                        .iter()
+                        .any(|valid| valid == party)
+                });
+        audience_ok && party_ok
     }
 
     /// How long a failure is remembered: the `Retry-After` of an unavailable
@@ -308,18 +393,44 @@ mod tests {
             "url": format!("{url}/introspect"),
             "client_id": "notes app",
             "client_secret": "s3cr&t",
+            "valid_audience": ["notes"],
         }))
         .unwrap()
+    }
+
+    /// A configuration with `checks` (`valid_audience`, …) instead of the default
+    /// `valid_audience: [notes]`.
+    fn checked(url: &str, checks: Value) -> IntrospectionConfig {
+        let mut config = json!({
+            "url": format!("{url}/introspect"), "client_id": "notes", "client_secret": "s",
+        });
+        config
+            .as_object_mut()
+            .unwrap()
+            .extend(checks.as_object().unwrap().clone());
+        serde_json::from_value(config).unwrap()
+    }
+
+    /// An active answer for `u-1`, with the fields of the token, which is their JSON.
+    fn echo(seen: &Seen) -> Reply {
+        let token = url::form_urlencoded::parse(seen.body.as_bytes())
+            .find(|(key, _)| key == "token")
+            .map(|(_, token)| token.into_owned())
+            .unwrap_or_default();
+        let mut body = json!({ "active": true, "sub": "u-1", "exp": remote::now() + 60 });
+        let fields: Map<String, Value> = serde_json::from_str(&token).unwrap();
+        body.as_object_mut().unwrap().extend(fields);
+        (200, "application/json", body.to_string())
     }
 
     fn active(seen: &Seen) -> Reply {
         let token = seen.body.strip_prefix("token=").unwrap_or_default();
         let body = match token {
             "good" => json!({
-                "active": true, "sub": "u-1", "scope": "read write", "jti": "j-1",
+                "active": true, "sub": "u-1", "scope": "read write", "jti": "j-1", "aud": "notes",
                 "exp": remote::now() + 60, "email": "ada@example.com",
             }),
-            "nosub" => json!({ "active": true }),
+            "nosub" => json!({ "active": true, "aud": "notes" }),
             "expired" => json!({ "active": true, "sub": "u-1", "exp": remote::now() - 1 }),
             _ => json!({ "active": false }),
         };
@@ -389,6 +500,161 @@ mod tests {
             IntrospectionError::Inactive,
             "active, but past its exp"
         );
+    }
+
+    #[tokio::test]
+    async fn the_audience_must_be_one_of_valid_audience() {
+        let server = serve(Duration::ZERO, echo).await;
+        let introspection = checked(&server.url, json!({ "valid_audience": ["notes", "web"] }))
+            .load()
+            .unwrap();
+        for accepted in [
+            json!({ "aud": "notes" }),
+            json!({ "aud": ["account", "web"] }),
+            json!({ "aud": "web", "azp": "anyone" }),
+        ] {
+            let principal = introspection.principal(&accepted.to_string()).await;
+            assert_eq!(principal.unwrap().id(), "u-1", "{accepted}");
+        }
+        for refused in [
+            json!({ "aud": "reports" }),
+            json!({ "aud": ["account", "reports"] }),
+            json!({ "aud": [] }),
+            json!({ "aud": "" }),
+            json!({ "aud": 7 }),
+            json!({}),
+            json!({ "azp": "notes", "client_id": "notes" }),
+        ] {
+            let error = introspection
+                .principal(&refused.to_string())
+                .await
+                .unwrap_err();
+            assert_eq!(error, IntrospectionError::Audience, "{refused}");
+            assert_eq!(error.reason(), FailureReason::Audience);
+            let error = introspection.authentication_error(&error);
+            assert!(!error.is_unavailable(), "a 401, not a 503");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_authorizing_party_is_azp_else_client_id() {
+        let server = serve(Duration::ZERO, echo).await;
+        let introspection = checked(
+            &server.url,
+            json!({ "valid_authorizing_parties": ["notes-web"] }),
+        )
+        .load()
+        .unwrap();
+        for accepted in [
+            json!({ "azp": "notes-web" }),
+            json!({ "client_id": "notes-web" }),
+            json!({ "azp": null, "client_id": "notes-web" }),
+            // No `aud` is needed when only authorizing parties are checked.
+            json!({ "azp": "notes-web", "aud": "anything" }),
+        ] {
+            let principal = introspection.principal(&accepted.to_string()).await;
+            assert!(principal.is_ok(), "{accepted}");
+        }
+        for refused in [
+            json!({ "azp": "reports" }),
+            json!({ "client_id": "reports" }),
+            // `azp` is the authorizing party when there is one.
+            json!({ "azp": "reports", "client_id": "notes-web" }),
+            json!({ "aud": "notes-web" }),
+            json!({}),
+        ] {
+            assert_eq!(
+                introspection.principal(&refused.to_string()).await,
+                Err(IntrospectionError::Audience),
+                "{refused}"
+            );
+        }
+
+        // With both, both must match.
+        let both = checked(
+            &server.url,
+            json!({ "valid_audience": ["notes"], "valid_authorizing_parties": ["notes-web"] }),
+        )
+        .load()
+        .unwrap();
+        assert!(
+            both.principal(&json!({ "aud": "notes", "azp": "notes-web" }).to_string())
+                .await
+                .is_ok()
+        );
+        for refused in [
+            json!({ "aud": "notes", "azp": "reports" }),
+            json!({ "aud": "reports", "azp": "notes-web" }),
+        ] {
+            assert_eq!(
+                both.principal(&refused.to_string()).await,
+                Err(IntrospectionError::Audience),
+                "{refused}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn neither_check_needs_skip_audience_validation() {
+        for unchecked in [
+            json!({}),
+            json!({ "valid_audience": [], "valid_authorizing_parties": [] }),
+            json!({ "valid_audience": null }),
+            json!({ "skip_audience_validation": false }),
+        ] {
+            let error = checked("http://idp", unchecked.clone()).load().unwrap_err();
+            assert!(
+                matches!(error, IntrospectionConfigError::Audience),
+                "{unchecked}: {error:?}"
+            );
+            let message = error.to_string();
+            assert!(
+                message.contains("valid_audience")
+                    && message.contains("any other client")
+                    && message.contains("skip_audience_validation: true"),
+                "{message}"
+            );
+        }
+
+        let server = serve(Duration::ZERO, echo).await;
+        let skipped = checked(&server.url, json!({ "skip_audience_validation": true }))
+            .load()
+            .unwrap();
+        for anything in [json!({ "aud": "reports", "azp": "reports" }), json!({})] {
+            assert!(
+                skipped.principal(&anything.to_string()).await.is_ok(),
+                "{anything}"
+            );
+        }
+        // Lists set beside it are still checked.
+        let both = checked(
+            &server.url,
+            json!({ "skip_audience_validation": true, "valid_audience": ["notes"] }),
+        )
+        .load()
+        .unwrap();
+        assert_eq!(
+            both.principal(&json!({ "aud": "reports" }).to_string())
+                .await,
+            Err(IntrospectionError::Audience)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_token_for_another_audience_is_not_introspected_again() {
+        listened(async {
+            let server = serve(Duration::ZERO, echo).await;
+            let introspection = config(&server.url).load().unwrap();
+            let foreign = json!({ "aud": "reports" }).to_string();
+            for _ in 0..3 {
+                assert_eq!(
+                    introspection.principal(&foreign).await,
+                    Err(IntrospectionError::Audience)
+                );
+            }
+            assert_eq!(server.calls(), 1, "cached until its exp, as any answer");
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -462,7 +728,7 @@ mod tests {
                 (
                     200,
                     "application/json; charset=utf-8",
-                    r#"{"active":true,"sub":"u"}"#.into(),
+                    r#"{"active":true,"sub":"u","aud":"notes"}"#.into(),
                 )
             })
             .await;
