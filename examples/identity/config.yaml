@@ -88,6 +88,9 @@ security:
       url: http://localhost:8180/realms/identity/protocol/openid-connect/token/introspect
       client_id: reports
       client_secret: reports-dev-secret
+      # Keycloak answers for any live token of the realm: only those issued for
+      # `reports` authenticate here, as for JWTs (other-cli's are refused).
+      valid_audience: [reports]
 
 applications:
   reports:

@@ -10,7 +10,8 @@ request, the use case sees one `Principal`.
 
 - **JWTs** are verified against the identity provider's JWKS. Only one key-algorithm
   policy ever verifies a token: EdDSA, ECDSA on P-256 and P-384, RSA of 2048 bits and
-  up; HMAC, DSA and `none` never. Opaque tokens can go through introspection.
+  up; HMAC, DSA and `none` never. Opaque tokens can go through introspection, held to
+  the same audience rules as JWTs.
 - **Hashed API keys** are looked up by their hash.
 - **Signed API keys** are minted by the service itself and verify in memory with no
   lookup at all. They can be held to scopes and actions, are revoked by id into a store

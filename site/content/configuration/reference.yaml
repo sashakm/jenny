@@ -243,6 +243,9 @@ security:
       url: https://idp.example.com/oauth2/introspect
       client_id: notes
       client_secret_path: /etc/jenny-idp/client-secret   # or client_secret
+      valid_audience: [notes]       # at least one of the two lists; each set must match
+      valid_authorizing_parties: [notes-web]
+      skip_audience_validation: false
       timeout: 2s
       failure_ttl: 5s
       max_cache_ttl: 1h

@@ -263,6 +263,17 @@ attributes as sources, and leave delegation to ADR-025.
   header decodes as a JWS (`jsonwebtoken::decode_header`) is never introspected, whether
   or not JWTs are enabled; one whose header does not (an unknown `alg`, a JWE) counts as
   opaque, exactly as the definition above says.
+- *Since #137* an introspected token is held to the same audience rules as a JWT
+  (`OidcConfig`): `introspection` takes `valid_audience` (the answer's `aud`, a string
+  or an array, must contain one) and `valid_authorizing_parties` (its `azp`, else its
+  `client_id`, must be one), each checked when set, so a provider that omits `aud` can
+  be held to authorizing parties alone. Many providers answer `active: true` for any
+  live token of theirs to any confidential client that asks (Keycloak 26 answers only
+  when the asking client is in the token's `aud`), so without either list
+  the configuration is refused at startup unless `skip_audience_validation: true` says
+  so (breaking for existing configurations). A refused answer is a 401, counted in
+  `jenny.auth.failures` as `audience`, and cached like any other answer until its `exp`.
+  `iss` is not checked: the provider is configured and answers for itself.
 - Both endpoints are read through `jenny_security::remote`: only `application/json`
   answers that are JSON objects; no redirects followed; one timeout over the whole call;
   a cache per SHA-256 of the token until the token's `exp` (a JWT's `expiration`, the

@@ -199,7 +199,10 @@ mod remote_sources {
                     let (status, body) = if request.starts_with("POST /introspect") {
                         calls[0].fetch_add(1, Ordering::SeqCst);
                         if request.ends_with("token=opaque-ada") {
-                            (200, json!({ "active": true, "sub": "ada", "exp": exp }))
+                            (
+                                200,
+                                json!({ "active": true, "sub": "ada", "exp": exp, "aud": "notes" }),
+                            )
                         } else {
                             (200, json!({ "active": false }))
                         }
@@ -239,6 +242,7 @@ security:
       url: {idp}{introspect_path}
       client_id: notes
       client_secret: not-logged
+      valid_audience: [notes]
 "
         )
     }
@@ -364,6 +368,19 @@ security:
         .err()
         .unwrap();
         assert!(format!("{error:#}").contains("client_secret"), "{error:#}");
+        // Without an audience or authorizing party to hold tokens to, it does not start.
+        let error = super::server(
+            "security:\n  identity:\n    introspection:\n      url: http://idp/introspect\n      client_id: notes\n      client_secret: s\n",
+        )
+        .err()
+        .unwrap();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("security.identity.introspection")
+                && message.contains("valid_audience")
+                && message.contains("skip_audience_validation"),
+            "{message}"
+        );
         // Neither section is needed for the other, nor for a schema of claims.
         assert!(super::server(IDENTITY).unwrap().introspection().is_none());
     }

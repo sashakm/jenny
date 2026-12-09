@@ -114,6 +114,7 @@ impl Service {
                  \x20     url: {issuer}/protocol/openid-connect/token/introspect\n\
                  \x20     client_id: reports\n\
                  \x20     client_secret: reports-dev-secret\n\
+                 \x20     valid_audience: [reports]\n\
                  applications:\n\
                  \x20 reports:\n\
                  \x20   authentication:\n\

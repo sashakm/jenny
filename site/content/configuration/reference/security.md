@@ -152,6 +152,9 @@ for bearer tokens, cached per token until it expires.
 
 Opaque bearer tokens, authenticated by the identity provider's token introspection (RFC
 7662): `server.introspection()` goes to `AuthenticationConfig::with_introspection_enabled`.
+An introspected token is held to the same audience rules as a JWT: a token the provider
+issued to another client is refused (401, counted as `audience`). Each of the two lists
+that is set must match, so with both, both must.
 
 | Key | Type | Default | |
 |---|---|---|---|
@@ -159,6 +162,9 @@ Opaque bearer tokens, authenticated by the identity provider's token introspecti
 | `client_id` | string | required | The client this service authenticates to the provider as. |
 | `client_secret` | string | unset | Its secret: `JENNY__SECURITY__IDENTITY__INTROSPECTION__CLIENT_SECRET`. Exactly one of this and `client_secret_path`. |
 | `client_secret_path` | path | unset | A file holding the secret, read at startup, a trailing newline dropped. |
+| `valid_audience` | list of strings | unset | The answer's `aud` (a string or an array) must contain one of them. As `OidcConfig`'s. |
+| `valid_authorizing_parties` | list of strings | unset | The answer's `azp`, or its `client_id` without one, must be one of them. As `OidcConfig`'s. |
+| `skip_audience_validation` | boolean | `false` | Start without either list, accepting a token whatever client it was issued to; a list that is set is still checked. Without it, the service does not start unless one of the lists is set. |
 | `timeout`, `failure_ttl`, `max_cache_ttl` | durations | `2s`, `5s`, `1h` | As for `userinfo`. A failed call is always a 503: an opaque token cannot authenticate without it. |
 
 ## Your authenticator
