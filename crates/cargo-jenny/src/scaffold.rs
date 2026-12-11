@@ -1760,11 +1760,20 @@ mod tests {
         );
     }
 
-    /// `name = "1.2"` and `name = { version = "1.2", … }` lines, by name.
+    /// `name = "1.2"` and `name = { version = "1.2", … }` lines in the dependency tables, by
+    /// name. Other tables are skipped: `[package]`'s own `version` is no requirement.
     fn requirements(manifest: &str) -> std::collections::BTreeMap<&str, &str> {
+        let mut in_dependencies = false;
         manifest
             .lines()
             .filter_map(|line| {
+                if let Some(table) = line.trim().strip_prefix('[') {
+                    in_dependencies = table.trim_end_matches(']').ends_with("dependencies");
+                    return None;
+                }
+                if !in_dependencies {
+                    return None;
+                }
                 let (name, rest) = line.split_once(" = ")?;
                 let rest = rest.strip_prefix("{ version = ").unwrap_or(rest);
                 let version = rest.strip_prefix('"')?.split('"').next()?;
