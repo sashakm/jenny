@@ -1,0 +1,39 @@
+[package]
+name = "jenny-bench"
+# Never published, and outside release-plz's version group (release-plz.toml lists only
+# the framework's crates), so it keeps a version of its own.
+version = "0.0.0"
+publish = false
+rust-version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Load benchmarks of the jenny kitchen-sink example, driven over the wire"
+readme = "README.md"
+
+[[bin]]
+name = "jenny-bench"
+path = "src/main.rs"
+
+# No jenny crate: the service is a separate release-build process, reached over HTTP only.
+[dependencies]
+anyhow = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+# Latencies, recorded per client and merged; no serialization formats needed.
+hdrhistogram = { version = "7.5", default-features = false }
+http = { workspace = true }
+http-body-util = { workspace = true }
+# One HTTP/1.1 keep-alive connection per client, without a pool in between.
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+# SIGTERM to the service, so it shuts down as it would in a deployment.
+libc = "0.2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+# A fresh database per scenario.
+sqlx = { workspace = true }
+tokio = { workspace = true, features = ["net", "process", "signal", "sync"] }
+url = { workspace = true }

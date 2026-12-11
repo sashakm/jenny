@@ -12,6 +12,7 @@ members = [
     "crates/jenny-objects",
     "crates/jenny-rest",
     "crates/jenny-server",
+    "benches/kitchen-sink",
 ]
 
 [workspace.package]
