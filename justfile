@@ -1102,7 +1102,7 @@ test: ci-test
 package *args:
   rm -rf "${CARGO_HOME:-$HOME/.cargo}"/registry/src/-*/jenny-* "${CARGO_HOME:-$HOME/.cargo}"/registry/src/-*/cargo-jenny-*
   rm -rf target/package-verify/debug/.fingerprint/*jenny* target/package-verify/debug/deps/*jenny* target/package-verify/debug/build/*jenny*
-  cargo package --workspace --target-dir target/package-verify {{args}}
+  cargo package --workspace --exclude jenny-bench --target-dir target/package-verify {{args}}
 
 # Build against the declared `rust-version` (needs `rustup toolchain install 1.94`).
 [doc('check the workspace on the declared rust-version (1.94)')]
@@ -1210,6 +1210,49 @@ test-identity:
   done
   JENNY_TEST_KEYCLOAK_ISSUER="$issuer" \
       cargo test -p jenny --features server,security --example identity
+
+# Load benchmarks of the kitchen sink over REST (benches/kitchen-sink/README.md): an
+# on-demand report, never a CI gate. The harness builds the example once per feature set
+# and runs each scenario against a fresh release-build process and fresh backend state;
+# this starts only the backends the selected scenarios need, once, as `test-postgres` and
+# `test-nats` do, and stops them on exit. `just bench postgres-open --duration 5s`.
+[doc('load-test the kitchen sink per store, outbox and security; report under target/bench (docker for Postgres and NATS)')]
+[positional-arguments]
+bench *args:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  bench() { cargo run -q --release -p jenny-bench -- "$@"; }
+  needs="$(bench backends "$@")"
+  names=()
+  trap 'if [ "${#names[@]}" -gt 0 ]; then docker stop "${names[@]}" >/dev/null 2>&1 || true; fi' EXIT
+  port() { docker port "$1" "$2/tcp" | head -n1 | sed 's/.*://'; }
+  if [[ " $needs " == *" postgres "* ]]; then
+    pg="jenny-bench-postgres-$$"
+    export JENNY_BENCH_POSTGRES_IMAGE="postgres:18"
+    docker run -d --rm --name "$pg" -e POSTGRES_USER=jenny -e POSTGRES_PASSWORD=jenny \
+        -e POSTGRES_DB=jenny -p 127.0.0.1::5432 "$JENNY_BENCH_POSTGRES_IMAGE" >/dev/null
+    names+=("$pg")
+    # Over TCP: the image's first server, during initdb, listens on the socket only.
+    for attempt in $(seq 1 61); do
+      docker exec "$pg" pg_isready -h 127.0.0.1 -U jenny -q && break
+      [ "$attempt" = 61 ] && { docker logs "$pg"; echo "Postgres never got ready" >&2; exit 1; }
+      sleep 1
+    done
+    export JENNY_BENCH_POSTGRES_URL="postgres://jenny:jenny@127.0.0.1:$(port "$pg" 5432)/jenny"
+  fi
+  if [[ " $needs " == *" nats "* ]]; then
+    nats="jenny-bench-nats-$$"
+    export JENNY_BENCH_NATS_IMAGE="nats:2-alpine"
+    docker run -d --rm --name "$nats" -p 127.0.0.1::4222 "$JENNY_BENCH_NATS_IMAGE" -js >/dev/null
+    names+=("$nats")
+    for attempt in $(seq 1 31); do
+      docker logs "$nats" 2>&1 | grep -q 'Server is ready' && break
+      [ "$attempt" = 31 ] && { docker logs "$nats"; echo "NATS never got ready" >&2; exit 1; }
+      sleep 1
+    done
+    export JENNY_BENCH_NATS_URL="nats://127.0.0.1:$(port "$nats" 4222)"
+  fi
+  bench run "$@"
 
 # The website in site/ (Zola; site/README.md). scripts/build-site.sh copies the logo
 # and favicon from docs/media/Logo first, and is what the Pages workflow runs.
