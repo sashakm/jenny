@@ -298,6 +298,154 @@ async fn listings_filter_sort_and_page_like_the_in_memory_store() {
 }
 
 #[tokio::test]
+async fn a_removed_entry_is_not_listed() {
+    let Some(kv) = Fixture::new().await else {
+        return;
+    };
+    for (id, user) in [("a", "ada"), ("b", "bob"), ("c", "cy")] {
+        kv.sessions.insert(Session::new(id, user, 0)).await.unwrap();
+    }
+    kv.sessions.remove(&"b".to_string(), None).await.unwrap();
+    let listed: Vec<String> = kv
+        .sessions
+        .list(&Criteria::new())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(listed, ["a", "c"]);
+    kv.delete_bucket().await;
+}
+
+#[tokio::test]
+async fn listings_during_writes_list_each_key_once() {
+    let Some(kv) = Fixture::new().await else {
+        return;
+    };
+    // Enough keys that a pass lasts long enough for writes to land in it.
+    let ids: Vec<String> = (0..400).map(|i| format!("k{i:03}")).collect();
+    futures::future::try_join_all(
+        ids.iter()
+            .map(|id| kv.sessions.insert(Session::new(id, "ada", 0))),
+    )
+    .await
+    .unwrap();
+    let gone: Vec<String> = (0..20).map(|i| format!("x{i:02}")).collect();
+    for id in &gone {
+        kv.sessions
+            .insert(Session::new(id, "bob", 0))
+            .await
+            .unwrap();
+    }
+    // A listing's consumer also delivers what is written while it runs, so a key
+    // rewritten after it was delivered comes again, and a removed one comes back as a
+    // delete marker: the later message must win.
+    let writes = async {
+        for (i, id) in ids.iter().cycle().take(1200).enumerate() {
+            let loaded = kv.sessions.find(id).await.unwrap().unwrap();
+            kv.sessions.save(loaded).await.unwrap();
+            if i % 60 == 0 {
+                kv.sessions.remove(&gone[i / 60], None).await.unwrap();
+            }
+        }
+    };
+    let listings = async {
+        let all = Criteria::new().with_page(Page::new(Some(1), Some(1000)));
+        for _ in 0..20 {
+            let listed: Vec<String> = kv
+                .sessions
+                .list(&all)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+            let kept: Vec<&String> = listed.iter().filter(|id| id.starts_with('k')).collect();
+            assert_eq!(kept, ids.iter().collect::<Vec<_>>());
+            let mut removed: Vec<&String> =
+                listed.iter().filter(|id| id.starts_with('x')).collect();
+            let listed_removed = removed.len();
+            removed.dedup();
+            assert_eq!(removed.len(), listed_removed, "a removed key listed twice");
+        }
+    };
+    tokio::join!(writes, listings);
+    let listed: Vec<String> = kv
+        .sessions
+        .list(&Criteria::new().with_page(Page::new(Some(1), Some(1000))))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(listed, ids);
+    kv.delete_bucket().await;
+}
+
+#[tokio::test]
+async fn an_empty_bucket_lists_nothing_at_once() {
+    let Some(kv) = Fixture::new().await else {
+        return;
+    };
+    // The bucket exists once a store has used it.
+    assert!(
+        kv.sessions
+            .find(&"none".to_string())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let started = std::time::Instant::now();
+    assert!(kv.sessions.list(&Criteria::new()).await.unwrap().is_empty());
+    // Neither a heartbeat (5 s) nor the listing's idle check (2 s) was waited for: a
+    // margin under the idle check, for a loaded CI.
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(1800),
+        "an empty listing took {:?}",
+        started.elapsed()
+    );
+    kv.delete_bucket().await;
+}
+
+#[tokio::test]
+async fn concurrent_listings_succeed_and_leave_no_consumer() {
+    let Some(kv) = Fixture::new().await else {
+        return;
+    };
+    let mut ids: Vec<String> = (0..20).map(|i| format!("s{i:02}")).collect();
+    for id in &ids {
+        kv.sessions
+            .insert(Session::new(id, "ada", 0))
+            .await
+            .unwrap();
+    }
+    ids.sort();
+    // `kv::Store::keys` left a consumer behind for 30 s per listing, so this refused
+    // new ones with JetStream's 10026 (maximum consumers) long before the last round.
+    let all = Criteria::new();
+    for _ in 0..20 {
+        let listings = (0..64).map(|_| kv.sessions.list(&all));
+        for listed in futures::future::join_all(listings).await {
+            let listed: Vec<String> = listed.unwrap().into_iter().map(|s| s.id).collect();
+            assert_eq!(listed, ids);
+        }
+    }
+    let client = async_nats::connect(&kv.url).await.unwrap();
+    let consumers = async_nats::jetstream::new(client)
+        .get_stream(format!("KV_{}", kv.bucket))
+        .await
+        .unwrap()
+        .info()
+        .await
+        .unwrap()
+        .state
+        .consumer_count;
+    assert_eq!(consumers, 0, "listings left consumers behind");
+    kv.delete_bucket().await;
+}
+
+#[tokio::test]
 async fn raised_events_are_published_after_the_write() {
     let Some(kv) = Fixture::new().await else {
         return;

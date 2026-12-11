@@ -45,15 +45,30 @@ bucket needs only the latest value.
 
 ### Listing is in memory, with the in-memory store's rules
 
-`list` reads every key, sorts them (so ties keep a stable order), loads each value, and
-hands the documents to `jenny_core::memory::Queryable`. That is the allowlist and
-evaluator `Memory` uses, now public for exactly this. Filtering, sorting, paging and
-the `ValueKind` checks are therefore identical to `Memory`, and swapping between them
-changes nothing a client can observe.
+`list` reads every key's latest value in one pass, sorts the entries by key (so ties
+keep a stable order), and hands the documents to `jenny_core::memory::Queryable`. That
+is the allowlist and evaluator `Memory` uses, now public for exactly this. Filtering,
+sorting, paging and the `ValueKind` checks are therefore identical to `Memory`, and
+swapping between them changes nothing a client can observe.
 
-That costs one read per key. It is right for what a key-value store is chosen for —
-sessions, preferences, the state of a process, hundreds of aggregates — and wrong for
-millions, which is what Postgres is for. The type's documentation says so.
+The pass is one ordered push consumer on the bucket's stream, created by the listing:
+filtered to the bucket's keys, delivering the last message of each key with its value,
+and read until nothing is pending (at once for an empty bucket), then on to the stream's
+last sequence at that moment: a key rewritten during the pass loses its earlier message
+before delivery (the bucket keeps one per key), and the pending count does not always
+include its new one. Should the count go stale and nothing arrive, the server is asked
+whether everything was delivered. A key written during the pass can come twice; the
+later message wins, and a delete marker drops the key. The listing deletes the consumer
+afterwards, whether the pass succeeded or not; a failed delete is logged and the server
+removes the consumer after its inactivity threshold anyway. async-nats's `keys()` is not
+used: it delivers headers only, which left a read per key, and leaves its consumer to
+that threshold, so concurrent listings piled consumers up until JetStream refused new
+ones (#227).
+
+The cost still grows with the bucket, not the page. That is right for what a key-value
+store is chosen for — sessions, preferences, the state of a process, hundreds of
+aggregates — and wrong for millions, which is what Postgres is for. The type's
+documentation says so.
 
 ### Ids must be keys
 
@@ -92,7 +107,8 @@ same container in a step, because a service container cannot be given the `-js` 
 - A service that runs NATS gets a durable store from one setting, with the same version
   semantics, the same conditional writes and the same listings as `Memory`.
 - A save is a read and a write, where Postgres needs one statement.
-- Listing scales with the bucket, not the page.
+- Listing scales with the bucket, not the page: every value is delivered on each
+  listing, through one JetStream consumer that the listing deletes when it is done.
 - There is no outbox for this store. `raising` publishes right after the write, as with
   `Memory`. A KV write and a message cannot share a transaction in JetStream.
 
