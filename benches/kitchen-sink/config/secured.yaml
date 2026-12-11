@@ -1,0 +1,30 @@
+# The kitchen sink as `jenny-bench` runs it with security on: signed API keys, the
+# example's Cedar policies and stored scopes, beside the notes in whichever store the
+# scenario uses. Paths are relative to the workspace root, where the harness starts the
+# service. The key is the repository's throwaway test key.
+service_name: kitchen-sink
+server:
+  # Below the harness's 20 seconds between SIGTERM and a kill.
+  shutdown_timeout_seconds: 10
+telemetry:
+  logs:
+    stdout: { format: compact, level: warn }
+messaging:
+  events:
+    headers:
+      caller: true
+      source: true
+      trace: true
+security:
+  signed_keys:
+    max_ttl: 30d
+    keys:
+      - kid: bench-1
+        path: docs/data/test-keys/ed25519.pem
+  policies:
+    files: [examples/kitchen-sink/policies/]
+    entities: examples/kitchen-sink/policies/entities.json
+    reload: { interval: 10s }
+  scopes:
+    refresh_interval: 10s
+    max_staleness: 5m

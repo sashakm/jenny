@@ -22,8 +22,11 @@ changes are fine, and removing a low-value feature beats adapting it.
 
 `examples/basic` mirrors a generated project: it is what `cargo jenny new` writes with
 default features. `examples/kitchen-sink` exercises every backend and is what the backend
-recipes run. `docs/adr/` records every structural decision: read the ADR for a layer before
-changing it, and write a new one (see the `write-adr` skill) for a new decision.
+recipes run. `benches/kitchen-sink` (package `jenny-bench`: `publish = false`, outside
+the version group, no jenny dependency) load-tests that example over the wire, built per
+feature set and run as a child process (`just bench`). `docs/adr/` records every
+structural decision: read the ADR for a layer before changing it, and write a new one
+(see the `write-adr` skill) for a new decision.
 
 ## Rules that are not negotiable
 
@@ -87,6 +90,7 @@ just test-objects       # object-storage tests + the example against a disposabl
 just test-age           # graph tests + the example against Postgres with Apache AGE, preloaded and not (docker)
 just test-helpdesk      # the helpdesk example against disposable Postgres 18, NATS with JetStream and S3 (RustFS) at once (docker)
 just test-identity      # the identity example against a disposable Keycloak with the example's realm (docker; JENNY_TEST_KEYCLOAK_IMAGE for another registry's copy)
+just bench              # load-test the kitchen sink per store, outbox and security; target/bench/<ts>/report.{json,md} (docker; on demand, not CI)
 just msrv               # cargo +1.94 check, the declared rust-version
 just package            # package + verify every crate as crates.io will see it
 just site               # build the website in site/ (zola; `site-serve` serves it locally)

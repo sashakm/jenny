@@ -1,0 +1,17 @@
+# The kitchen sink as `jenny-bench` runs it with security off: the example's own
+# defaults, with quieter logs. The harness sets the address (`--address`), and the
+# store through the environment (JENNY__PERSISTENCE__POSTGRES__URL,
+# JENNY__MESSAGING__NATS__URL with a fresh JENNY__MESSAGING__NAMESPACE).
+service_name: kitchen-sink
+server:
+  # Below the harness's 20 seconds between SIGTERM and a kill.
+  shutdown_timeout_seconds: 10
+telemetry:
+  logs:
+    stdout: { format: compact, level: warn }
+messaging:
+  events:
+    headers:
+      caller: true
+      source: true
+      trace: true
