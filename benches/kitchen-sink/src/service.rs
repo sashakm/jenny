@@ -22,6 +22,9 @@ const READY_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a service may take to stop after SIGTERM before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The variable `just bench` passes its NATS's token in.
+pub const NATS_TOKEN_VARIABLE: &str = "JENNY_BENCH_NATS_TOKEN";
+
 /// The workspace root: the service's working directory, so the configuration's paths
 /// (the test key, the policies) resolve.
 pub fn workspace_root() -> PathBuf {
@@ -259,5 +262,43 @@ pub async fn drop_database(url: &str, name: &str) -> anyhow::Result<()> {
         )))
         .await?;
     admin.close().await?;
+    Ok(())
+}
+
+async fn jetstream(
+    url: &str,
+    token: Option<&str>,
+) -> anyhow::Result<async_nats::jetstream::Context> {
+    let options = match token {
+        Some(token) => async_nats::ConnectOptions::with_token(token.to_string()),
+        None => async_nats::ConnectOptions::new(),
+    };
+    let client = options.connect(url).await.context("connecting to NATS")?;
+    Ok(async_nats::jetstream::new(client))
+}
+
+/// Make the JetStream stream `name`, capturing `<name>.>`, which the service's gateway
+/// publishes its events to (jenny never creates streams). In memory, and holding a
+/// minute: what the scenario needs is the plain subscription beside it, not the history.
+pub async fn create_stream(url: &str, token: Option<&str>, name: &str) -> anyhow::Result<()> {
+    let jetstream = jetstream(url, token).await?;
+    // A stream left by an interrupted run would hold another scenario's subjects only.
+    let _ = jetstream.delete_stream(name).await;
+    jetstream
+        .create_stream(async_nats::jetstream::stream::Config {
+            name: name.to_string(),
+            subjects: vec![format!("{name}.>")],
+            storage: async_nats::jetstream::stream::StorageType::Memory,
+            max_age: Duration::from_secs(60),
+            ..Default::default()
+        })
+        .await
+        .with_context(|| format!("creating the JetStream stream {name}"))?;
+    Ok(())
+}
+
+/// Delete a stream made by [`create_stream`], once its service has stopped.
+pub async fn delete_stream(url: &str, token: Option<&str>, name: &str) -> anyhow::Result<()> {
+    jetstream(url, token).await?.delete_stream(name).await?;
     Ok(())
 }

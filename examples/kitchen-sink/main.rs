@@ -252,9 +252,21 @@ fn build(mut server: JennyServer) -> anyhow::Result<JennyServer> {
     // so `Events` comes from it, carrying the headers `messaging.events.headers` turns
     // on, and one publish fans out to every listener. Without it, a publisher that
     // writes to the log satisfies the same port.
+    //
+    // With `server.streams.source: { nats: { stream } }` (and `messaging.nats.url`), every
+    // event also leaves the process for that JetStream stream, as
+    // `<stream>.<namespace>.<name>`, which must exist; the event streams follow those
+    // subjects, so a client sees every replica's changes, not only its own replica's.
     #[cfg(feature = "messaging")]
     let events: Events = {
         server.subscribe(adapter::outbound::events::EventLogListener)?;
+        if let jenny::server::StreamSource::Nats { stream } =
+            server.config().server.streams.source.clone()
+            && let Some(nats) = server.nats()
+        {
+            let namespace = server.namespace();
+            server.subscribe(nats.gateway(stream, format!("{namespace}.*").as_str()))?;
+        }
         server.events()?
     };
     #[cfg(not(feature = "messaging"))]

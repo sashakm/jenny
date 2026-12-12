@@ -145,7 +145,10 @@ note's events, a scope's notes and a note's patches (a live note) arrive as
 Server-Sent Events (ADR-022). A `Writer`
 may follow the notes of `Scope::"notes"` (`stream-followers`); a reader who may `GET`
 every note follows none. With `server.streams.source: bus`, the default, a stream
-sees only the events of the replica its client is connected to:
+sees only the events of the replica its client is connected to; with
+`{ nats: { stream: NOTES } }` and `messaging.nats.url`, every event also goes to that
+JetStream stream (which must exist and capture `NOTES.<namespace>.>`), and the streams
+follow every replica's, on a NATS that requires authentication:
 
 ```sh
 WRITER=$(cargo run -q --example kitchen-sink --features server,security,streams -- \

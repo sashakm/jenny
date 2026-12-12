@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::scenario::Protocol;
 use crate::stats::Summary;
+use crate::streams::StreamsSummary;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -35,6 +36,12 @@ pub struct Parameters {
     pub duration_seconds: f64,
     pub warmup_seconds: f64,
     pub seed_size: usize,
+    /// Writers of the streams scenarios; reports written before them have none.
+    #[serde(default)]
+    pub writers: usize,
+    /// Subscriber counts of the streams scenarios.
+    #[serde(default)]
+    pub subscribers: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,8 +54,12 @@ pub struct ScenarioResult {
     #[serde(default)]
     pub protocol: Protocol,
     pub features: String,
-    /// The numbers, unless the scenario failed before or while measuring.
+    /// The numbers, unless the scenario failed before or while measuring: the requests,
+    /// or a streams scenario's writes.
     pub summary: Option<Summary>,
+    /// A streams scenario's deliveries; absent for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<StreamsSummary>,
     /// Why the scenario has no numbers.
     pub failure: Option<String>,
 }
@@ -87,7 +98,7 @@ pub fn render_markdown(report: &Report) -> String {
             .collect();
         let _ = writeln!(out, "- backends: {}", images.join(", "));
     }
-    let _ = writeln!(
+    let _ = write!(
         out,
         "- parameters: concurrency {}, duration {}, warm-up {}, seed {} notes",
         parameters.concurrency,
@@ -95,6 +106,20 @@ pub fn render_markdown(report: &Report) -> String {
         seconds(parameters.warmup_seconds),
         parameters.seed_size
     );
+    if report.scenarios.iter().any(|s| s.workload == "fanout") {
+        let counts: Vec<_> = parameters
+            .subscribers
+            .iter()
+            .map(usize::to_string)
+            .collect();
+        let _ = write!(
+            out,
+            "; streams: {} writers, subscribers {}",
+            parameters.writers,
+            counts.join(", ")
+        );
+    }
+    out.push('\n');
     out.push_str(
         "\nLatencies in µs; req/s counts 2xx answers and gRPC `OK`s only. Numbers compare commits on one machine, not machines.\n",
     );
@@ -106,6 +131,14 @@ pub fn render_markdown(report: &Report) -> String {
         }
     }
     for store in stores {
+        if report
+            .scenarios
+            .iter()
+            .any(|s| s.store == store && s.workload == "fanout")
+        {
+            render_streams(&mut out, report, store);
+            continue;
+        }
         let _ = write!(
             out,
             "\n## {store}\n\n\
@@ -147,6 +180,71 @@ pub fn render_markdown(report: &Report) -> String {
         render_pairs(&mut out, report, store);
     }
     out
+}
+
+/// A streams store's table: per scenario the writers' throughput (and its change from the
+/// group's first, fewest-subscriber row: what the subscribers cost), the write → delivery
+/// latency, the events expected and delivered, and the streams that ended early.
+fn render_streams(out: &mut String, report: &Report, store: &str) {
+    let _ = write!(
+        out,
+        "\n## {store}\n\n\
+         Writers run a closed loop while every subscriber listens; delivery is write sent → event received, in µs. \
+         Δ writes/s is against the same subscriber kind's first row.\n\n\
+         | scenario | subscribers | writes/s | Δ writes/s | write p50 | write p99 | delivery p50 | p90 | p99 | max | expected | delivered | lagged | dropped | disconnects | conflicts | write errors |\n\
+         |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
+    );
+    let mut baselines: Vec<(String, f64)> = Vec::new();
+    for scenario in report.scenarios.iter().filter(|s| s.store == store) {
+        let (Some(w), Some(d)) = (&scenario.summary, &scenario.streams) else {
+            let reason = scenario
+                .failure
+                .as_deref()
+                .unwrap_or("no result")
+                .replace(['\n', '|'], " ");
+            let _ = writeln!(
+                out,
+                "| {} | – | – | – | – | – | – | – | – | – | – | – | – | – | – | – | failed: {reason} |",
+                scenario.name
+            );
+            continue;
+        };
+        // The subscriber kind: the name without its `-s<count>`.
+        let kind = scenario
+            .name
+            .rsplit_once("-s")
+            .map_or(scenario.name.as_str(), |(kind, _)| kind)
+            .to_string();
+        let change = match baselines.iter().find(|(k, _)| *k == kind) {
+            Some((_, base)) => delta(*base, w.requests_per_second),
+            None => {
+                baselines.push((kind, w.requests_per_second));
+                "–".to_string()
+            }
+        };
+        let l = &d.delivery_us;
+        let _ = writeln!(
+            out,
+            "| {} | {} | {:.1} | {change} | {} | {} | {} | {} | {} | {} | {} | {} ({:.1}%) | {} | {} | {} | {} | {} |",
+            scenario.name,
+            d.subscribers,
+            w.requests_per_second,
+            w.latency_us.p50,
+            w.latency_us.p99,
+            l.p50,
+            l.p90,
+            l.p99,
+            l.max,
+            d.expected,
+            d.delivered,
+            d.delivered_percent(),
+            d.lagged,
+            d.dropped,
+            d.disconnects,
+            d.conflicts,
+            errors(w),
+        );
+    }
 }
 
 /// For a store whose scenarios run over gRPC too, each REST run beside its gRPC twin:
@@ -262,6 +360,36 @@ pub fn compare(a: &Report, b: &Report) -> String {
             delta(lx.p99 as f64, ly.p99 as f64),
         );
     }
+    let deliveries: Vec<_> = a
+        .scenarios
+        .iter()
+        .filter_map(|x| {
+            let y = b.scenarios.iter().find(|y| y.name == x.name)?;
+            Some((x.name.as_str(), x.streams.as_ref()?, y.streams.as_ref()?))
+        })
+        .collect();
+    if !deliveries.is_empty() {
+        out.push_str(
+            "\nStreams: req/s and latency above are the writers'; delivery (write → event) here.\n\n\
+             | scenario | delivery p50 a | p50 b | Δ | delivery p99 a | p99 b | Δ | delivered a | delivered b |\n\
+             |---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
+        );
+        for (name, x, y) in deliveries {
+            let (lx, ly) = (&x.delivery_us, &y.delivery_us);
+            let _ = writeln!(
+                out,
+                "| {name} | {} | {} | {} | {} | {} | {} | {:.1}% | {:.1}% |",
+                lx.p50,
+                ly.p50,
+                delta(lx.p50 as f64, ly.p50 as f64),
+                lx.p99,
+                ly.p99,
+                delta(lx.p99 as f64, ly.p99 as f64),
+                x.delivered_percent(),
+                y.delivered_percent(),
+            );
+        }
+    }
     let only_b: Vec<_> = b
         .scenarios
         .iter()
@@ -314,6 +442,7 @@ mod tests {
             workload: "get".to_string(),
             protocol: Protocol::Rest,
             features: "server".to_string(),
+            streams: None,
             failure: summary
                 .is_none()
                 .then(|| "the service never got ready".into()),
@@ -337,6 +466,8 @@ mod tests {
                 duration_seconds: 20.0,
                 warmup_seconds: 5.0,
                 seed_size: 1000,
+                writers: 8,
+                subscribers: vec![1, 100],
             },
             scenarios,
         }
@@ -385,6 +516,7 @@ mod tests {
             workload: workload.to_string(),
             protocol,
             features: "server,grpc".to_string(),
+            streams: None,
             failure: summary.is_none().then(|| "it broke".into()),
             summary,
         }
@@ -489,6 +621,137 @@ mod tests {
         assert_eq!(read, report);
         let grpc = twin("memory-grpc", "open", "get", Protocol::Grpc, None);
         assert_eq!(serde_json::to_value(&grpc).unwrap()["protocol"], "grpc");
+    }
+
+    fn fanout(name: &str, writes: f64, subscribers: usize, delivered: u64) -> ScenarioResult {
+        let store = if name.starts_with("streams-nats") {
+            "streams-nats"
+        } else {
+            "streams-bus"
+        };
+        ScenarioResult {
+            name: name.to_string(),
+            store: store.to_string(),
+            security: "secured".to_string(),
+            workload: "fanout".to_string(),
+            protocol: Protocol::Rest,
+            features: "server,streams,websocket,security".to_string(),
+            summary: Some(summary(writes, 300, 900)),
+            streams: Some(StreamsSummary {
+                subscribers,
+                writers: 8,
+                expected: 1000,
+                delivered,
+                delivery_us: Latency {
+                    p50: 150,
+                    p90: 400,
+                    p99: 2000,
+                    p99_9: 3000,
+                    max: 5000,
+                },
+                lagged: 1,
+                dropped: 0,
+                disconnects: 2,
+                conflicts: 7,
+            }),
+            failure: None,
+        }
+    }
+
+    #[test]
+    fn a_streams_store_has_a_table_of_writes_deliveries_and_ends() {
+        let mut failed = fanout("streams-bus-ws-s100", 1.0, 100, 0);
+        failed.summary = None;
+        failed.streams = None;
+        failed.failure = Some("a subscriber did not open: 429".into());
+        let report = report(
+            "abc",
+            vec![
+                result("memory-open-get", "memory", Some(summary(1.0, 1, 1))),
+                fanout("streams-bus-sse-s1", 2000.0, 1, 1000),
+                fanout("streams-bus-sse-s100", 1500.0, 100, 900),
+                fanout("streams-bus-ws-s1", 800.0, 1, 1000),
+                failed,
+            ],
+        );
+        let markdown = render_markdown(&report);
+        assert!(
+            markdown.contains("seed 1000 notes; streams: 8 writers, subscribers 1, 100\n"),
+            "{markdown}"
+        );
+        // Its own table, not the requests one.
+        let table = markdown.find("\n## streams-bus\n").unwrap();
+        assert_eq!(markdown.matches("| scenario | requests |").count(), 1);
+        assert!(markdown[table..].contains("| scenario | subscribers | writes/s | Δ writes/s |"));
+        // The first row of each subscriber kind is the baseline the others compare with.
+        assert!(
+            markdown.contains(
+                "| streams-bus-sse-s1 | 1 | 2000.0 | – | 300 | 900 | 150 | 400 | 2000 | 5000 | 1000 | 1000 (100.0%) | 1 | 0 | 2 | 7 | 0 |"
+            ),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains(
+                "| streams-bus-sse-s100 | 100 | 1500.0 | -25.0% | 300 | 900 | 150 | 400 | 2000 | 5000 | 1000 | 900 (90.0%) |"
+            ),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("| streams-bus-ws-s1 | 1 | 800.0 | – |"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("| streams-bus-ws-s100 | – |")
+                && markdown.contains("failed: a subscriber did not open: 429 |"),
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn compare_adds_the_streams_deliveries() {
+        let a = report("aaaa", vec![fanout("streams-bus-sse-s1", 1000.0, 1, 1000)]);
+        let mut slower = fanout("streams-bus-sse-s1", 1000.0, 1, 500);
+        slower.streams.as_mut().unwrap().delivery_us.p99 = 3000;
+        let b = report("bbbb", vec![slower]);
+        let table = compare(&a, &b);
+        assert!(
+            table.contains(
+                "| streams-bus-sse-s1 | 150 | 150 | +0.0% | 2000 | 3000 | +50.0% | 100.0% | 50.0% |"
+            ),
+            "{table}"
+        );
+        // Without streams scenarios there is no such section.
+        let plain = report(
+            "a",
+            vec![result(
+                "memory-open-get",
+                "memory",
+                Some(summary(1.0, 1, 1)),
+            )],
+        );
+        assert!(!compare(&plain, &plain).contains("Streams:"));
+    }
+
+    #[test]
+    fn a_report_from_before_the_streams_scenarios_still_reads() {
+        let report = report(
+            "abc",
+            vec![result(
+                "memory-open-get",
+                "memory",
+                Some(summary(1.0, 2, 3)),
+            )],
+        );
+        let mut json = serde_json::to_value(&report).unwrap();
+        // A load scenario writes no `streams`.
+        assert!(json["scenarios"][0].get("streams").is_none());
+        let parameters = json["parameters"].as_object_mut().unwrap();
+        parameters.remove("writers");
+        parameters.remove("subscribers");
+        let read: Report = serde_json::from_value(json).unwrap();
+        assert_eq!(read.parameters.writers, 0);
+        assert!(read.parameters.subscribers.is_empty());
+        assert_eq!(read.scenarios, report.scenarios);
     }
 
     #[test]

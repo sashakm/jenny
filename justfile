@@ -1211,12 +1211,13 @@ test-identity:
   JENNY_TEST_KEYCLOAK_ISSUER="$issuer" \
       cargo test -p jenny --features server,security --example identity
 
-# Load benchmarks of the kitchen sink over REST and gRPC (benches/kitchen-sink/README.md): an
+# Load benchmarks of the kitchen sink over REST and gRPC, and its event streams' fan-out
+# over SSE and WebSocket (benches/kitchen-sink/README.md): an
 # on-demand report, never a CI gate. The harness builds the example once per feature set
 # and runs each scenario against a fresh release-build process and fresh backend state;
 # this starts only the backends the selected scenarios need, once, as `test-postgres` and
 # `test-nats` do, and stops them on exit. `just bench postgres-open --duration 5s`.
-[doc('load-test the kitchen sink per store, outbox, security and protocol; report under target/bench (docker for Postgres and NATS)')]
+[doc('load-test the kitchen sink per store, outbox, security and protocol, and its streams fan-out; report under target/bench (docker for Postgres and NATS)')]
 [positional-arguments]
 bench *args:
   #!/usr/bin/env bash
@@ -1243,7 +1244,11 @@ bench *args:
   if [[ " $needs " == *" nats "* ]]; then
     nats="jenny-bench-nats-$$"
     export JENNY_BENCH_NATS_IMAGE="nats:2-alpine"
-    docker run -d --rm --name "$nats" -p 127.0.0.1::4222 "$JENNY_BENCH_NATS_IMAGE" -js >/dev/null
+    # With a token of this run's own: the streams scenarios' NATS source refuses a NATS
+    # without authentication. The harness hands it to the service and its own client.
+    export JENNY_BENCH_NATS_TOKEN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    docker run -d --rm --name "$nats" -p 127.0.0.1::4222 "$JENNY_BENCH_NATS_IMAGE" -js \
+        --auth "$JENNY_BENCH_NATS_TOKEN" >/dev/null
     names+=("$nats")
     for attempt in $(seq 1 31); do
       docker logs "$nats" 2>&1 | grep -q 'Server is ready' && break

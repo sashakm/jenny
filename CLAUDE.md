@@ -90,7 +90,7 @@ just test-objects       # object-storage tests + the example against a disposabl
 just test-age           # graph tests + the example against Postgres with Apache AGE, preloaded and not (docker)
 just test-helpdesk      # the helpdesk example against disposable Postgres 18, NATS with JetStream and S3 (RustFS) at once (docker)
 just test-identity      # the identity example against a disposable Keycloak with the example's realm (docker; JENNY_TEST_KEYCLOAK_IMAGE for another registry's copy)
-just bench              # load-test the kitchen sink per store, outbox, security and protocol (REST, gRPC); target/bench/<ts>/report.{json,md} (docker; on demand, not CI)
+just bench              # load-test the kitchen sink per store, outbox, security and protocol (REST, gRPC), and the event streams' fan-out (SSE, WebSocket; bus and NATS sources); target/bench/<ts>/report.{json,md} (docker; on demand, not CI)
 just msrv               # cargo +1.94 check, the declared rust-version
 just package            # package + verify every crate as crates.io will see it
 just site               # build the website in site/ (zola; `site-serve` serves it locally)
