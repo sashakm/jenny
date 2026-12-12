@@ -90,7 +90,7 @@ covers both protocols.
 | `create` | `POST /api/notes` | `Create` |
 | `get` | `GET /api/notes/{id}`, a random seeded note | `Get`, the same |
 | `list` | `GET /api/notes`, the default page (50 notes) | `List`, the default page |
-| `update` | `PATCH /api/notes/{id}` (JSON Patch of the body) with `if-match` on the note's current ETag | `Update` (the whole note) with `expected_version` at the version it last saw |
+| `update` | `PATCH /api/notes/{id}` (JSON Patch of the body) with `if-match` on the note's current ETag; on the `-grpc` stores `PUT /api/notes/{id}` of the whole note instead | `Update` (the whole note) with `expected_version` at the version it last saw |
 | `mixed` | 80% `get`, 10% `list`, 10% `create` | the same mix |
 
 For `update`, each client updates notes of its own, so 412s and `FAILED_PRECONDITION`s
@@ -110,8 +110,10 @@ Latencies cover every answered request, errors included; a transport error has n
   reached over loopback. Numbers compare commits on one machine, never machines.
 - The service runs with the example's defaults (Postgres pool of 10, logs at `warn`).
 - Short runs (`--duration 2s`) check that everything works, not how fast it is.
-- `update` is not like for like across protocols: REST's JSON Patch makes the service
-  read, patch and write the note, where gRPC's `Update` replaces it outright. The other
-  workloads do the same work over both.
+- On the `-grpc` stores, REST's `update` is a `PUT` of the whole note with `if-match`,
+  the same work as gRPC's `Update`, so the pair compares the protocols alone. A JSON
+  Patch would add the service's own read and patch to the REST side; the REST-only
+  stores keep bench 1/4's patch, so their numbers stay comparable with older reports,
+  and `memory-open-update` is not `memory-grpc-open-rest-update`.
 - Filters are substrings: `memory` and `postgres` also select the `-grpc` stores'
   scenarios, and a bare `just bench` runs all 80 (about half an hour at the defaults).

@@ -395,6 +395,7 @@ impl Run<'_> {
                 user,
                 scenario.workload,
                 scenario.protocol,
+                scenario.rest_update(),
                 self.load,
                 ids,
             )

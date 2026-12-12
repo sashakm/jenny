@@ -171,8 +171,7 @@ fn render_pairs(out: &mut String, report: &Report, store: &str) {
     let _ = write!(
         out,
         "\n### {store}: REST vs gRPC\n\n\
-         Δ is gRPC against REST, on the same binary. `update` is a JSON Patch over REST \
-         and a whole-note `Update` over gRPC, not the same work on the server.\n\n\
+         Δ is gRPC against REST, on the same binary.\n\n\
          | security | workload | req/s REST | req/s gRPC | Δ | p50 REST | p50 gRPC | Δ | p99 REST | p99 gRPC | Δ | errors REST | errors gRPC |\n\
          |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|\n"
     );

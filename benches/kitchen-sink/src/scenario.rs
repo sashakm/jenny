@@ -125,6 +125,14 @@ impl fmt::Display for Protocol {
     }
 }
 
+/// How a REST `update` writes: bench 1/4's JSON Patch of the body, or, beside a gRPC
+/// twin, a `PUT` of the whole note, which is what gRPC's `Update` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestUpdate {
+    Patch,
+    Put,
+}
+
 /// What the clients do, each on its own connection, in a closed loop. Over gRPC the same
 /// operations are `Create`, `Get`, `List` (the default page) and `Update` (with
 /// `expected_version`, the note's whole contents rather than a patch).
@@ -213,6 +221,16 @@ impl Scenario {
         features.join(",")
     }
 
+    /// `PUT` on a store whose workloads have gRPC twins, so both sides of `update`
+    /// replace the note; a JSON Patch elsewhere.
+    pub fn rest_update(&self) -> RestUpdate {
+        if self.store.protocols.contains(&Protocol::Grpc) {
+            RestUpdate::Put
+        } else {
+            RestUpdate::Patch
+        }
+    }
+
     /// The configuration file, relative to `benches/kitchen-sink/config/`.
     pub fn config_file(&self) -> &'static str {
         if self.secured {
@@ -291,6 +309,13 @@ mod tests {
         // Both twins run against the same binary.
         assert!(twins.iter().all(|s| s.features() == "server,grpc"));
         assert_eq!(twins[1].protocol, Protocol::Grpc);
+        // The REST twin of `update` replaces the note as gRPC does; bench 1/4's patches.
+        assert!(twins.iter().all(|s| s.rest_update() == RestUpdate::Put));
+        assert!(
+            select(matrix(), &["memory-open-update".into()])
+                .iter()
+                .all(|s| s.rest_update() == RestUpdate::Patch)
+        );
         assert_eq!(twins[0].protocol, Protocol::Rest);
         assert!(
             matrix()
