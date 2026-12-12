@@ -115,7 +115,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_
 use axum::extract::{FromRequestParts, RawPathParams, Request};
 use axum::response::{IntoResponse, Response};
 use futures::future::BoxFuture;
-use futures::{SinkExt, StreamExt};
+use futures::{FutureExt, SinkExt, StreamExt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
@@ -143,6 +143,10 @@ pub const LAST_EVENT_ID: &str = "last_event_id";
 
 /// How many frames a handler's [`SocketSender`] may queue before `send` waits.
 const OUTGOING: usize = 64;
+
+/// The most feed events written before one flush: the first, and those already waiting
+/// behind it. Bounded, so a busy feed never keeps the client's frames unread for long.
+const EVENT_BATCH: usize = 64;
 
 /// What a socket route serves: an optional [`EventStream`] and an optional message
 /// handler, at least one of the two. See the [module documentation](self).
@@ -511,6 +515,8 @@ struct Connection {
 enum Step {
     /// Send a text frame.
     Send(String),
+    /// Send a feed event's text frame, with the events ready behind it, and flush once.
+    Event(String),
     /// Send a ping, the heartbeat.
     Ping,
     /// A text frame from the client.
@@ -535,6 +541,10 @@ impl Connection {
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut heard = start;
         let mut handling: Option<BoxFuture<'static, DomainResult<()>>> = None;
+        // What a batch of events ended on that was not an event (a close), next. It
+        // goes before the `select!`, so a shutdown or an expiry at that very moment
+        // closes with this close's code instead: the connection ends either way.
+        let mut after_batch: Option<Step> = None;
 
         if self.reset {
             let reset = serde_json::json!({ "event": "reset" }).to_string();
@@ -546,7 +556,10 @@ impl Connection {
             }
         }
         loop {
-            let step = tokio::select! {
+            let step = if let Some(step) = after_batch.take() {
+                step
+            } else {
+                tokio::select! {
                 biased;
                 () = &mut self.stopped => Step::Close(close_code::AWAY, "the server is shutting down"),
                 () = &mut self.expiry => {
@@ -580,6 +593,7 @@ impl Connection {
                         Step::Ping
                     }
                 }
+                }
             };
             match step {
                 Step::Nothing => {}
@@ -610,6 +624,10 @@ impl Connection {
                         return;
                     }
                 }
+                Step::Event(text) => match self.send_events(&mut socket, text).await {
+                    Ok(then) => after_batch = then,
+                    Err(()) => return,
+                },
                 Step::Close(code, reason) => {
                     let frame = CloseFrame {
                         code,
@@ -682,10 +700,49 @@ impl Connection {
         match event(item) {
             Some(text) => {
                 self.metrics.event();
-                Step::Send(text)
+                Step::Event(text)
             }
             // An item of a kind this adapter does not know is skipped.
             None => Step::Nothing,
+        }
+    }
+
+    /// Write `first` and the feed events already waiting behind it (at most
+    /// [`EVENT_BATCH`]), then flush once: one write for what a burst made ready, where a
+    /// flush per frame costs a write each. A slow client is given two heartbeats for the
+    /// whole batch, the budget [`send`] gives one frame. An event is counted in the
+    /// metrics when it is taken from the feed, so a batch that fails was counted whole.
+    /// The item the batch stopped at when it is not an event (a close: the feed fell
+    /// behind or ended) is returned, to come next, after the events before it.
+    async fn send_events(
+        &mut self,
+        socket: &mut WebSocket,
+        first: String,
+    ) -> Result<Option<Step>, ()> {
+        let heartbeat = self.heartbeat;
+        let sending = async {
+            socket.feed(Message::text(first)).await?;
+            let mut then = None;
+            for _ in 1..EVENT_BATCH {
+                // Only what is ready now: the batch never waits for the feed.
+                let Some(item) = next(&mut self.feed).now_or_never() else {
+                    break;
+                };
+                match self.feed_item(item) {
+                    Step::Event(text) => socket.feed(Message::text(text)).await?,
+                    Step::Nothing => {}
+                    other => {
+                        then = Some(other);
+                        break;
+                    }
+                }
+            }
+            socket.flush().await?;
+            Ok::<_, axum::Error>(then)
+        };
+        match tokio::time::timeout(2 * heartbeat, sending).await {
+            Ok(Ok(then)) => Ok(then),
+            _ => Err(()),
         }
     }
 
