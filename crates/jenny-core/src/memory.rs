@@ -10,10 +10,11 @@ mod feed;
 
 pub use feed::{DEFAULT_FEED_CAPACITY, MemoryFeed};
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -23,7 +24,7 @@ use crate::domain::{Aggregate, Check, Criteria, DomainError, DomainResult, Filte
 use crate::port::blobs::{Access, Blob, BlobInfo, Blobs, check_key, is_under};
 use crate::port::lease::{HeldLease, Lease};
 use crate::port::outbound::HealthCheck;
-use crate::port::store::{Loaded, Store, Version, encode, expect_version};
+use crate::port::store::{Loaded, Store, Version, decode_stored, encode, expect_version};
 
 /// Aggregates kept in a map, as the JSON documents a database-backed store would write.
 ///
@@ -64,22 +65,23 @@ use crate::port::store::{Loaded, Store, Version, encode, expect_version};
 /// sort last ascending and first descending, as in Postgres, and ties keep key order, so
 /// paging is stable.
 pub struct Memory<A> {
-    documents: Mutex<BTreeMap<String, Entry>>,
+    documents: RwLock<BTreeMap<String, Entry>>,
     queryable: Queryable,
     name: String,
     kind: PhantomData<fn() -> A>,
 }
 
-#[derive(Clone)]
+/// A stored document behind an `Arc`, so a listing's snapshot costs a refcount bump
+/// per entry under the lock, never a deep clone.
 struct Entry {
     version: Version,
-    document: Value,
+    document: Arc<Value>,
 }
 
 impl<A: Aggregate> Memory<A> {
     pub fn new() -> Self {
         Self {
-            documents: Mutex::new(BTreeMap::new()),
+            documents: RwLock::new(BTreeMap::new()),
             queryable: Queryable::default(),
             name: format!("{}-store", A::KIND),
             kind: PhantomData,
@@ -101,34 +103,40 @@ impl<A: Aggregate> Memory<A> {
     /// For fixtures, and for testing how a service copes with data it would not have
     /// written itself — an older release's, or a hand-edited one.
     pub fn seed(&self, key: impl Into<String>, document: Value) {
-        self.lock_unpoisoned().insert(
-            key.into(),
-            Entry {
-                version: Version::FIRST,
-                document,
-            },
-        );
+        self.documents
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                key.into(),
+                Entry {
+                    version: Version::FIRST,
+                    document: Arc::new(document),
+                },
+            );
     }
 
     pub fn len(&self) -> usize {
-        self.lock_unpoisoned().len()
+        self.documents
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    fn lock(&self) -> DomainResult<MutexGuard<'_, BTreeMap<String, Entry>>> {
-        // A poisoned lock means a thread panicked mid-write: internal, not the caller's.
-        self.documents
-            .lock()
-            .map_err(|e| DomainError::internal(format!("{} is poisoned: {e}", self.name)))
+    // A poisoned lock means a thread panicked mid-write: internal, not the caller's.
+    fn poisoned(&self, e: impl std::fmt::Display) -> DomainError {
+        DomainError::internal(format!("{} is poisoned: {e}", self.name))
     }
 
-    fn lock_unpoisoned(&self) -> MutexGuard<'_, BTreeMap<String, Entry>> {
-        self.documents
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn read(&self) -> DomainResult<RwLockReadGuard<'_, BTreeMap<String, Entry>>> {
+        self.documents.read().map_err(|e| self.poisoned(e))
+    }
+
+    fn write(&self) -> DomainResult<RwLockWriteGuard<'_, BTreeMap<String, Entry>>> {
+        self.documents.write().map_err(|e| self.poisoned(e))
     }
 }
 
@@ -150,9 +158,14 @@ impl<A> std::fmt::Debug for Memory<A> {
 #[async_trait]
 impl<A: Aggregate> Store<A> for Memory<A> {
     async fn find(&self, id: &A::Id) -> DomainResult<Option<Loaded<A>>> {
-        let entry = self.lock()?.get(&id.to_string()).cloned();
+        // Only the `Arc` is cloned under the lock; the document, which `Loaded` keeps,
+        // after it is released.
+        let entry = self
+            .read()?
+            .get(&id.to_string())
+            .map(|entry| (entry.version, Arc::clone(&entry.document)));
         entry
-            .map(|entry| Loaded::decode(entry.document, entry.version))
+            .map(|(version, document)| Loaded::decode(Value::clone(&document), version))
             .transpose()
     }
 
@@ -160,7 +173,7 @@ impl<A: Aggregate> Store<A> for Memory<A> {
         let key = aggregate.id().to_string();
         let document = encode(&aggregate)?;
         {
-            let mut documents = self.lock()?;
+            let mut documents = self.write()?;
             if documents.contains_key(&key) {
                 return Err(DomainError::conflict(format!(
                     "{} {key} already exists",
@@ -171,7 +184,7 @@ impl<A: Aggregate> Store<A> for Memory<A> {
                 key,
                 Entry {
                     version: Version::FIRST,
-                    document,
+                    document: Arc::new(document),
                 },
             );
         }
@@ -182,7 +195,7 @@ impl<A: Aggregate> Store<A> for Memory<A> {
         let key = aggregate.id().to_string();
         let document = aggregate.document()?;
         let next = {
-            let mut documents = self.lock()?;
+            let mut documents = self.write()?;
             let entry = documents.get_mut(&key).ok_or_else(DomainError::not_found)?;
             if entry.version != aggregate.version() {
                 return Err(DomainError::conflict(format!(
@@ -194,7 +207,7 @@ impl<A: Aggregate> Store<A> for Memory<A> {
                 )));
             }
             entry.version = entry.version.next();
-            entry.document = document;
+            entry.document = Arc::new(document);
             entry.version
         };
         Loaded::written(aggregate.into_inner(), next)
@@ -203,26 +216,27 @@ impl<A: Aggregate> Store<A> for Memory<A> {
     async fn remove(&self, id: &A::Id, expected: Option<Version>) -> DomainResult<A> {
         let key = id.to_string();
         let entry = {
-            let mut documents = self.lock()?;
+            let mut documents = self.write()?;
             let current = documents.get(&key).ok_or_else(DomainError::not_found)?;
             // Under the same lock as the removal, so nobody can save in between.
             expect_version::<A>(id, expected, current.version)?;
             documents.remove(&key).expect("checked above")
         };
-        Ok(Loaded::<A>::decode(entry.document, entry.version)?.into_inner())
+        decode_stored(&entry.document)
     }
 
     async fn list(&self, criteria: &Criteria) -> DomainResult<Vec<A>> {
-        // Snapshot first, so the lock is not held while documents are compared.
-        let documents: Vec<(Version, Value)> = self
-            .lock()?
+        // Snapshot first, so the lock is not held while documents are compared: a
+        // refcount bump per entry, no document cloned. The page decodes by reference.
+        let documents: Vec<(Version, Arc<Value>)> = self
+            .read()?
             .values()
-            .map(|entry| (entry.version, entry.document.clone()))
+            .map(|entry| (entry.version, Arc::clone(&entry.document)))
             .collect();
         self.queryable
             .select(criteria, documents)?
-            .into_iter()
-            .map(|(version, document)| Ok(Loaded::<A>::decode(document, version)?.into_inner()))
+            .iter()
+            .map(|(_, document)| decode_stored(document))
             .collect()
     }
 }
@@ -272,27 +286,39 @@ impl Queryable {
     /// it, and that is what makes paging over a sort with duplicates consistent. Fails
     /// with [`Invalid`](DomainError::Invalid) for a path outside the allowlist or a
     /// value its kind cannot hold.
-    pub fn select(
+    ///
+    /// The documents may be owned [`Value`]s or any handle that borrows as one
+    /// (`Arc<Value>`, `&Value`): they are filtered, sorted and paged as they are, and the
+    /// same handles come back.
+    pub fn select<D: Borrow<Value>>(
         &self,
         criteria: &Criteria,
-        documents: Vec<(Version, Value)>,
-    ) -> DomainResult<Vec<(Version, Value)>> {
+        documents: Vec<(Version, D)>,
+    ) -> DomainResult<Vec<(Version, D)>> {
         let allowed: Vec<&str> = self.0.keys().map(String::as_str).collect();
         criteria.ensure_allowed(&allowed)?;
         for filter in &criteria.filter {
             self.0[filter.path()].accept(filter)?;
         }
 
-        let mut found: Vec<(Version, Value)> = documents
+        let mut found: Vec<(Version, D)> = documents
             .into_iter()
-            .filter(|(_, document)| criteria.filter.iter().all(|f| matches(document, f)))
+            .filter(|(_, document)| {
+                criteria
+                    .filter
+                    .iter()
+                    .all(|f| matches(document.borrow(), f))
+            })
             .collect();
 
         // Later keys first, so earlier ones win under a stable sort — what a client
         // writing `sort=a&sort=b` means. Ties keep the order they came in.
         for key in criteria.sort.iter().rev() {
             found.sort_by(|(_, left), (_, right)| {
-                let ordering = compare(lookup(left, key.path()), lookup(right, key.path()));
+                let ordering = compare(
+                    lookup(left.borrow(), key.path()),
+                    lookup(right.borrow(), key.path()),
+                );
                 match key.ordering() {
                     crate::domain::Ordering::Asc => ordering,
                     crate::domain::Ordering::Desc => ordering.reverse(),
@@ -427,7 +453,7 @@ impl<A: Aggregate> HealthCheck for Memory<A> {
     }
 
     async fn check(&self) -> Result<(), String> {
-        self.lock().map(drop).map_err(|e| e.to_string())
+        self.read().map(drop).map_err(|e| e.to_string())
     }
 }
 
@@ -1188,6 +1214,174 @@ mod tests {
         let criteria = Criteria::new().with_sort("title".parse().unwrap());
         assert!(notes.list(&criteria).await.is_err());
         assert!(notes.list(&Criteria::new()).await.is_ok());
+    }
+
+    #[test]
+    fn select_over_shared_documents_matches_select_over_owned_ones() {
+        let queryable =
+            Queryable::new([("title", ValueKind::Text), ("priority", ValueKind::Integer)]);
+        let owned: Vec<(Version, Value)> = [
+            ("delta", 2),
+            ("alpha", 1),
+            ("Charlie", 2),
+            ("bravo", 1),
+            ("echo", 3),
+            ("alpha", 2),
+            ("foxtrot", 1),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, (title, priority))| {
+            (
+                Version::new(n as u64 + 1),
+                json!({ "title": title, "priority": priority }),
+            )
+        })
+        .collect();
+        let shared: Vec<(Version, Arc<Value>)> = owned
+            .iter()
+            .map(|(version, document)| (*version, Arc::new(document.clone())))
+            .collect();
+
+        for criteria in [
+            Criteria::new().with_filter("priority:lt:3".parse().unwrap()),
+            // Two keys: ties on priority are broken by title.
+            Criteria::new()
+                .with_sort("-priority".parse().unwrap())
+                .with_sort("title".parse().unwrap()),
+            // One key with ties, which keep input order.
+            Criteria::new().with_sort("priority".parse().unwrap()),
+            // Past the first page.
+            Criteria::new()
+                .with_sort("title".parse().unwrap())
+                .with_page(crate::domain::Page::new(Some(4), Some(2))),
+        ] {
+            let from_owned = queryable.select(&criteria, owned.clone()).unwrap();
+            let from_shared = queryable.select(&criteria, shared.clone()).unwrap();
+            let from_shared: Vec<(Version, Value)> = from_shared
+                .into_iter()
+                .map(|(version, document)| (version, Value::clone(&document)))
+                .collect();
+            assert!(!from_owned.is_empty(), "{criteria:?}");
+            assert_eq!(from_owned, from_shared, "{criteria:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_listing_returns_the_store_as_it_was_when_it_ran() {
+        let notes = seeded().await;
+        let by_title = || Criteria::new().with_sort("title".parse().unwrap());
+
+        let before = titles(&notes, by_title()).await;
+        notes.insert(Note::new(4, "delta", 1)).await.unwrap();
+        let mut renamed = notes.load(&1).await.unwrap();
+        renamed.title = Title("aardvark".into());
+        notes.save(renamed).await.unwrap();
+
+        assert_eq!(before, ["Alpha", "beta", "gamma"]);
+        assert_eq!(
+            titles(&notes, by_title()).await,
+            ["aardvark", "Alpha", "beta", "delta"]
+        );
+    }
+
+    /// What makes `list`'s snapshot safe to read after the lock is released: a save
+    /// replaces an entry's `Arc` rather than writing through it, so the documents a
+    /// snapshot already holds stay those it read. White-box, since a listing's result
+    /// is owned and cannot show it.
+    #[tokio::test]
+    async fn a_save_replaces_a_document_and_leaves_a_snapshot_already_taken_alone() {
+        let notes = seeded().await;
+        let snapshot: Vec<Arc<Value>> = notes
+            .read()
+            .unwrap()
+            .values()
+            .map(|entry| Arc::clone(&entry.document))
+            .collect();
+        let mut renamed = notes.load(&1).await.unwrap();
+        renamed.title = Title("zebra".into());
+        notes.save(renamed).await.unwrap();
+        // Key "1" sorts first.
+        assert_eq!(snapshot[0]["title"], "gamma");
+        assert_eq!(notes.load(&1).await.unwrap().title.0, "zebra");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_reads_and_writes_all_finish_with_what_the_writes_imply() {
+        const WRITERS: u32 = 8;
+        const NOTES_PER_WRITER: u32 = 25;
+        const SAVES_PER_NOTE: u64 = 4;
+
+        let notes = Arc::new(store());
+        let writing = Arc::new(std::sync::atomic::AtomicU32::new(WRITERS));
+        let mut writers = tokio::task::JoinSet::new();
+        for writer in 0..WRITERS {
+            let (notes, writing) = (Arc::clone(&notes), Arc::clone(&writing));
+            writers.spawn(async move {
+                for n in 0..NOTES_PER_WRITER {
+                    let id = writer * 1000 + n;
+                    notes.insert(Note::new(id, "note", 1)).await.unwrap();
+                    for save in 0..SAVES_PER_NOTE {
+                        let mut note = notes.find(&id).await.unwrap().unwrap();
+                        note.priority = save as u8 + 2;
+                        notes.save(note).await.unwrap();
+                    }
+                    tokio::task::yield_now().await;
+                }
+                writing.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+        // Readers keep reading until the last writer is done, so they overlap the writes.
+        let mut readers = tokio::task::JoinSet::new();
+        for _ in 0..WRITERS {
+            let (notes, writing) = (Arc::clone(&notes), Arc::clone(&writing));
+            readers.spawn(async move {
+                let criteria = Criteria::new()
+                    .with_filter("priority:gt:1".parse().unwrap())
+                    .with_sort("-priority".parse().unwrap());
+                while writing.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    notes.list(&criteria).await.unwrap();
+                    // `None` until writer 0 has inserted it: fine, it is a read.
+                    notes.find(&0).await.unwrap();
+                    tokio::task::yield_now().await;
+                }
+            });
+        }
+        while let Some(finished) = writers.join_next().await {
+            finished.unwrap();
+        }
+        while let Some(finished) = readers.join_next().await {
+            finished.unwrap();
+        }
+
+        assert_eq!(notes.len(), (WRITERS * NOTES_PER_WRITER) as usize);
+        for writer in 0..WRITERS {
+            for n in 0..NOTES_PER_WRITER {
+                let note = notes.find(&(writer * 1000 + n)).await.unwrap().unwrap();
+                assert_eq!(note.version().get(), 1 + SAVES_PER_NOTE);
+                assert_eq!(note.priority, SAVES_PER_NOTE as u8 + 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_document_that_cannot_decode_fails_listing_and_finding() {
+        let notes = seeded().await;
+        notes.seed(
+            "9",
+            json!({ "id": 9, "title": "", "priority": 1, "archived": false }),
+        );
+
+        for err in [
+            notes.list(&Criteria::new()).await.unwrap_err(),
+            notes.find(&9).await.unwrap_err(),
+        ] {
+            assert!(matches!(err, DomainError::Internal { .. }), "{err}");
+            assert!(
+                err.to_string().contains("a stored note is unusable"),
+                "{err}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
