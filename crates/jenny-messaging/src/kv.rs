@@ -1,15 +1,20 @@
 //! A [`Store`] over a NATS JetStream key-value bucket.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_nats::ConnectOptions;
+use async_nats::jetstream::ErrorCode;
+use async_nats::jetstream::consumer::push::OrderedConfig;
+use async_nats::jetstream::consumer::{DeliverPolicy, ReplayPolicy};
+use async_nats::jetstream::stream::ConsumerErrorKind;
 use async_nats::jetstream::{self, kv};
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::TryStreamExt;
+use futures::StreamExt;
 use jenny_core::domain::{Aggregate, Criteria, DomainError, DomainResult, ValueKind};
 use jenny_core::memory::Queryable;
 use jenny_core::port::outbound::HealthCheck;
@@ -416,9 +421,9 @@ impl fmt::Debug for Nats {
 /// compare-and-swap on the revision it read, so a write between the two is refused
 /// rather than overwritten.
 ///
-/// Listing reads every key in the bucket and filters, sorts and pages in memory with the
-/// same [`Queryable`] allowlist as [`Memory`](jenny_core::memory::Memory). That is fine
-/// for hundreds of aggregates and wrong for millions; use Postgres for those.
+/// Listing reads every entry in the bucket in one pass and filters, sorts and pages in
+/// memory with the same [`Queryable`] allowlist as [`Memory`](jenny_core::memory::Memory).
+/// That is fine for hundreds of aggregates and wrong for millions; use Postgres for those.
 ///
 /// Ids become keys, which NATS restricts to letters, digits and `-/_=.`, not starting
 /// or ending with `.`. UUIDs and numbers are fine; an id that is not is an internal
@@ -460,16 +465,153 @@ impl<A: Aggregate> NatsKv<A> {
             })?;
         match entry {
             Some(entry) if entry.operation == kv::Operation::Put => {
-                let stored = serde_json::from_slice::<Stored>(&entry.value).map_err(|e| {
-                    DomainError::internal(format!(
-                        "a stored {} under `{key}` is not a jenny value: {e}",
-                        A::KIND
-                    ))
-                })?;
-                Ok(Some((entry.revision, stored)))
+                Ok(Some((entry.revision, Self::decode(key, &entry.value)?)))
             }
             _ => Ok(None),
         }
+    }
+
+    /// A value read from the bucket under `key`.
+    fn decode(key: &str, value: &[u8]) -> DomainResult<Stored> {
+        serde_json::from_slice::<Stored>(value).map_err(|e| {
+            DomainError::internal(format!(
+                "a stored {} under `{key}` is not a jenny value: {e}",
+                A::KIND
+            ))
+        })
+    }
+
+    /// Every key's latest value in the bucket, in key order, in one pass of an ordered consumer that is
+    /// deleted afterwards, whatever the pass returned.
+    ///
+    /// `kv::Store::keys` would leave its consumer to expire after 30 s, so concurrent
+    /// listings exhaust JetStream's consumers, and it delivers headers only, leaving a read
+    /// per key (#227).
+    async fn entries(&self, store: &kv::Store) -> DomainResult<Vec<(String, Stored)>> {
+        let client = self.nats.client().await.map_err(|e| self.listing(e))?;
+        let consumer = store
+            .stream
+            .create_consumer(OrderedConfig {
+                deliver_subject: client.new_inbox(),
+                description: Some("jenny listing".to_string()),
+                filter_subject: format!("{}>", store.prefix),
+                headers_only: false,
+                replay_policy: ReplayPolicy::Instant,
+                // The latest value of each key, or the marker that removed it.
+                deliver_policy: DeliverPolicy::LastPerSubject,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| self.listing(e))?;
+        let name = consumer.cached_info().name.clone();
+        let entries = self.deliver(store, consumer).await;
+        match store.stream.delete_consumer(&name).await {
+            Ok(_) => {}
+            Err(e) if is_consumer_not_found(e.kind()) => {}
+            // The server removes it after its inactivity threshold anyway.
+            Err(e) => tracing::warn!(
+                bucket = %self.bucket.name,
+                consumer = %name,
+                error = %e,
+                "deleting a listing's NATS consumer"
+            ),
+        }
+        entries
+    }
+
+    /// What `consumer` delivers, until nothing is pending: each key's latest value, in key
+    /// order.
+    ///
+    /// The consumer also delivers what is written while it runs, so a key can come twice.
+    /// The later message wins: a key rewritten during the pass is listed once, with its new
+    /// value, and one removed during it is not listed.
+    async fn deliver(
+        &self,
+        store: &kv::Store,
+        consumer: jetstream::consumer::Consumer<OrderedConfig>,
+    ) -> DomainResult<Vec<(String, Stored)>> {
+        let mut latest = BTreeMap::new();
+        // An empty bucket: nothing will come, not even a message saying so.
+        if consumer.cached_info().num_pending == 0 {
+            return Ok(Vec::new());
+        }
+        // The original consumer's name. Should the ordered consumer recreate itself (a
+        // sequence gap), async-nats deletes this one, and the server removes the new one
+        // after its inactivity threshold.
+        let name = consumer.cached_info().name.clone();
+        let mut messages = consumer.messages().await.map_err(|e| self.listing(e))?;
+        let mut delivered = Delivered::default();
+        let mut idle = 0;
+        let mut target = None;
+        loop {
+            let message = match tokio::time::timeout(LISTING_IDLE, messages.next()).await {
+                Ok(Some(message)) => message.map_err(|e| self.listing(e))?,
+                Ok(None) => return Err(self.listing("the consumer's subscription ended")),
+                // The pending count can go stale when entries disappear before they are
+                // delivered (an age limit, a purge), and then no message says it is 0. Ask
+                // the server, as `kv::Store::keys` does after an idle heartbeat.
+                Err(_) => {
+                    if delivered.all(store, &name).await {
+                        break;
+                    }
+                    idle += 1;
+                    if idle == LISTING_IDLE_CHECKS {
+                        return Err(self.listing(format!(
+                            "nothing delivered for {:?}",
+                            LISTING_IDLE * LISTING_IDLE_CHECKS
+                        )));
+                    }
+                    continue;
+                }
+            };
+            idle = 0;
+            let info = message.info().map_err(|e| self.listing(e))?;
+            delivered = Delivered {
+                consumer: info.consumer_sequence,
+                stream: info.stream_sequence,
+            };
+            let pending = info.pending;
+            let key = message
+                .subject
+                .strip_prefix(store.prefix.as_str())
+                .unwrap_or(&message.subject)
+                .to_string();
+            let stored = if is_removal(message.headers.as_ref()) {
+                None
+            } else {
+                Some(Self::decode(&key, &message.payload)?)
+            };
+            latest.insert(key, stored);
+            if pending == 0 && target.is_none() {
+                // The pending count can reach 0 too early: a key rewritten during the pass
+                // loses its earlier message (the bucket keeps one per key) before that was
+                // delivered, and its new one is not always counted. Read on to what the
+                // stream holds now, which bounds the pass under steady writes too.
+                let last = store
+                    .stream
+                    .get_info()
+                    .await
+                    .map_err(|e| self.listing(e))?
+                    .state
+                    .last_sequence;
+                target = Some(last);
+            }
+            if target.is_some_and(|last| delivered.stream >= last) {
+                break;
+            }
+        }
+        Ok(latest
+            .into_iter()
+            .filter_map(|(key, stored)| Some((key, stored?)))
+            .collect())
+    }
+
+    /// An error listing this bucket.
+    fn listing(&self, error: impl fmt::Display) -> DomainError {
+        DomainError::internal(format!(
+            "listing NATS bucket `{}`: {error}",
+            self.bucket.name
+        ))
     }
 
     fn value(document: Value, version: Version) -> DomainResult<Bytes> {
@@ -575,22 +717,13 @@ impl<A: Aggregate> Store<A> for NatsKv<A> {
     async fn list(&self, criteria: &Criteria) -> DomainResult<Vec<A>> {
         jenny_core::metrics::framework::store_operation(&self.bucket.name, "list", async move {
             let store = self.store().await?;
-            let mut keys: Vec<String> = store
-                .keys()
-                .await
-                .map_err(|e| DomainError::internal(format!("listing NATS bucket keys: {e}")))?
-                .try_collect()
-                .await
-                .map_err(|e| DomainError::internal(format!("listing NATS bucket keys: {e}")))?;
-            // Key order, so ties in a sort come back the same way on every page.
-            keys.sort();
-            let mut documents = Vec::with_capacity(keys.len());
-            for key in keys {
-                // A key removed since it was listed is simply not there any more.
-                if let Some((_, stored)) = self.read(&key).await? {
-                    documents.push((Version::new(stored.version), stored.document));
-                }
-            }
+            // In key order, so ties in a sort come back the same way on every page.
+            let documents = self
+                .entries(store)
+                .await?
+                .into_iter()
+                .map(|(_, stored)| (Version::new(stored.version), stored.document))
+                .collect();
             self.queryable
                 .select(criteria, documents)?
                 .into_iter()
@@ -640,6 +773,57 @@ impl HealthCheck for NatsKvCheck {
             .map(drop)
             .map_err(|e| format!("JetStream is not answering: {e}"))
     }
+}
+
+/// How long a listing waits for its next entry before asking whether it has them all.
+const LISTING_IDLE: Duration = Duration::from_secs(2);
+
+/// How many times in a row a listing asks before it gives up.
+const LISTING_IDLE_CHECKS: u32 = 5;
+
+/// The sequences of the last message a listing's consumer delivered.
+#[derive(Default)]
+struct Delivered {
+    consumer: u64,
+    stream: u64,
+}
+
+impl Delivered {
+    /// Whether the server says nothing is left to deliver: the consumer has nothing
+    /// pending past what arrived, or the stream holds nothing past it. The second holds
+    /// after the ordered consumer recreated itself under another name.
+    async fn all(&self, store: &kv::Store, consumer: &str) -> bool {
+        if let Ok(info) = store.stream.consumer_info(consumer).await
+            && info.num_pending == 0
+            && info.delivered.consumer_sequence == self.consumer
+        {
+            return true;
+        }
+        store
+            .stream
+            .get_info()
+            .await
+            .is_ok_and(|info| info.state.last_sequence <= self.stream)
+    }
+}
+
+/// Whether a message in a bucket's stream is the marker of a deleted or purged key.
+fn is_removal(headers: Option<&async_nats::HeaderMap>) -> bool {
+    let Some(headers) = headers else {
+        return false;
+    };
+    match headers.get("KV-Operation").map(|op| op.as_str()) {
+        Some(op) => op
+            .parse::<kv::Operation>()
+            .is_ok_and(|op| op != kv::Operation::Put),
+        // A marker the server wrote itself when it removed the key (an age limit, a purge).
+        None => headers.get("Nats-Marker-Reason").is_some(),
+    }
+}
+
+/// Whether deleting a consumer failed only because it is gone already.
+fn is_consumer_not_found(kind: ConsumerErrorKind) -> bool {
+    matches!(kind, ConsumerErrorKind::JetStream(e) if e.error_code() == ErrorCode::CONSUMER_NOT_FOUND)
 }
 
 /// An id as a NATS key.
