@@ -88,6 +88,16 @@ impl fmt::Display for Version {
     }
 }
 
+/// Deserialise an aggregate from a stored document, by reference.
+///
+/// The one place a document that no longer decodes becomes an internal error, shared by
+/// [`Loaded::decode`] and stores that decode without keeping the document (`Memory`'s
+/// listings).
+pub(crate) fn decode_stored<A: Aggregate>(document: &Value) -> DomainResult<A> {
+    A::deserialize(document)
+        .map_err(|e| DomainError::internal(format!("a stored {} is unusable: {e}", A::KIND)))
+}
+
 /// An aggregate as a store handed it out: the value, the version it was read at, and
 /// the document it was read from.
 ///
@@ -108,8 +118,7 @@ impl<A: Aggregate> Loaded<A> {
     /// someone edited the table by hand — is an internal failure, not the caller's:
     /// the value objects' constructors refused it, which is exactly their job.
     pub fn decode(document: Value, version: Version) -> DomainResult<Self> {
-        let aggregate = A::deserialize(&document)
-            .map_err(|e| DomainError::internal(format!("a stored {} is unusable: {e}", A::KIND)))?;
+        let aggregate = decode_stored(&document)?;
         Ok(Self {
             aggregate,
             version,
