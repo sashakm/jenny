@@ -200,6 +200,10 @@ pub enum Subscriber {
     /// `GET /api/notes/events?scope=notes` as Server-Sent Events; the writers create
     /// notes, each a `note.created` there.
     Sse,
+    /// `GET /api/notes/{id}/events` as Server-Sent Events on one note; the writers rename
+    /// that note (`PUT`), each a `note.updated` there: the same events and filter as
+    /// [`Subscriber::Ws`], so the two compare the transports alone.
+    SseNote,
     /// `GET /api/notes/{id}/socket` as a WebSocket on one note; the writers rename that
     /// note (`PUT`), each a `note.updated` there.
     Ws,
@@ -209,8 +213,15 @@ impl Subscriber {
     pub fn name(self) -> &'static str {
         match self {
             Subscriber::Sse => "sse",
+            Subscriber::SseNote => "sse-note",
             Subscriber::Ws => "ws",
         }
+    }
+
+    /// Whether the subscribers follow one note, which the writers rename, rather than
+    /// the notes' scope, where they create notes.
+    pub fn follows_note(self) -> bool {
+        matches!(self, Subscriber::SseNote | Subscriber::Ws)
     }
 }
 
@@ -366,7 +377,7 @@ pub fn matrix_with(subscribers: &[usize]) -> Vec<Scenario> {
     counts.sort_unstable();
     counts.dedup();
     for (source, store) in &STREAM_STORES {
-        for kind in [Subscriber::Sse, Subscriber::Ws] {
+        for kind in [Subscriber::Sse, Subscriber::SseNote, Subscriber::Ws] {
             for &count in &counts {
                 let streams = Streams {
                     source: *source,
@@ -408,8 +419,8 @@ mod tests {
     fn the_matrix_is_every_store_security_and_workload_once() {
         let all = matrix();
         // Four REST-only stores, and two with both protocols; then the streams scenarios,
-        // two sources by two subscriber kinds by three subscriber counts.
-        assert_eq!(all.len(), 4 * 2 * 5 + 2 * 2 * 5 * 2 + 2 * 2 * 3);
+        // two sources by three subscriber kinds by three subscriber counts.
+        assert_eq!(all.len(), 4 * 2 * 5 + 2 * 2 * 5 * 2 + 2 * 3 * 3);
         let unique: BTreeSet<_> = names(&all).into_iter().collect();
         assert_eq!(unique.len(), all.len());
         assert_eq!(all[0].name, "memory-open-create");
@@ -498,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_filter_selects_by_substring_and_none_selects_all() {
-        assert_eq!(select(matrix(), &[]).len(), 92);
+        assert_eq!(select(matrix(), &[]).len(), 98);
         let open_postgres = select(matrix(), &["postgres-open".to_string()]);
         assert_eq!(
             names(&open_postgres),
@@ -526,10 +537,14 @@ mod tests {
             [
                 "streams-bus-sse-s1",
                 "streams-bus-sse-s10",
+                "streams-bus-sse-note-s1",
+                "streams-bus-sse-note-s10",
                 "streams-bus-ws-s1",
                 "streams-bus-ws-s10",
                 "streams-nats-sse-s1",
                 "streams-nats-sse-s10",
+                "streams-nats-sse-note-s1",
+                "streams-nats-sse-note-s10",
                 "streams-nats-ws-s1",
                 "streams-nats-ws-s10",
             ]
@@ -545,7 +560,7 @@ mod tests {
                 .iter()
                 .all(|s| s.features() == "server,streams,websocket,security")
         );
-        let shape = streams[3].streams.unwrap();
+        let shape = streams[5].streams.unwrap();
         assert_eq!(
             shape,
             Streams {
@@ -558,12 +573,16 @@ mod tests {
         assert_eq!(
             names(&select(
                 matrix_with(&[10, 1, 10]),
-                &["streams-bus-sse".into()]
+                &["streams-bus-sse-s".into()]
             )),
             ["streams-bus-sse-s1", "streams-bus-sse-s10"]
         );
+        // `sse-note` subscribes to one note, as `ws` does; `sse` to the notes' scope.
+        assert_eq!(streams[2].streams.unwrap().kind, Subscriber::SseNote);
+        assert!(Subscriber::SseNote.follows_note() && Subscriber::Ws.follows_note());
+        assert!(!Subscriber::Sse.follows_note());
         assert_eq!(streams[0].config_file(), "streams-bus.yaml");
-        assert_eq!(streams[4].config_file(), "streams-nats.yaml");
+        assert_eq!(streams[6].config_file(), "streams-nats.yaml");
         // Only the NATS source needs a backend; no load scenario is a streams one.
         assert!(backends(&select(matrix(), &["streams-bus".into()])).is_empty());
         assert_eq!(

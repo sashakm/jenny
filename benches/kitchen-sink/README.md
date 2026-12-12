@@ -114,7 +114,7 @@ Latencies cover every answered request, errors included; a transport error has n
 
 ## Streams
 
-`streams-<bus|nats>-<sse|ws>-s<subscribers>`: the example built with `security`,
+`streams-<bus|nats>-<sse|sse-note|ws>-s<subscribers>`: the example built with `security`,
 `streams` and `websocket` (opening a stream asks Cedar's `subscribe`), on
 `config/streams-bus.yaml` or `config/streams-nats.yaml`. The harness mints one `Writer`
 key, which the example's `stream-followers` policy lets subscribe to `Scope::"notes"`
@@ -131,7 +131,12 @@ send a heartbeat every second.
 | Subscriber | Each subscriber opens | Each write |
 |---|---|---|
 | `sse` | `GET /api/notes/events?scope=notes`, Server-Sent Events | `POST /api/notes`: a `note.created` on the scope |
+| `sse-note` | `GET /api/notes/{id}/events`, Server-Sent Events on one note, created first | `PUT /api/notes/{id}` of that note with a new title: a `note.updated` on it |
 | `ws` | `GET /api/notes/{id}/socket` (subprotocol `jenny.json`), one note created first | `PUT /api/notes/{id}` of that note with a new title: a `note.updated` on it |
+
+`sse-note` and `ws` carry the same events through the same filter to the same writers,
+so they compare the transports alone; `sse` and `ws` differ in the event, the filter and
+the write as well (`POST` vs `PUT`), so do not read that pair as SSE vs WebSocket.
 
 First every subscriber opens its stream (64 at a time) and receives its first heartbeat
 (an SSE comment, a WebSocket ping) or event, so all of them are receiving before the
@@ -152,11 +157,11 @@ before the harness closed them: `lagged` (a WebSocket closed with 1013, its feed
 behind), `dropped` (an SSE stream the server ended, which says no reason, so a lag
 there counts here; another WebSocket close) and `disconnects` (a broken connection). A
 stream that ends is not reopened, so its missing events show in `delivered`. Every
-`ws` writer renames the same note, so some saves lose the race with another writer:
-those 409s are counted as `conflicts` and retried, not errors, and cause no event. A
-write that commits but whose answer is lost (a transport error, a 5xx) is a write
-error and not expected, yet its event still arrives, so `delivered` can then exceed
-`expected`.
+`sse-note` and `ws` writer renames the same note, so some saves lose the race with
+another writer: those 409s are counted as `conflicts` and retried, not errors, and
+cause no event. A write that commits but whose answer is lost (a transport error, a
+5xx) is a write error and not expected, yet its event still arrives, so `delivered`
+can then exceed `expected`.
 
 ## Caveats
 
@@ -170,12 +175,17 @@ error and not expected, yet its event still arrives, so `delivered` can then exc
   stores keep bench 1/4's patch, so their numbers stay comparable with older reports,
   and `memory-open-update` is not `memory-grpc-open-rest-update`.
 - Filters are substrings: `memory` and `postgres` also select the `-grpc` stores'
-  scenarios, `nats` the `streams-nats` ones, `-s1` also `-s100` and `-s1000`, and a bare
-  `just bench` runs all 92 (more than half an hour at the defaults).
+  scenarios, `nats` the `streams-nats` ones, `-s1` also `-s100` and `-s1000`, `-sse`
+  also `-sse-note` (`-sse-s` selects `sse` alone), and a bare `just bench` runs all 98
+  (more than half an hour at the defaults).
 - `just bench`'s NATS requires a token since the streams scenarios, so the `nats-*`
   load scenarios authenticate too: a small difference from reports written before them.
 - Streams: the subscribers, the writers and the service share one host's CPUs. At large
   subscriber counts the harness's own receive loop, a thousand streams parsed in one
   process, is part of every delivery latency and of the writers' slowdown: the numbers
   show where fan-out gets expensive on this machine, not what a thousand separate
-  clients would see.
+  clients would see. To tell the two apart, pin them to separate CPUs: run the bench
+  under `taskset -c 0-6` and move each service process to the others
+  (`taskset -a -p -c 7-13 <pid>`), then compare the processes' CPU time
+  (`/proc/<pid>/stat`). On a 14-CPU machine at 1000 subscribers the harness used about
+  two of its seven CPUs while the service was the busy side (#238).
