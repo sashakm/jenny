@@ -583,6 +583,70 @@ async fn a_socket_closes_with_1013_when_it_falls_behind() {
     assert_eq!(closed(&mut ws).await, 1013);
 }
 
+#[tokio::test]
+async fn a_burst_of_events_arrives_whole_and_in_order_across_batches() {
+    // More than one batch of frames written before a flush, all queued before the
+    // connection runs (the test's runtime is single-threaded).
+    let server = start(MemoryFeed::new().with_capacity(1000), quiet()).await;
+    let mut ws = connect(&server, "ada", "/notes/n-1/socket").await;
+    let published: Vec<_> = (0..300)
+        .map(|_| {
+            let event = event("note.updated", "n-1", &["acme"]);
+            server.feed.publish(&event);
+            event.id().to_string()
+        })
+        .collect();
+    for id in &published {
+        assert_eq!(&text(&mut ws).await["id"], id);
+    }
+    // The connection is still open, and the next event still arrives.
+    let later = event("note.archived", "n-1", &["acme"]);
+    server.feed.publish(&later);
+    assert_eq!(text(&mut ws).await["id"], later.id().to_string());
+}
+
+#[tokio::test]
+async fn a_message_sent_during_a_burst_is_still_answered() {
+    let server = start(MemoryFeed::new().with_capacity(1000), quiet()).await;
+    let mut ws = connect(&server, "ada", "/notes/n-1/socket").await;
+    for _ in 0..500 {
+        server
+            .feed
+            .publish(&event("note.updated", "n-1", &["acme"]));
+    }
+    say(&mut ws, "mid-burst").await;
+    // The reply comes among or after the events, none of which is lost.
+    let (mut events, mut answered) = (0, false);
+    while events < 500 || !answered {
+        let frame = text(&mut ws).await;
+        if frame["text"] == "mid-burst" {
+            answered = true;
+        } else {
+            assert_eq!(frame["event"], "note.updated");
+            events += 1;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_socket_that_falls_behind_in_a_burst_gets_what_its_queue_held_then_1013() {
+    let server = start(MemoryFeed::new().with_capacity(100), quiet()).await;
+    let mut ws = connect(&server, "ada", "/notes/n-1/socket").await;
+    // The queue holds the first hundred, then the feed ends on `Lagged`: in the second
+    // batch, after the events before it.
+    let published: Vec<_> = (0..150)
+        .map(|_| {
+            let event = event("note.updated", "n-1", &["acme"]);
+            server.feed.publish(&event);
+            event.id().to_string()
+        })
+        .collect();
+    for id in &published[..100] {
+        assert_eq!(&text(&mut ws).await["id"], id);
+    }
+    assert_eq!(closed(&mut ws).await, 1013);
+}
+
 /// A scope tree that can be made stale.
 #[derive(Default)]
 struct Staling(AtomicBool);

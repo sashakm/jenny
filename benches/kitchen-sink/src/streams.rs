@@ -1,9 +1,9 @@
-//! The streams scenarios: S subscribers open an event stream (SSE on the notes' scope, or
-//! a WebSocket on one note) and are all receiving before the clock starts; then W writers
-//! run the closed loop for the warm-up and the measured window. Each write carries a nonce
-//! in the note's title, holding the time it was sent on the harness's one clock, so every
-//! delivery is matched to the write that caused it without a shared table: delivery
-//! latency is its receive time minus that send time.
+//! The streams scenarios: S subscribers open an event stream (SSE on the notes' scope, SSE
+//! on one note, or a WebSocket on one note) and are all receiving before the clock
+//! starts; then W writers run the closed loop for the warm-up and the measured window.
+//! Each write carries a nonce in the note's title, holding the time it was sent on the
+//! harness's one clock, so every delivery is matched to the write that caused it without
+//! a shared table: delivery latency is its receive time minus that send time.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -91,8 +91,9 @@ impl Nonce {
 ///
 /// SSE events are `{ "resource", "scopes", "occurred_at", "payload" }` under their
 /// event name; a `note.created`'s payload has the note's `title`. WebSocket frames are
-/// `{ "id", "event", "resource", … "data" }`; a `note.updated`'s data has the
-/// changes as a JSON Patch, with the new title as `replace` of `/title`.
+/// `{ "id", "event", "resource", … "data" }`. A `note.updated`'s payload (SSE) or data
+/// (WebSocket) has the changes as a JSON Patch, with the new title as `replace` of
+/// `/title`.
 pub fn match_event(
     kind: Subscriber,
     name: &str,
@@ -106,11 +107,15 @@ pub fn match_event(
             }
             Nonce::parse(data["payload"]["title"].as_str()?)
         }
-        Subscriber::Ws => {
+        Subscriber::SseNote | Subscriber::Ws => {
             if name != "note.updated" || data["resource"].as_str() != note {
                 return None;
             }
-            data["data"]["changes"]
+            let payload = match kind {
+                Subscriber::Ws => &data["data"],
+                _ => &data["payload"],
+            };
+            payload["changes"]
                 .as_array()?
                 .iter()
                 .find(|change| change["path"] == "/title" && change["op"] == "replace")
@@ -319,7 +324,7 @@ struct Target {
     addr: SocketAddr,
     authorization: HeaderValue,
     kind: Subscriber,
-    /// The note of a WebSocket subscriber.
+    /// The note a subscriber follows (`sse-note`, `ws`).
     note: Option<String>,
 }
 
@@ -335,7 +340,9 @@ async fn subscribe(
     stop: watch::Receiver<bool>,
 ) -> End {
     match target.kind {
-        Subscriber::Sse => sse(index, &target, opening, ready, clock, &deliveries, stop).await,
+        Subscriber::Sse | Subscriber::SseNote => {
+            sse(index, &target, opening, ready, clock, &deliveries, stop).await
+        }
         Subscriber::Ws => ws(index, &target, opening, ready, clock, &deliveries, stop).await,
     }
 }
@@ -371,8 +378,16 @@ async fn sse(
     deliveries: &Deliveries,
     mut stop: watch::Receiver<bool>,
 ) -> End {
+    let note = target.note.as_deref();
     let opened = async {
         let _permit = opening.acquire().await?;
+        let uri = match target.kind {
+            Subscriber::SseNote => format!(
+                "/api/notes/{}/events",
+                note.context("a note's SSE subscriber needs a note")?
+            ),
+            _ => "/api/notes/events?scope=notes".to_string(),
+        };
         let stream = TcpStream::connect(target.addr).await?;
         stream.set_nodelay(true)?;
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
@@ -381,7 +396,7 @@ async fn sse(
         });
         let request = Request::builder()
             .method(Method::GET)
-            .uri("/api/notes/events?scope=notes")
+            .uri(uri)
             .header(HOST, target.addr.to_string())
             .header(ACCEPT, "text/event-stream")
             .header(AUTHORIZATION, target.authorization.clone())
@@ -442,7 +457,7 @@ async fn sse(
             if let SseItem::Event { name, data } = item
                 && let Ok(data) = serde_json::from_str::<Value>(&data)
             {
-                deliver(index, target.kind, &name, &data, None, &clock, deliveries);
+                deliver(index, target.kind, &name, &data, note, &clock, deliveries);
             }
         }
     }
@@ -549,7 +564,7 @@ async fn fail(ready: &tokio::sync::mpsc::Sender<anyhow::Result<()>>, why: &str) 
 struct Writer {
     index: usize,
     connection: Connection,
-    kind: Subscriber,
+    /// The note to rename (`sse-note`, `ws`); without one, each write creates a note.
     note: Option<String>,
 }
 
@@ -580,8 +595,8 @@ impl Writer {
             };
             seq += 1;
             let body = Body::json(&json!({ "title": nonce.title(), "body": NOTE_BODY }));
-            let response = match (self.kind, &self.note) {
-                (Subscriber::Ws, Some(note)) => {
+            let response = match &self.note {
+                Some(note) => {
                     self.connection
                         .send(Method::PUT, &format!("/api/notes/{note}"), Some(body), None)
                         .await
@@ -628,36 +643,35 @@ pub async fn run(
 ) -> anyhow::Result<(Summary, StreamsSummary)> {
     let writers = writers.max(1);
     let subscribers = streams.subscribers.max(1);
-    // A WebSocket follows one note, created first.
-    let note = match streams.kind {
-        Subscriber::Ws => {
-            let mut connection = Connection::new(addr, Some(api_key))?;
-            let created = connection
-                .send(
-                    Method::POST,
-                    "/api/notes",
-                    Some(Body::json(
-                        &json!({ "title": "followed", "body": NOTE_BODY }),
-                    )),
-                    None,
-                )
-                .await?;
-            if created.status != StatusCode::CREATED {
-                bail!(
-                    "creating the followed note answered {}: {}",
-                    created.status,
-                    String::from_utf8_lossy(&created.body)
-                );
-            }
-            let created: Value = serde_json::from_slice(&created.body)?;
-            Some(
-                created["id"]
-                    .as_str()
-                    .context("a created note's body has no id")?
-                    .to_string(),
+    // A note's SSE stream and a WebSocket follow one note, created first.
+    let note = if streams.kind.follows_note() {
+        let mut connection = Connection::new(addr, Some(api_key))?;
+        let created = connection
+            .send(
+                Method::POST,
+                "/api/notes",
+                Some(Body::json(
+                    &json!({ "title": "followed", "body": NOTE_BODY }),
+                )),
+                None,
             )
+            .await?;
+        if created.status != StatusCode::CREATED {
+            bail!(
+                "creating the followed note answered {}: {}",
+                created.status,
+                String::from_utf8_lossy(&created.body)
+            );
         }
-        Subscriber::Sse => None,
+        let created: Value = serde_json::from_slice(&created.body)?;
+        Some(
+            created["id"]
+                .as_str()
+                .context("a created note's body has no id")?
+                .to_string(),
+        )
+    } else {
+        None
     };
     let target = Arc::new(Target {
         addr,
@@ -717,7 +731,6 @@ pub async fn run(
         let writer = Writer {
             index,
             connection: Connection::new(addr, Some(api_key))?,
-            kind: streams.kind,
             note: note.clone(),
         };
         writing.spawn(writer.run(clock));
@@ -876,6 +889,38 @@ mod tests {
         });
         assert_eq!(
             match_event(Subscriber::Ws, "note.updated", &body_only, Some("n1")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_note_sse_delivery_matches_a_rename_of_its_note() {
+        let data = json!({
+            "resource": "n1",
+            "scopes": ["notes"],
+            "occurred_at": "2026-12-12T00:00:00Z",
+            "payload": {
+                "id": "n1",
+                "version": 5,
+                "changes": [{ "op": "replace", "path": "/title", "value": nonce().title() }],
+            },
+        });
+        assert_eq!(
+            match_event(Subscriber::SseNote, "note.updated", &data, Some("n1")),
+            Some(nonce())
+        );
+        // Another note's, another kind, or the WebSocket frame's `data` is not.
+        assert_eq!(
+            match_event(Subscriber::SseNote, "note.updated", &data, Some("n2")),
+            None
+        );
+        assert_eq!(
+            match_event(Subscriber::SseNote, "note.created", &data, Some("n1")),
+            None
+        );
+        let ws_shaped = json!({ "resource": "n1", "data": data["payload"].clone() });
+        assert_eq!(
+            match_event(Subscriber::SseNote, "note.updated", &ws_shaped, Some("n1")),
             None
         );
     }
