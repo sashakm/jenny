@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
+use crate::scenario::Protocol;
 use crate::stats::Summary;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,6 +43,9 @@ pub struct ScenarioResult {
     pub store: String,
     pub security: String,
     pub workload: String,
+    /// `rest` or `grpc`; reports written before gRPC scenarios existed are all REST.
+    #[serde(default)]
+    pub protocol: Protocol,
     pub features: String,
     /// The numbers, unless the scenario failed before or while measuring.
     pub summary: Option<Summary>,
@@ -69,7 +73,7 @@ fn seconds(value: f64) -> String {
 pub fn render_markdown(report: &Report) -> String {
     let meta = &report.meta;
     let parameters = &report.parameters;
-    let mut out = String::from("# jenny-bench: the kitchen sink over REST\n\n");
+    let mut out = String::from("# jenny-bench: the kitchen sink over the wire\n\n");
     let dirty = if meta.git_dirty { " (dirty)" } else { "" };
     let _ = writeln!(out, "- started: {}", meta.started_at);
     let _ = writeln!(out, "- commit: {}{dirty}", meta.git_sha);
@@ -92,7 +96,7 @@ pub fn render_markdown(report: &Report) -> String {
         parameters.seed_size
     );
     out.push_str(
-        "\nLatencies in µs; req/s counts 2xx answers only. Numbers compare commits on one machine, not machines.\n",
+        "\nLatencies in µs; req/s counts 2xx answers and gRPC `OK`s only. Numbers compare commits on one machine, not machines.\n",
     );
 
     let mut stores: Vec<&str> = Vec::new();
@@ -140,8 +144,71 @@ pub fn render_markdown(report: &Report) -> String {
                 }
             }
         }
+        render_pairs(&mut out, report, store);
     }
     out
+}
+
+/// For a store whose scenarios run over gRPC too, each REST run beside its gRPC twin:
+/// req/s, p50 and p99 of both and the change from REST to gRPC, and their errors. A twin
+/// that is missing (filtered out) or failed shows `–`.
+fn render_pairs(out: &mut String, report: &Report, store: &str) {
+    let of_store: Vec<_> = report
+        .scenarios
+        .iter()
+        .filter(|s| s.store == store)
+        .collect();
+    if !of_store.iter().any(|s| s.protocol == Protocol::Grpc) {
+        return;
+    }
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    for scenario in &of_store {
+        let key = (scenario.security.as_str(), scenario.workload.as_str());
+        if !pairs.contains(&key) {
+            pairs.push(key);
+        }
+    }
+    let _ = write!(
+        out,
+        "\n### {store}: REST vs gRPC\n\n\
+         Δ is gRPC against REST, on the same binary. `update` is a JSON Patch over REST \
+         and a whole-note `Update` over gRPC, not the same work on the server.\n\n\
+         | security | workload | req/s REST | req/s gRPC | Δ | p50 REST | p50 gRPC | Δ | p99 REST | p99 gRPC | Δ | errors REST | errors gRPC |\n\
+         |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|\n"
+    );
+    for (security, workload) in pairs {
+        let side = |protocol: Protocol| {
+            of_store
+                .iter()
+                .find(|s| {
+                    s.security == security && s.workload == workload && s.protocol == protocol
+                })
+                .and_then(|s| s.summary.as_ref())
+        };
+        let (rest, grpc) = (side(Protocol::Rest), side(Protocol::Grpc));
+        let cell = |summary: Option<&Summary>, value: fn(&Summary) -> String| {
+            summary.map_or_else(|| "–".to_string(), value)
+        };
+        let change = |value: fn(&Summary) -> f64| match (rest, grpc) {
+            (Some(r), Some(g)) => delta(value(r), value(g)),
+            _ => "–".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "| {security} | {workload} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            cell(rest, |s| format!("{:.1}", s.requests_per_second)),
+            cell(grpc, |s| format!("{:.1}", s.requests_per_second)),
+            change(|s| s.requests_per_second),
+            cell(rest, |s| s.latency_us.p50.to_string()),
+            cell(grpc, |s| s.latency_us.p50.to_string()),
+            change(|s| s.latency_us.p50 as f64),
+            cell(rest, |s| s.latency_us.p99.to_string()),
+            cell(grpc, |s| s.latency_us.p99.to_string()),
+            change(|s| s.latency_us.p99 as f64),
+            cell(rest, errors),
+            cell(grpc, errors),
+        );
+    }
 }
 
 /// `b` against `a`, in percent, or `–` when `a` is zero.
@@ -246,6 +313,7 @@ mod tests {
             store: store.to_string(),
             security: "open".to_string(),
             workload: "get".to_string(),
+            protocol: Protocol::Rest,
             features: "server".to_string(),
             failure: summary
                 .is_none()
@@ -302,6 +370,126 @@ mod tests {
         assert!(markdown.find(row).unwrap() < postgres, "{markdown}");
         assert!(markdown.find(failed).unwrap() < postgres, "{markdown}");
         assert!(markdown.contains("| 3× 412, 1× transport |"), "{markdown}");
+    }
+
+    fn twin(
+        store: &str,
+        security: &str,
+        workload: &str,
+        protocol: Protocol,
+        summary: Option<Summary>,
+    ) -> ScenarioResult {
+        ScenarioResult {
+            name: format!("{store}-{security}-{protocol}-{workload}"),
+            store: store.to_string(),
+            security: security.to_string(),
+            workload: workload.to_string(),
+            protocol,
+            features: "server,grpc".to_string(),
+            failure: summary.is_none().then(|| "it broke".into()),
+            summary,
+        }
+    }
+
+    #[test]
+    fn a_grpc_store_puts_each_rest_run_beside_its_grpc_twin() {
+        let mut stale = summary(800.0, 300, 1200);
+        stale.errors = BTreeMap::from([("FAILED_PRECONDITION".to_string(), 2)]);
+        let report = report(
+            "abc",
+            vec![
+                result("memory-open-get", "memory", Some(summary(1.0, 1, 1))),
+                twin(
+                    "memory-grpc",
+                    "open",
+                    "get",
+                    Protocol::Rest,
+                    Some(summary(1000.0, 200, 1000)),
+                ),
+                twin(
+                    "memory-grpc",
+                    "open",
+                    "get",
+                    Protocol::Grpc,
+                    Some(summary(1500.0, 100, 900)),
+                ),
+                twin(
+                    "memory-grpc",
+                    "open",
+                    "update",
+                    Protocol::Rest,
+                    Some(summary(400.0, 400, 2000)),
+                ),
+                twin("memory-grpc", "open", "update", Protocol::Grpc, Some(stale)),
+                twin("memory-grpc", "secured", "get", Protocol::Rest, None),
+                twin(
+                    "memory-grpc",
+                    "secured",
+                    "get",
+                    Protocol::Grpc,
+                    Some(summary(10.0, 5, 5)),
+                ),
+                twin(
+                    "memory-grpc",
+                    "secured",
+                    "list",
+                    Protocol::Grpc,
+                    Some(summary(10.0, 5, 5)),
+                ),
+            ],
+        );
+        let markdown = render_markdown(&report);
+        // No pair table for a REST-only store; one, after its full table, for the other.
+        assert_eq!(markdown.matches("REST vs gRPC").count(), 1, "{markdown}");
+        let table = markdown.find("\n## memory-grpc\n").unwrap();
+        let pairs = markdown.find("\n### memory-grpc: REST vs gRPC\n").unwrap();
+        assert!(table < pairs);
+        assert!(
+            markdown.contains(
+                "| open | get | 1000.0 | 1500.0 | +50.0% | 200 | 100 | -50.0% | 1000 | 900 | -10.0% | 0 | 0 |"
+            ),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains(
+                "| open | update | 400.0 | 800.0 | +100.0% | 400 | 300 | -25.0% | 2000 | 1200 | -40.0% | 0 | 2× FAILED_PRECONDITION |"
+            ),
+            "{markdown}"
+        );
+        // A failed twin, and one that did not run, leave their side and the changes empty.
+        assert!(
+            markdown.contains("| secured | get | – | 10.0 | – | – | 5 | – | – | 5 | – | – | 0 |"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("| secured | list | – | 10.0 | – | – | 5 | – | – | 5 | – | – | 0 |"),
+            "{markdown}"
+        );
+        // Rows in the order the scenarios ran.
+        let open_get = markdown.find("| open | get |").unwrap();
+        let open_update = markdown.find("| open | update |").unwrap();
+        assert!(pairs < open_get && open_get < open_update);
+    }
+
+    #[test]
+    fn a_report_without_protocols_reads_as_rest() {
+        let report = report(
+            "abc",
+            vec![result(
+                "memory-open-get",
+                "memory",
+                Some(summary(1.0, 2, 3)),
+            )],
+        );
+        let mut json = serde_json::to_value(&report).unwrap();
+        json["scenarios"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("protocol");
+        let read: Report = serde_json::from_value(json).unwrap();
+        assert_eq!(read, report);
+        let grpc = twin("memory-grpc", "open", "get", Protocol::Grpc, None);
+        assert_eq!(serde_json::to_value(&grpc).unwrap()["protocol"], "grpc");
     }
 
     #[test]

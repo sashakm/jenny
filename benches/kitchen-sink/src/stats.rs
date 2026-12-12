@@ -13,10 +13,13 @@ const MAX_LATENCY_US: u64 = 60_000_000;
 /// How a request ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// A 2xx.
+    /// A 2xx, or gRPC's `OK`.
     Ok,
     /// Any other status: an error.
     Status(u16),
+    /// A gRPC status other than `OK`, by its canonical name (`FAILED_PRECONDITION`): an
+    /// error.
+    Code(&'static str),
     /// No response (refused, reset, timed out): an error, with no latency.
     Transport,
 }
@@ -52,6 +55,7 @@ impl Recorder {
                 None
             }
             Outcome::Status(status) => Some(status.to_string()),
+            Outcome::Code(code) => Some(code.to_string()),
             Outcome::Transport => Some("transport".to_string()),
         };
         if outcome != Outcome::Transport {
@@ -112,10 +116,11 @@ impl Recorder {
 pub struct Summary {
     /// Requests started in the measurement window and answered, or failed, since.
     pub requests: u64,
-    /// Successful (2xx) requests per second: errors, fast or not, are not throughput.
+    /// Successful (2xx, or gRPC `OK`) requests per second: errors, fast or not, are not throughput.
     pub requests_per_second: f64,
     pub latency_us: Latency,
-    /// Error counts by status (`"412"`) or `"transport"`.
+    /// Error counts by HTTP status (`"412"`), gRPC status (`"FAILED_PRECONDITION"`), or
+    /// `"transport"`.
     pub errors: BTreeMap<String, u64>,
 }
 
@@ -179,18 +184,21 @@ mod tests {
         b.record(micros(10), Outcome::Status(412));
         b.record(micros(9_999_999), Outcome::Transport);
         b.record(micros(200), Outcome::Status(503));
+        b.record(micros(300), Outcome::Code("FAILED_PRECONDITION"));
+        a.record(micros(400), Outcome::Code("FAILED_PRECONDITION"));
         a.merge(&b);
         let summary = a.summary(Duration::from_secs(1));
-        assert_eq!(summary.requests, 5);
+        assert_eq!(summary.requests, 7);
         assert_eq!(
             summary.errors,
             BTreeMap::from([
                 ("412".to_string(), 2),
                 ("503".to_string(), 1),
+                ("FAILED_PRECONDITION".to_string(), 2),
                 ("transport".to_string(), 1)
             ])
         );
-        assert_eq!(summary.error_count(), 4);
+        assert_eq!(summary.error_count(), 6);
         // One success in the second: the errors are not throughput.
         assert_eq!(summary.requests_per_second, 1.0);
         // The transport error's ten seconds are not a latency.

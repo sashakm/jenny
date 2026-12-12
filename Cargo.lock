@@ -2048,10 +2048,14 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "prost",
  "serde",
  "serde_json",
  "sqlx",
  "tokio",
+ "tonic",
+ "tonic-prost",
+ "tower",
  "url",
 ]
 

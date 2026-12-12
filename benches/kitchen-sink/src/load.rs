@@ -1,5 +1,5 @@
-//! The closed loop: N clients, each on a connection of its own, for a warm-up and then
-//! the measured window.
+//! The closed loop: N clients, each on a connection of its own (HTTP/1.1 for REST, h2c
+//! for gRPC), for a warm-up and then the measured window. Seeding is always over REST.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use crate::grpc::{self, Failure};
 use crate::http::{Body, Connection};
-use crate::scenario::Workload;
+use crate::scenario::{Protocol, Workload};
 use crate::stats::{Outcome, Recorder, Summary};
 
 /// How hard and how long.
@@ -44,8 +45,18 @@ impl SplitMix64 {
     }
 }
 
+/// The body of every note the harness creates.
+const NOTE_BODY: &str = "written by jenny-bench";
+/// The title a gRPC `Update` writes: it replaces the whole note, where REST's patch
+/// replaces the body alone.
+const UPDATED_TITLE: &str = "bench, updated";
+
+fn note_title(n: u64) -> String {
+    format!("bench {n}")
+}
+
 fn new_note(n: u64) -> Body {
-    Body::json(&json!({ "title": format!("bench {n}"), "body": "written by jenny-bench" }))
+    Body::json(&json!({ "title": note_title(n), "body": NOTE_BODY }))
 }
 
 /// Create a note, returning its id.
@@ -102,19 +113,12 @@ fn version(etag: Option<&str>) -> Option<u64> {
 
 /// A note a client updates, and the version it expects it at.
 struct Owned {
-    path: String,
+    id: String,
     version: u64,
 }
 
-impl Owned {
-    /// Read the note's current version again, after an update that did not apply.
-    async fn resync(&mut self, connection: &mut Connection) {
-        if let Ok(response) = connection.send(Method::GET, &self.path, None, None).await
-            && let Some(version) = version(response.etag.as_deref())
-        {
-            self.version = version;
-        }
-    }
+fn note_path(id: &str) -> String {
+    format!("/api/notes/{id}")
 }
 
 fn outcome(status: StatusCode) -> Outcome {
@@ -125,9 +129,142 @@ fn outcome(status: StatusCode) -> Outcome {
     }
 }
 
+/// A failed gRPC call, as the recorder counts it.
+fn grpc_outcome(failure: Failure) -> Outcome {
+    match failure {
+        Failure::Status(code) => Outcome::Code(grpc::code_name(code)),
+        Failure::Transport => Outcome::Transport,
+    }
+}
+
+/// What a client speaks, over its one connection.
+enum Wire {
+    Rest(Connection),
+    Grpc(grpc::Notes),
+}
+
+impl Wire {
+    fn new(protocol: Protocol, addr: SocketAddr, api_key: Option<&str>) -> anyhow::Result<Self> {
+        Ok(match protocol {
+            Protocol::Rest => Wire::Rest(Connection::new(addr, api_key)?),
+            Protocol::Grpc => Wire::Grpc(grpc::Notes::new(addr, api_key)?),
+        })
+    }
+
+    async fn get(&mut self, id: &str) -> Outcome {
+        match self {
+            Wire::Rest(connection) => rest(
+                connection
+                    .send(Method::GET, &note_path(id), None, None)
+                    .await,
+            ),
+            Wire::Grpc(notes) => notes
+                .get(id)
+                .await
+                .map_or_else(grpc_outcome, |_| Outcome::Ok),
+        }
+    }
+
+    async fn list(&mut self) -> Outcome {
+        match self {
+            Wire::Rest(connection) => {
+                rest(connection.send(Method::GET, "/api/notes", None, None).await)
+            }
+            Wire::Grpc(notes) => notes
+                .list()
+                .await
+                .map_or_else(grpc_outcome, |_| Outcome::Ok),
+        }
+    }
+
+    async fn create(&mut self, n: u64) -> Outcome {
+        match self {
+            Wire::Rest(connection) => rest(
+                connection
+                    .send(Method::POST, "/api/notes", Some(new_note(n)), None)
+                    .await,
+            ),
+            Wire::Grpc(notes) => notes
+                .create(note_title(n), NOTE_BODY.to_string())
+                .await
+                .map_or_else(grpc_outcome, |_| Outcome::Ok),
+        }
+    }
+
+    /// Write `body` to `note` if it is still at the version this client last saw: over
+    /// REST a JSON Patch with `if-match`, over gRPC `Update` with `expected_version`. On
+    /// anything but success, read the note's current version again.
+    async fn update(&mut self, note: &mut Owned, body: String) -> Outcome {
+        let outcome = match self {
+            Wire::Rest(connection) => {
+                let patch = json!([{ "op": "replace", "path": "/body", "value": body }]);
+                let request = Body {
+                    content_type: "application/json-patch+json",
+                    bytes: patch.to_string().into(),
+                };
+                let tag = format!("\"{}\"", note.version);
+                let response = connection
+                    .send(
+                        Method::PATCH,
+                        &note_path(&note.id),
+                        Some(request),
+                        Some(&tag),
+                    )
+                    .await;
+                if matches!(&response, Ok(r) if r.status.is_success()) {
+                    note.version += 1;
+                }
+                rest(response)
+            }
+            Wire::Grpc(notes) => {
+                let request = grpc::UpdateNote {
+                    id: note.id.clone(),
+                    title: UPDATED_TITLE.to_string(),
+                    body,
+                    expected_version: Some(note.version),
+                };
+                match notes.update(request).await {
+                    Ok(updated) => {
+                        note.version = updated.version;
+                        Outcome::Ok
+                    }
+                    Err(failure) => grpc_outcome(failure),
+                }
+            }
+        };
+        if outcome != Outcome::Ok {
+            self.resync(note).await;
+        }
+        outcome
+    }
+
+    /// Read the note's current version again, after an update that did not apply.
+    async fn resync(&mut self, note: &mut Owned) {
+        let current = match self {
+            Wire::Rest(connection) => connection
+                .send(Method::GET, &note_path(&note.id), None, None)
+                .await
+                .ok()
+                .and_then(|response| version(response.etag.as_deref())),
+            Wire::Grpc(notes) => notes.get(&note.id).await.ok().map(|read| read.version),
+        };
+        if let Some(current) = current {
+            note.version = current;
+        }
+    }
+}
+
+/// A REST answer, as the recorder counts it.
+fn rest(response: anyhow::Result<crate::http::Response>) -> Outcome {
+    match response {
+        Ok(response) => outcome(response.status),
+        Err(_) => Outcome::Transport,
+    }
+}
+
 struct Client {
     index: usize,
-    connection: Connection,
+    wire: Wire,
     workload: Workload,
     ids: Arc<Vec<String>>,
     owned: Vec<Owned>,
@@ -136,7 +273,11 @@ struct Client {
 impl Client {
     async fn one(&mut self, rng: &mut SplitMix64, n: u64) -> Outcome {
         let workload = match self.workload {
-            Workload::Update => return self.update(n).await,
+            Workload::Update => {
+                let slot = n as usize % self.owned.len();
+                let body = format!("update {n} by client {}", self.index);
+                return self.wire.update(&mut self.owned[slot], body).await;
+            }
             Workload::Mixed => match rng.below(10) {
                 0..=7 => Workload::Get,
                 8 => Workload::List,
@@ -144,49 +285,13 @@ impl Client {
             },
             other => other,
         };
-        let (method, path, body) = match workload {
-            Workload::Get => (Method::GET, self.random_note(rng), None),
-            Workload::List => (Method::GET, "/api/notes".to_string(), None),
-            _ => (Method::POST, "/api/notes".to_string(), Some(new_note(n))),
-        };
-        match self.connection.send(method, &path, body, None).await {
-            Ok(response) => outcome(response.status),
-            Err(_) => Outcome::Transport,
-        }
-    }
-
-    fn random_note(&self, rng: &mut SplitMix64) -> String {
-        format!("/api/notes/{}", self.ids[rng.below(self.ids.len())])
-    }
-
-    /// A JSON Patch of the next owned note's body, if it is still at the version this
-    /// client last saw.
-    async fn update(&mut self, n: u64) -> Outcome {
-        let slot = n as usize % self.owned.len();
-        let note = &mut self.owned[slot];
-        let patch = json!([{ "op": "replace", "path": "/body", "value": format!("update {n} by client {}", self.index) }]);
-        let tag = format!("\"{}\"", note.version);
-        let body = Body {
-            content_type: "application/json-patch+json",
-            bytes: patch.to_string().into(),
-        };
-        match self
-            .connection
-            .send(Method::PATCH, &note.path, Some(body), Some(&tag))
-            .await
-        {
-            Ok(response) if response.status.is_success() => {
-                note.version += 1;
-                Outcome::Ok
+        match workload {
+            Workload::Get => {
+                let id = &self.ids[rng.below(self.ids.len())];
+                self.wire.get(id).await
             }
-            Ok(response) => {
-                note.resync(&mut self.connection).await;
-                Outcome::Status(response.status.as_u16())
-            }
-            Err(_) => {
-                note.resync(&mut self.connection).await;
-                Outcome::Transport
-            }
+            Workload::List => self.wire.list().await,
+            _ => self.wire.create(n).await,
         }
     }
 
@@ -210,12 +315,14 @@ impl Client {
     }
 }
 
-/// Run a workload on the seeded notes `ids`. For `update`, each client gets notes of its
-/// own, created here when there are fewer seeded notes than clients.
+/// Run a workload over `protocol` on the seeded notes `ids`. For `update`, each client
+/// gets notes of its own, created here (over REST) when there are fewer seeded notes than
+/// clients.
 pub async fn run(
     addr: SocketAddr,
     api_key: Option<&str>,
     workload: Workload,
+    protocol: Protocol,
     load: Load,
     mut ids: Vec<String>,
 ) -> anyhow::Result<Summary> {
@@ -234,7 +341,7 @@ pub async fn run(
                 .skip(index)
                 .step_by(concurrency)
                 .map(|id| Owned {
-                    path: format!("/api/notes/{id}"),
+                    id: id.clone(),
                     version: 1,
                 })
                 .collect()
@@ -243,7 +350,7 @@ pub async fn run(
         };
         clients.push(Client {
             index,
-            connection: Connection::new(addr, api_key)?,
+            wire: Wire::new(protocol, addr, api_key)?,
             workload,
             ids: ids.clone(),
             owned,

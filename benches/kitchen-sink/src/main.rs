@@ -2,6 +2,7 @@
 //!
 //! How to run, filter and compare: `benches/kitchen-sink/README.md`.
 
+mod grpc;
 mod http;
 mod load;
 mod report;
@@ -263,6 +264,7 @@ async fn run_scenarios(args: RunArgs) -> anyhow::Result<ExitCode> {
             store: scenario.store.name.to_string(),
             security: scenario.security().to_string(),
             workload: scenario.workload.to_string(),
+            protocol: scenario.protocol,
             features: scenario.features(),
             summary,
             failure,
@@ -388,7 +390,15 @@ impl Run<'_> {
             }
             let user = keys.as_ref().map(|(user, _)| user.as_str());
             let ids = load::seed(addr, user, self.load.seed_size).await?;
-            load::run(addr, user, scenario.workload, self.load, ids).await
+            load::run(
+                addr,
+                user,
+                scenario.workload,
+                scenario.protocol,
+                self.load,
+                ids,
+            )
+            .await
         };
         let result = tokio::select! {
             result = drive => result,
