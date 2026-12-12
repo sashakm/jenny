@@ -7,15 +7,16 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::serve::{ListenerExt, TapIo};
 use clap::Parser;
 use jenny_core::task::{ScheduledTask, TaskScheduler};
 #[cfg(feature = "messaging")]
 use jenny_messaging::MessagingAdapter;
 use jenny_rest::{RequestId, RequestIdLayer, RestAdapter};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tower_http::trace::TraceLayer;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::{
     config::{ConfigSource, Listener, ServerArgs, ServerConfig},
@@ -238,10 +239,21 @@ async fn shutdown_signal() {
 }
 
 /// A bound socket: plain HTTP, or TLS (`server.tls`) with its handshakes and its
-/// certificate watcher running.
+/// certificate watcher running. Either way, every accepted connection goes through
+/// [`no_delay`].
 enum Bound {
-    Plain(TcpListener),
+    Plain(TapIo<TcpListener, fn(&mut TcpStream)>),
     Tls(TlsListener),
+}
+
+/// Turn Nagle's algorithm off on an accepted connection. An HTTP/2 response written in
+/// more than one write (a gRPC message's DATA frame, then its trailers) would otherwise
+/// hold the second write until the client acknowledges the first, which a client that
+/// delays its ACKs does about 40 ms later. A connection it fails on is served anyway.
+pub(crate) fn no_delay(tcp: &TcpStream) {
+    if let Err(e) = tcp.set_nodelay(true) {
+        debug!(error = %e, "setting TCP_NODELAY on an accepted connection");
+    }
 }
 
 type Serving = std::pin::Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
@@ -255,13 +267,13 @@ impl Bound {
         })?;
         Ok(match tls {
             Some(tls) => Bound::Tls(tls.listen(tcp)?),
-            None => Bound::Plain(tcp),
+            None => Bound::Plain(tcp.tap_io(|tcp: &mut TcpStream| no_delay(tcp))),
         })
     }
 
     fn local_addr(&self) -> std::io::Result<SocketAddr> {
         match self {
-            Bound::Plain(listener) => listener.local_addr(),
+            Bound::Plain(listener) => axum::serve::Listener::local_addr(listener),
             Bound::Tls(listener) => axum::serve::Listener::local_addr(listener),
         }
     }
@@ -3371,6 +3383,94 @@ mod tests {
         let err = err.to_string();
         assert!(err.contains("`server.endpoints.status.path`"), "{err}");
         assert!(err.contains("`my-notes`"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_plain_listener_turns_nagle_off_on_what_it_accepts() {
+        let Bound::Plain(mut listener) = Bound::bind("server.address", "127.0.0.1:0", None)
+            .await
+            .unwrap()
+        else {
+            panic!("no TLS configured");
+        };
+        let addr = axum::serve::Listener::local_addr(&listener).unwrap();
+        let _client = TcpStream::connect(addr).await.unwrap();
+        let (accepted, _) = tokio::time::timeout(
+            Duration::from_secs(10),
+            axum::serve::Listener::accept(&mut listener),
+        )
+        .await
+        .expect("the connection is accepted");
+        assert!(
+            accepted.nodelay().unwrap(),
+            "TCP_NODELAY on the accepted socket"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tls_listener_turns_nagle_off_on_what_it_accepts() {
+        use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+        use rustls::pki_types::{CertificateDer, ServerName};
+
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap();
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .signed_by(&key, &ca)
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let (cert_path, key_path) = (
+            directory.path().join("tls.crt"),
+            directory.path().join("tls.key"),
+        );
+        std::fs::write(&cert_path, cert.pem()).unwrap();
+        std::fs::write(&key_path, key.serialize_pem()).unwrap();
+        let tls = Tls::load(
+            "server.tls",
+            &crate::tls::TlsConfig::new(cert_path, key_path),
+        )
+        .await
+        .unwrap();
+        let Bound::Tls(mut listener) = Bound::bind("server.address", "127.0.0.1:0", Some(tls))
+            .await
+            .unwrap()
+        else {
+            panic!("TLS configured");
+        };
+        let addr = axum::serve::Listener::local_addr(&listener).unwrap();
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from(ca.der().to_vec())).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let client = tokio::spawn(async move {
+            let tcp = TcpStream::connect(addr).await.unwrap();
+            tokio_rustls::TlsConnector::from(Arc::new(config))
+                .connect(ServerName::try_from("localhost").unwrap(), tcp)
+                .await
+                .unwrap()
+        });
+        // A handshake that fails never reaches `accept`: the client's panic says why.
+        let accepted = tokio::time::timeout(
+            Duration::from_secs(10),
+            axum::serve::Listener::accept(&mut listener),
+        );
+        let ((accepted, _), _client) = tokio::try_join!(
+            async { Ok(accepted.await.expect("the handshake finishes")) },
+            client,
+        )
+        .unwrap();
+        assert!(
+            accepted.get_ref().0.nodelay().unwrap(),
+            "TCP_NODELAY on the accepted socket"
+        );
     }
 
     #[tokio::test]
