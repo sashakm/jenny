@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0](https://github.com/sashakm/jenny/compare/v0.2.0...v0.3.0) - 2026-12-12
+
+### 🐛 Bug Fixes
+
+- *(messaging)* List a NatsKv bucket in one pass with a consumer it deletes ([#231](https://github.com/sashakm/jenny/pull/231))
+
+### ⚡ Performance
+
+- *(server)* Set TCP_NODELAY on accepted connections ([#235](https://github.com/sashakm/jenny/pull/235))
+- *(core)* [**breaking**] List Memory over shared documents, under a read lock ([#232](https://github.com/sashakm/jenny/pull/232))
+
+### 🧪 Testing
+
+- *(cli)* Compare only dependency tables in the template-majors check ([#225](https://github.com/sashakm/jenny/pull/225))
+
 ## [0.2.0](https://github.com/sashakm/jenny/compare/v0.1.0...v0.2.0) - 2026-12-09
 
 ### 🚀 Features

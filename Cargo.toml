@@ -17,7 +17,7 @@ members = [
 
 [workspace.package]
 # Every crate ships on this one version: release-plz bumps them together (version_group).
-version = "0.2.0"
+version = "0.3.0"
 rust-version = "1.94"
 authors = ["Sasha Kleine-Möllhoff <sashakm@bricknet.de>"]
 repository = "https://github.com/sashakm/jenny"
@@ -26,16 +26,16 @@ license = "MIT OR Apache-2.0"
 edition = "2024"
 
 [workspace.dependencies]
-jenny = { path = "crates/jenny", version = "0.2.0" }
-jenny-core = { path = "crates/jenny-core", version = "0.2.0" }
-jenny-grpc = { path = "crates/jenny-grpc", version = "0.2.0" }
-jenny-macros = { path = "crates/jenny-macros", version = "0.2.0" }
-jenny-persistence = { path = "crates/jenny-persistence", version = "0.2.0" }
-jenny-security = { path = "crates/jenny-security", version = "0.2.0" }
-jenny-messaging = { path = "crates/jenny-messaging", version = "0.2.0" }
-jenny-objects = { path = "crates/jenny-objects", version = "0.2.0" }
-jenny-rest = { path = "crates/jenny-rest", version = "0.2.0" }
-jenny-server = { path = "crates/jenny-server", version = "0.2.0" }
+jenny = { path = "crates/jenny", version = "0.3.0" }
+jenny-core = { path = "crates/jenny-core", version = "0.3.0" }
+jenny-grpc = { path = "crates/jenny-grpc", version = "0.3.0" }
+jenny-macros = { path = "crates/jenny-macros", version = "0.3.0" }
+jenny-persistence = { path = "crates/jenny-persistence", version = "0.3.0" }
+jenny-security = { path = "crates/jenny-security", version = "0.3.0" }
+jenny-messaging = { path = "crates/jenny-messaging", version = "0.3.0" }
+jenny-objects = { path = "crates/jenny-objects", version = "0.3.0" }
+jenny-rest = { path = "crates/jenny-rest", version = "0.3.0" }
+jenny-server = { path = "crates/jenny-server", version = "0.3.0" }
 
 anyhow = "1"
 async-nats = "0.53"
