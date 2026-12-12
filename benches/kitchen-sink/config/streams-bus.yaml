@@ -1,0 +1,41 @@
+# The kitchen sink as `jenny-bench` runs its streams scenarios on the bus: as
+# secured.yaml (opening a stream asks Cedar's `subscribe`, which the example's
+# `stream-followers` grants a `Writer`), the notes in memory, and the streams following
+# the in-process bus. Paths are relative to the workspace root.
+service_name: kitchen-sink
+server:
+  # Below the harness's 20 seconds between SIGTERM and a kill.
+  shutdown_timeout_seconds: 10
+  streams:
+    # A heartbeat a second, so every subscriber has received one, and is known to be
+    # receiving, soon after it opens.
+    heartbeat_seconds: 1
+    # Far above any subscriber count, all of them on one key, so the limits are not
+    # what is measured.
+    max_per_instance: 100000
+    max_per_principal: 100000
+    # Events each subscriber may hold before it is ended as fallen behind (`Lagged`).
+    queue: 4096
+    source: bus
+telemetry:
+  logs:
+    stdout: { format: compact, level: warn }
+messaging:
+  events:
+    headers:
+      caller: true
+      source: true
+      trace: true
+security:
+  signed_keys:
+    max_ttl: 30d
+    keys:
+      - kid: bench-1
+        path: docs/data/test-keys/ed25519.pem
+  policies:
+    files: [examples/kitchen-sink/policies/]
+    entities: examples/kitchen-sink/policies/entities.json
+    reload: { interval: 10s }
+  scopes:
+    refresh_interval: 10s
+    max_staleness: 5m

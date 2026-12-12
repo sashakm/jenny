@@ -2039,9 +2039,11 @@ name = "jenny-bench"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-nats",
  "bytes",
  "chrono",
  "clap",
+ "futures",
  "hdrhistogram",
  "http",
  "http-body-util",
@@ -2053,6 +2055,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tokio-tungstenite",
  "tonic",
  "tonic-prost",
  "tower",

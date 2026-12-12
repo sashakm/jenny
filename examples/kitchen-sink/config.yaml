@@ -30,7 +30,8 @@ server:
   #   grpc_reflection: { enabled: true }
   # With the `streams` feature, the notes' event streams (ADR-022, see README.md). With
   # `source: bus` a stream sees only this replica's events; `{ nats: { stream: NOTES } }`
-  # shows every replica's, through the gateway, on a NATS that requires authentication.
+  # shows every replica's, through the gateway, on a NATS that requires authentication
+  # (`messaging.nats.auth`) and has a JetStream stream capturing `NOTES.<namespace>.>`.
   # streams:
   #   heartbeat_seconds: 15
   #   max_per_instance: 1000

@@ -9,6 +9,7 @@ mod report;
 mod scenario;
 mod service;
 mod stats;
+mod streams;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,6 +26,7 @@ use crate::report::{Meta, Parameters, Report, ScenarioResult};
 use crate::scenario::{Backend, Scenario};
 use crate::service::Launch;
 use crate::stats::Summary;
+use crate::streams::StreamsSummary;
 
 #[derive(Parser)]
 #[command(about = "Load benchmarks of the jenny kitchen-sink example", long_about = None)]
@@ -62,6 +64,20 @@ struct RunArgs {
     /// Notes created before each scenario.
     #[arg(long, default_value_t = 1000)]
     seed_size: usize,
+    /// Writers of the streams scenarios, each on a connection of its own.
+    #[arg(long, default_value_t = 8, value_parser = parse_count)]
+    writers: usize,
+    /// Subscriber counts of the streams scenarios, one scenario each: `1,100,1000`.
+    #[arg(long, value_delimiter = ',', default_values_t = scenario::DEFAULT_SUBSCRIBERS, value_parser = parse_count)]
+    subscribers: Vec<usize>,
+}
+
+/// A count of writers or subscribers: at least one.
+fn parse_count(text: &str) -> Result<usize, String> {
+    match text.trim().parse::<usize>() {
+        Ok(count) if count > 0 => Ok(count),
+        _ => Err(format!("`{text}` is not a count of at least 1")),
+    }
 }
 
 fn parse_duration(text: &str) -> Result<Duration, String> {
@@ -96,13 +112,14 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Commands::List => {
-            for scenario in scenario::matrix() {
+            for scenario in scenario::matrix_with(&scenario::DEFAULT_SUBSCRIBERS) {
                 println!("{}", scenario.name);
             }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Backends(args) => {
-            let selected = scenario::select(scenario::matrix(), &args.filters);
+            let selected =
+                scenario::select(scenario::matrix_with(&args.subscribers), &args.filters);
             let names: Vec<_> = scenario::backends(&selected)
                 .into_iter()
                 .map(Backend::name)
@@ -181,7 +198,7 @@ fn target_dir() -> PathBuf {
 }
 
 async fn run_scenarios(args: RunArgs) -> anyhow::Result<ExitCode> {
-    let selected = scenario::select(scenario::matrix(), &args.filters);
+    let selected = scenario::select(scenario::matrix_with(&args.subscribers), &args.filters);
     if selected.is_empty() {
         bail!(
             "no scenario matches {:?}; `jenny-bench list` shows them",
@@ -196,6 +213,7 @@ async fn run_scenarios(args: RunArgs) -> anyhow::Result<ExitCode> {
         warmup: args.warmup,
         seed_size: args.seed_size,
     };
+    let writers = args.writers;
 
     let meta = meta(&needed);
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
@@ -236,19 +254,29 @@ async fn run_scenarios(args: RunArgs) -> anyhow::Result<ExitCode> {
             binary: &binaries[&scenario.features()],
             urls: &urls,
             load,
+            writers,
             log: logs.join(format!("{}.log", scenario.name)),
             unique: format!("bench_{stamp}_{index}").to_lowercase(),
         };
         let outcome = context.scenario(scenario, interrupted.clone()).await;
-        let (summary, failure) = match outcome {
-            Ok(summary) => {
+        let (summary, streams, failure) = match outcome {
+            Ok((summary, streams)) => {
                 eprintln!(
                     "jenny-bench:   {:.1} req/s, p99 {} µs, {} errors",
                     summary.requests_per_second,
                     summary.latency_us.p99,
                     summary.error_count()
                 );
-                (Some(summary), None)
+                if let Some(streams) = &streams {
+                    eprintln!(
+                        "jenny-bench:   {}/{} events delivered, p99 {} µs, {} streams ended early",
+                        streams.delivered,
+                        streams.expected,
+                        streams.delivery_us.p99,
+                        streams.ended_early()
+                    );
+                }
+                (Some(summary), streams, None)
             }
             Err(error) => {
                 let failure = format!("{error:#}");
@@ -256,7 +284,7 @@ async fn run_scenarios(args: RunArgs) -> anyhow::Result<ExitCode> {
                     "jenny-bench:   failed: {failure} (log: {})",
                     context.log.display()
                 );
-                (None, Some(failure))
+                (None, None, Some(failure))
             }
         };
         results.push(ScenarioResult {
@@ -267,6 +295,7 @@ async fn run_scenarios(args: RunArgs) -> anyhow::Result<ExitCode> {
             protocol: scenario.protocol,
             features: scenario.features(),
             summary,
+            streams,
             failure,
         });
     }
@@ -278,6 +307,8 @@ async fn run_scenarios(args: RunArgs) -> anyhow::Result<ExitCode> {
             duration_seconds: load.duration.as_secs_f64(),
             warmup_seconds: load.warmup.as_secs_f64(),
             seed_size: load.seed_size,
+            writers,
+            subscribers: args.subscribers.clone(),
         },
         scenarios: results,
     };
@@ -311,6 +342,8 @@ struct Run<'a> {
     binary: &'a Path,
     urls: &'a BTreeMap<Backend, String>,
     load: Load,
+    /// Writers of a streams scenario.
+    writers: usize,
     log: PathBuf,
     /// A name no other scenario of any run uses: the database, the NATS namespace.
     unique: String,
@@ -321,7 +354,7 @@ impl Run<'_> {
         &self,
         scenario: &Scenario,
         mut interrupted: watch::Receiver<bool>,
-    ) -> anyhow::Result<Summary> {
+    ) -> anyhow::Result<(Summary, Option<StreamsSummary>)> {
         let mut env: BTreeMap<String, String> = scenario
             .store
             .env
@@ -329,6 +362,7 @@ impl Run<'_> {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         let mut database = None;
+        let mut jetstream = None;
         match scenario.store.backend {
             Some(Backend::Postgres) => {
                 let server = &self.urls[&Backend::Postgres];
@@ -345,6 +379,19 @@ impl Run<'_> {
                     "JENNY__MESSAGING__NAMESPACE".into(),
                     self.unique.replace('_', "-"),
                 );
+                // `just bench`'s NATS requires a token: the NATS stream source refuses
+                // to bind without authentication.
+                let token = std::env::var(service::NATS_TOKEN_VARIABLE)
+                    .ok()
+                    .filter(|token| !token.is_empty());
+                if let Some(token) = &token {
+                    env.insert("JENNY__MESSAGING__NATS__AUTH__TOKEN".into(), token.clone());
+                }
+                if scenario.streams.is_some() {
+                    let url = &self.urls[&Backend::Nats];
+                    service::create_stream(url, token.as_deref(), streams::NATS_STREAM).await?;
+                    jetstream = Some((url, token));
+                }
             }
             None => {}
         }
@@ -354,6 +401,15 @@ impl Run<'_> {
             env,
         };
         let result = self.measure(scenario, &launch, &mut interrupted).await;
+        if let Some((url, token)) = jetstream
+            && let Err(error) =
+                service::delete_stream(url, token.as_deref(), streams::NATS_STREAM).await
+        {
+            eprintln!(
+                "jenny-bench:   could not delete the JetStream stream {}: {error:#}",
+                streams::NATS_STREAM
+            );
+        }
         if let Some(server) = database {
             // Best effort: the container is thrown away at the end anyway.
             if let Err(error) = service::drop_database(server, &self.unique).await {
@@ -368,7 +424,10 @@ impl Run<'_> {
         scenario: &Scenario,
         launch: &Launch,
         interrupted: &mut watch::Receiver<bool>,
-    ) -> anyhow::Result<Summary> {
+    ) -> anyhow::Result<(Summary, Option<StreamsSummary>)> {
+        if let Some(streams) = scenario.streams {
+            return self.streams(streams, launch, interrupted).await;
+        }
         // Keys with enough rights for every workload: a `Writer` restricted to the
         // notes' scope, and an `Admin` to make it a member of the stored scope.
         let keys = if scenario.secured {
@@ -410,7 +469,35 @@ impl Run<'_> {
         let stopped = service.stop().await;
         let summary = result?;
         stopped?;
-        Ok(summary)
+        Ok((summary, None))
+    }
+
+    /// A streams scenario: one `Writer` key, which the example's `stream-followers`
+    /// policy lets subscribe to `Scope::"notes"` and its notes, for every subscriber and
+    /// writer (the bench config lifts `max_per_principal` above any subscriber count).
+    async fn streams(
+        &self,
+        streams: scenario::Streams,
+        launch: &Launch,
+        interrupted: &mut watch::Receiver<bool>,
+    ) -> anyhow::Result<(Summary, Option<StreamsSummary>)> {
+        let key = launch.mint("bench-streams", &["--attr", r#"roles=["Writer"]"#])?;
+        let mut service = launch.start(&self.log)?;
+        let addr = service.addr;
+        let drive = async {
+            service::ready(addr).await?;
+            streams::run(addr, &key, streams, self.writers, self.load).await
+        };
+        let result = tokio::select! {
+            result = drive => result,
+            status = service.exited() => Err(anyhow::anyhow!("the service exited during the scenario ({})",
+                status.map_or_else(|e| e.to_string(), |s| s.to_string()))),
+            Ok(_) = interrupted.wait_for(|stop| *stop) => Err(anyhow::anyhow!("interrupted")),
+        };
+        let stopped = service.stop().await;
+        let (summary, streams) = result?;
+        stopped?;
+        Ok((summary, Some(streams)))
     }
 }
 
@@ -450,5 +537,28 @@ mod tests {
         assert_eq!(args.warmup, Duration::from_secs(5));
         assert_eq!(args.seed_size, 50);
         assert_eq!(args.concurrency, 32);
+        assert_eq!(args.writers, 8);
+        assert_eq!(args.subscribers, [1, 100, 1000]);
+    }
+
+    #[test]
+    fn subscriber_counts_are_a_list_of_at_least_one() {
+        let cli = Cli::try_parse_from([
+            "jenny-bench",
+            "run",
+            "streams",
+            "--subscribers",
+            "1,10",
+            "--writers",
+            "2",
+        ])
+        .unwrap();
+        let Commands::Run(args) = cli.command else {
+            panic!("not run");
+        };
+        assert_eq!(args.subscribers, [1, 10]);
+        assert_eq!(args.writers, 2);
+        assert!(Cli::try_parse_from(["jenny-bench", "run", "--subscribers", "0"]).is_err());
+        assert!(Cli::try_parse_from(["jenny-bench", "run", "--writers", "0"]).is_err());
     }
 }

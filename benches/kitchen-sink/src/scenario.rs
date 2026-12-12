@@ -1,5 +1,6 @@
 //! The scenarios, as data: a store, security off or on, a workload, and the protocol it
-//! runs over.
+//! runs over; and the streams scenarios: a stream source, a subscriber kind and how many
+//! subscribers.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -150,6 +151,9 @@ pub enum Workload {
     Update,
     /// 80% get, 10% list, 10% create.
     Mixed,
+    /// Subscribers on an event stream and writers whose writes it carries: the streams
+    /// scenarios, whose shape is in [`Scenario::streams`]. Never in [`Workload::ALL`].
+    Fanout,
 }
 
 impl Workload {
@@ -168,6 +172,7 @@ impl Workload {
             Workload::List => "list",
             Workload::Update => "update",
             Workload::Mixed => "mixed",
+            Workload::Fanout => "fanout",
         }
     }
 }
@@ -178,6 +183,74 @@ impl fmt::Display for Workload {
     }
 }
 
+/// Where a streams scenario's service gets the events its streams carry
+/// (`server.streams.source`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The in-process bus, the notes in memory.
+    Bus,
+    /// `{ nats: { stream } }`: what the gateway forwards to a JetStream stream, through a
+    /// NATS that requires authentication; the notes in its key-value store.
+    Nats,
+}
+
+/// What a subscriber opens, and what the writers write for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subscriber {
+    /// `GET /api/notes/events?scope=notes` as Server-Sent Events; the writers create
+    /// notes, each a `note.created` there.
+    Sse,
+    /// `GET /api/notes/{id}/socket` as a WebSocket on one note; the writers rename that
+    /// note (`PUT`), each a `note.updated` there.
+    Ws,
+}
+
+impl Subscriber {
+    pub fn name(self) -> &'static str {
+        match self {
+            Subscriber::Sse => "sse",
+            Subscriber::Ws => "ws",
+        }
+    }
+}
+
+/// The subscribers each streams scenario runs with, unless `--subscribers` says otherwise.
+pub const DEFAULT_SUBSCRIBERS: [usize; 3] = [1, 100, 1000];
+
+/// A streams scenario's shape: `subscribers` streams of `kind` on a service whose
+/// streams follow `source`, opened before the writers start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Streams {
+    pub source: Source,
+    pub kind: Subscriber,
+    pub subscribers: usize,
+}
+
+/// The streams scenarios' stores: one per source, the binary built with `streams` and
+/// `websocket` (and always secured: opening a stream asks Cedar's `subscribe`).
+pub const STREAM_STORES: [(Source, Store); 2] = [
+    (
+        Source::Bus,
+        Store {
+            name: "streams-bus",
+            features: &["streams", "websocket"],
+            env: &[],
+            backend: None,
+            protocols: &[Protocol::Rest],
+        },
+    ),
+    (
+        Source::Nats,
+        Store {
+            name: "streams-nats",
+            features: &["streams", "websocket"],
+            env: &[],
+            backend: Some(Backend::Nats),
+            protocols: &[Protocol::Rest],
+        },
+    ),
+];
+
 /// One run of the service: `<store>-<open|secured>-<workload>`, or
 /// `<store>-<open|secured>-<rest|grpc>-<workload>` on a store with both protocols.
 #[derive(Debug)]
@@ -187,6 +260,8 @@ pub struct Scenario {
     pub secured: bool,
     pub workload: Workload,
     pub protocol: Protocol,
+    /// The shape of a streams scenario (`Workload::Fanout`); `None` for the others.
+    pub streams: Option<Streams>,
 }
 
 impl Scenario {
@@ -203,6 +278,24 @@ impl Scenario {
             secured,
             workload,
             protocol,
+            streams: None,
+        }
+    }
+
+    /// `streams-<source>-<sse|ws>-s<subscribers>`, always secured.
+    fn streams(store: &'static Store, streams: Streams) -> Self {
+        Self {
+            name: format!(
+                "{}-{}-s{}",
+                store.name,
+                streams.kind.name(),
+                streams.subscribers
+            ),
+            store,
+            secured: true,
+            workload: Workload::Fanout,
+            protocol: Protocol::Rest,
+            streams: Some(streams),
         }
     }
 
@@ -233,6 +326,12 @@ impl Scenario {
 
     /// The configuration file, relative to `benches/kitchen-sink/config/`.
     pub fn config_file(&self) -> &'static str {
+        if let Some(streams) = self.streams {
+            return match streams.source {
+                Source::Bus => "streams-bus.yaml",
+                Source::Nats => "streams-nats.yaml",
+            };
+        }
         if self.secured {
             "secured.yaml"
         } else {
@@ -241,9 +340,16 @@ impl Scenario {
     }
 }
 
-/// Every scenario, stores in report order, then security, then workload, then protocol,
-/// so a REST run and its gRPC twin follow each other.
+/// Every scenario with the default subscriber counts.
+#[cfg(test)]
 pub fn matrix() -> Vec<Scenario> {
+    matrix_with(&DEFAULT_SUBSCRIBERS)
+}
+
+/// Every scenario, stores in report order, then security, then workload, then protocol,
+/// so a REST run and its gRPC twin follow each other; then the streams scenarios, by
+/// source, subscriber kind and each of `subscribers`, fewest first.
+pub fn matrix_with(subscribers: &[usize]) -> Vec<Scenario> {
     let mut scenarios = Vec::new();
     for store in &STORES {
         for secured in [false, true] {
@@ -251,6 +357,23 @@ pub fn matrix() -> Vec<Scenario> {
                 for protocol in store.protocols {
                     scenarios.push(Scenario::new(store, secured, workload, *protocol));
                 }
+            }
+        }
+    }
+    // Fewest subscribers first, each count once: the report compares every row with
+    // its kind's first, and names must be unique.
+    let mut counts = subscribers.to_vec();
+    counts.sort_unstable();
+    counts.dedup();
+    for (source, store) in &STREAM_STORES {
+        for kind in [Subscriber::Sse, Subscriber::Ws] {
+            for &count in &counts {
+                let streams = Streams {
+                    source: *source,
+                    kind,
+                    subscribers: count,
+                };
+                scenarios.push(Scenario::streams(store, streams));
             }
         }
     }
@@ -284,13 +407,15 @@ mod tests {
     #[test]
     fn the_matrix_is_every_store_security_and_workload_once() {
         let all = matrix();
-        // Four REST-only stores, and two with both protocols.
-        assert_eq!(all.len(), 4 * 2 * 5 + 2 * 2 * 5 * 2);
+        // Four REST-only stores, and two with both protocols; then the streams scenarios,
+        // two sources by two subscriber kinds by three subscriber counts.
+        assert_eq!(all.len(), 4 * 2 * 5 + 2 * 2 * 5 * 2 + 2 * 2 * 3);
         let unique: BTreeSet<_> = names(&all).into_iter().collect();
         assert_eq!(unique.len(), all.len());
         assert_eq!(all[0].name, "memory-open-create");
         assert_eq!(all[39].name, "nats-secured-mixed");
-        assert_eq!(all.last().unwrap().name, "postgres-grpc-secured-grpc-mixed");
+        assert_eq!(all[79].name, "postgres-grpc-secured-grpc-mixed");
+        assert_eq!(all.last().unwrap().name, "streams-nats-ws-s1000");
     }
 
     #[test]
@@ -373,7 +498,7 @@ mod tests {
 
     #[test]
     fn a_filter_selects_by_substring_and_none_selects_all() {
-        assert_eq!(select(matrix(), &[]).len(), 80);
+        assert_eq!(select(matrix(), &[]).len(), 92);
         let open_postgres = select(matrix(), &["postgres-open".to_string()]);
         assert_eq!(
             names(&open_postgres),
@@ -391,6 +516,66 @@ mod tests {
         );
         assert_eq!(names(&either), ["memory-open-get", "nats-secured-get"]);
         assert!(select(matrix(), &["nothing".into()]).is_empty());
+    }
+
+    #[test]
+    fn streams_scenarios_are_each_source_kind_and_subscriber_count() {
+        let streams = select(matrix_with(&[1, 10]), &["streams".into()]);
+        assert_eq!(
+            names(&streams),
+            [
+                "streams-bus-sse-s1",
+                "streams-bus-sse-s10",
+                "streams-bus-ws-s1",
+                "streams-bus-ws-s10",
+                "streams-nats-sse-s1",
+                "streams-nats-sse-s10",
+                "streams-nats-ws-s1",
+                "streams-nats-ws-s10",
+            ]
+        );
+        // One binary for all of them, secured: opening a stream asks Cedar's `subscribe`.
+        assert!(
+            streams
+                .iter()
+                .all(|s| s.secured && s.workload == Workload::Fanout)
+        );
+        assert!(
+            streams
+                .iter()
+                .all(|s| s.features() == "server,streams,websocket,security")
+        );
+        let shape = streams[3].streams.unwrap();
+        assert_eq!(
+            shape,
+            Streams {
+                source: Source::Bus,
+                kind: Subscriber::Ws,
+                subscribers: 10
+            }
+        );
+        // Counts in any order, repeated or not, run fewest first and once each.
+        assert_eq!(
+            names(&select(
+                matrix_with(&[10, 1, 10]),
+                &["streams-bus-sse".into()]
+            )),
+            ["streams-bus-sse-s1", "streams-bus-sse-s10"]
+        );
+        assert_eq!(streams[0].config_file(), "streams-bus.yaml");
+        assert_eq!(streams[4].config_file(), "streams-nats.yaml");
+        // Only the NATS source needs a backend; no load scenario is a streams one.
+        assert!(backends(&select(matrix(), &["streams-bus".into()])).is_empty());
+        assert_eq!(
+            backends(&select(matrix(), &["streams-nats".into()])),
+            BTreeSet::from([Backend::Nats])
+        );
+        assert!(
+            matrix()
+                .iter()
+                .filter(|s| !s.name.starts_with("streams-"))
+                .all(|s| s.streams.is_none() && s.workload != Workload::Fanout)
+        );
     }
 
     #[test]

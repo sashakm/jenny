@@ -1,0 +1,43 @@
+# The kitchen sink as `jenny-bench` runs its streams scenarios on NATS: as
+# streams-bus.yaml, but the notes in a NATS key-value bucket and the streams following
+# what the gateway forwards to the JetStream stream BENCH (`BENCH.<namespace>.<event>`),
+# which the harness makes. The harness sets the URL, the namespace and the token
+# (JENNY__MESSAGING__NATS__AUTH__TOKEN): this source refuses a NATS without
+# authentication. Paths are relative to the workspace root.
+service_name: kitchen-sink
+server:
+  # Below the harness's 20 seconds between SIGTERM and a kill.
+  shutdown_timeout_seconds: 10
+  streams:
+    # A heartbeat a second, so every subscriber has received one, and is known to be
+    # receiving, soon after it opens.
+    heartbeat_seconds: 1
+    # Far above any subscriber count, all of them on one key, so the limits are not
+    # what is measured.
+    max_per_instance: 100000
+    max_per_principal: 100000
+    # Events each subscriber may hold before it is ended as fallen behind (`Lagged`).
+    queue: 4096
+    source: { nats: { stream: BENCH } }
+telemetry:
+  logs:
+    stdout: { format: compact, level: warn }
+messaging:
+  events:
+    headers:
+      caller: true
+      source: true
+      trace: true
+security:
+  signed_keys:
+    max_ttl: 30d
+    keys:
+      - kid: bench-1
+        path: docs/data/test-keys/ed25519.pem
+  policies:
+    files: [examples/kitchen-sink/policies/]
+    entities: examples/kitchen-sink/policies/entities.json
+    reload: { interval: 10s }
+  scopes:
+    refresh_interval: 10s
+    max_staleness: 5m

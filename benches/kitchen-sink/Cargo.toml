@@ -19,9 +19,13 @@ path = "src/main.rs"
 # No jenny crate: the service is a separate release-build process, reached over the wire only.
 [dependencies]
 anyhow = { workspace = true }
+# The streams scenarios' NATS source: the JetStream stream the service's gateway
+# publishes to, made per scenario, with the bench NATS's token.
+async-nats = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
+futures = { workspace = true }
 # Latencies, recorded per client and merged; no serialization formats needed.
 hdrhistogram = { version = "7.5", default-features = false }
 http = { workspace = true }
@@ -42,5 +46,7 @@ tokio = { workspace = true, features = ["net", "process", "signal", "sync"] }
 # tonic's client and `tonic-prost`'s codec, no generated code: as the example's own test.
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
+# The streams scenarios' WebSocket subscribers.
+tokio-tungstenite = { workspace = true }
 tower = { workspace = true }
 url = { workspace = true }
