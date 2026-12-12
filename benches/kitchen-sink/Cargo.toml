@@ -16,7 +16,7 @@ readme = "README.md"
 name = "jenny-bench"
 path = "src/main.rs"
 
-# No jenny crate: the service is a separate release-build process, reached over HTTP only.
+# No jenny crate: the service is a separate release-build process, reached over the wire only.
 [dependencies]
 anyhow = { workspace = true }
 bytes = { workspace = true }
@@ -26,14 +26,21 @@ clap = { workspace = true }
 hdrhistogram = { version = "7.5", default-features = false }
 http = { workspace = true }
 http-body-util = { workspace = true }
-# One HTTP/1.1 keep-alive connection per client, without a pool in between.
-hyper = { workspace = true, features = ["client", "http1"] }
+# One HTTP/1.1 keep-alive connection per REST client, and one HTTP/2 (h2c) connection
+# per gRPC client, without a pool in between.
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 # SIGTERM to the service, so it shuts down as it would in a deployment.
 libc = "0.2"
+# gRPC's messages, written out by hand from the example's `notes.v1.proto`.
+prost = { workspace = true, features = ["derive"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # A fresh database per scenario.
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["net", "process", "signal", "sync"] }
+# tonic's client and `tonic-prost`'s codec, no generated code: as the example's own test.
+tonic = { workspace = true }
+tonic-prost = { workspace = true }
+tower = { workspace = true }
 url = { workspace = true }

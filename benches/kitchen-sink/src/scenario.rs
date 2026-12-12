@@ -1,4 +1,5 @@
-//! The scenarios, as data: a store, security off or on, and a workload.
+//! The scenarios, as data: a store, security off or on, a workload, and the protocol it
+//! runs over.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -48,37 +49,93 @@ pub struct Store {
     /// `JENNY__…` settings of the service, beside the backend's URL.
     pub env: &'static [(&'static str, &'static str)],
     pub backend: Option<Backend>,
+    /// The protocols each workload runs over. With more than REST, the binary is built
+    /// with `grpc`, both run against it, and the protocol is part of the name.
+    pub protocols: &'static [Protocol],
 }
 
 /// Every store the matrix covers, in report order.
-pub const STORES: [Store; 4] = [
+pub const STORES: [Store; 6] = [
     Store {
         name: "memory",
         features: &[],
         env: &[],
         backend: None,
+        protocols: &[Protocol::Rest],
     },
     Store {
         name: "postgres",
         features: &["persistence"],
         env: &[],
         backend: Some(Backend::Postgres),
+        protocols: &[Protocol::Rest],
     },
     Store {
         name: "postgres-outbox",
         features: &["persistence", "messaging"],
         env: &[("JENNY__PERSISTENCE__POSTGRES__OUTBOX", "true")],
         backend: Some(Backend::Postgres),
+        protocols: &[Protocol::Rest],
     },
     Store {
         name: "nats",
         features: &["messaging"],
         env: &[],
         backend: Some(Backend::Nats),
+        protocols: &[Protocol::Rest],
+    },
+    Store {
+        name: "memory-grpc",
+        features: &["grpc"],
+        env: &[],
+        backend: None,
+        protocols: &[Protocol::Rest, Protocol::Grpc],
+    },
+    Store {
+        name: "postgres-grpc",
+        features: &["persistence", "grpc"],
+        env: &[],
+        backend: Some(Backend::Postgres),
+        protocols: &[Protocol::Rest, Protocol::Grpc],
     },
 ];
 
-/// What the clients do, each on its own connection, in a closed loop.
+/// What the clients speak: REST (JSON over HTTP/1.1) or gRPC (`notes.v1.Notes` over
+/// h2c, on the same port).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    #[default]
+    Rest,
+    Grpc,
+}
+
+impl Protocol {
+    pub fn name(self) -> &'static str {
+        match self {
+            Protocol::Rest => "rest",
+            Protocol::Grpc => "grpc",
+        }
+    }
+}
+
+impl fmt::Display for Protocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// How a REST `update` writes: bench 1/4's JSON Patch of the body, or, beside a gRPC
+/// twin, a `PUT` of the whole note, which is what gRPC's `Update` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestUpdate {
+    Patch,
+    Put,
+}
+
+/// What the clients do, each on its own connection, in a closed loop. Over gRPC the same
+/// operations are `Create`, `Get`, `List` (the default page) and `Update` (with
+/// `expected_version`, the note's whole contents rather than a patch).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Workload {
@@ -121,23 +178,31 @@ impl fmt::Display for Workload {
     }
 }
 
-/// One run of the service: `<store>-<open|secured>-<workload>`.
+/// One run of the service: `<store>-<open|secured>-<workload>`, or
+/// `<store>-<open|secured>-<rest|grpc>-<workload>` on a store with both protocols.
 #[derive(Debug)]
 pub struct Scenario {
     pub name: String,
     pub store: &'static Store,
     pub secured: bool,
     pub workload: Workload,
+    pub protocol: Protocol,
 }
 
 impl Scenario {
-    fn new(store: &'static Store, secured: bool, workload: Workload) -> Self {
+    fn new(store: &'static Store, secured: bool, workload: Workload, protocol: Protocol) -> Self {
         let security = if secured { "secured" } else { "open" };
+        let name = if store.protocols == [Protocol::Rest] {
+            format!("{}-{security}-{workload}", store.name)
+        } else {
+            format!("{}-{security}-{protocol}-{workload}", store.name)
+        };
         Self {
-            name: format!("{}-{security}-{workload}", store.name),
+            name,
             store,
             secured,
             workload,
+            protocol,
         }
     }
 
@@ -156,6 +221,16 @@ impl Scenario {
         features.join(",")
     }
 
+    /// `PUT` on a store whose workloads have gRPC twins, so both sides of `update`
+    /// replace the note; a JSON Patch elsewhere.
+    pub fn rest_update(&self) -> RestUpdate {
+        if self.store.protocols.contains(&Protocol::Grpc) {
+            RestUpdate::Put
+        } else {
+            RestUpdate::Patch
+        }
+    }
+
     /// The configuration file, relative to `benches/kitchen-sink/config/`.
     pub fn config_file(&self) -> &'static str {
         if self.secured {
@@ -166,13 +241,16 @@ impl Scenario {
     }
 }
 
-/// Every scenario, stores in report order, then security, then workload.
+/// Every scenario, stores in report order, then security, then workload, then protocol,
+/// so a REST run and its gRPC twin follow each other.
 pub fn matrix() -> Vec<Scenario> {
     let mut scenarios = Vec::new();
     for store in &STORES {
         for secured in [false, true] {
             for workload in Workload::ALL {
-                scenarios.push(Scenario::new(store, secured, workload));
+                for protocol in store.protocols {
+                    scenarios.push(Scenario::new(store, secured, workload, *protocol));
+                }
             }
         }
     }
@@ -206,11 +284,78 @@ mod tests {
     #[test]
     fn the_matrix_is_every_store_security_and_workload_once() {
         let all = matrix();
-        assert_eq!(all.len(), 4 * 2 * 5);
+        // Four REST-only stores, and two with both protocols.
+        assert_eq!(all.len(), 4 * 2 * 5 + 2 * 2 * 5 * 2);
         let unique: BTreeSet<_> = names(&all).into_iter().collect();
         assert_eq!(unique.len(), all.len());
         assert_eq!(all[0].name, "memory-open-create");
-        assert_eq!(all.last().unwrap().name, "nats-secured-mixed");
+        assert_eq!(all[39].name, "nats-secured-mixed");
+        assert_eq!(all.last().unwrap().name, "postgres-grpc-secured-grpc-mixed");
+    }
+
+    #[test]
+    fn a_grpc_store_runs_each_workload_over_rest_then_grpc() {
+        let twins = select(matrix(), &["memory-grpc-open".into()]);
+        assert_eq!(
+            names(&twins)[..4],
+            [
+                "memory-grpc-open-rest-create",
+                "memory-grpc-open-grpc-create",
+                "memory-grpc-open-rest-get",
+                "memory-grpc-open-grpc-get",
+            ]
+        );
+        assert_eq!(twins.len(), 10);
+        // Both twins run against the same binary.
+        assert!(twins.iter().all(|s| s.features() == "server,grpc"));
+        assert_eq!(twins[1].protocol, Protocol::Grpc);
+        // The REST twin of `update` replaces the note as gRPC does; bench 1/4's patches.
+        assert!(twins.iter().all(|s| s.rest_update() == RestUpdate::Put));
+        assert!(
+            select(matrix(), &["memory-open-update".into()])
+                .iter()
+                .all(|s| s.rest_update() == RestUpdate::Patch)
+        );
+        assert_eq!(twins[0].protocol, Protocol::Rest);
+        assert!(
+            matrix()
+                .iter()
+                .filter(|s| !s.store.name.ends_with("-grpc"))
+                .all(|s| s.protocol == Protocol::Rest)
+        );
+    }
+
+    #[test]
+    fn grpc_selects_the_grpc_stores_rest_and_grpc_and_nothing_else() {
+        let grpc = select(matrix(), &["grpc".into()]);
+        assert_eq!(grpc.len(), 40);
+        assert!(grpc.iter().all(|s| s.store.protocols.len() == 2));
+        assert_eq!(
+            grpc.iter().filter(|s| s.protocol == Protocol::Grpc).count(),
+            20
+        );
+        // A workload's gRPC runs alone: `grpc-get` is not in a REST twin's name.
+        assert_eq!(
+            names(&select(matrix(), &["grpc-get".into()])),
+            [
+                "memory-grpc-open-grpc-get",
+                "memory-grpc-secured-grpc-get",
+                "postgres-grpc-open-grpc-get",
+                "postgres-grpc-secured-grpc-get"
+            ]
+        );
+        assert_eq!(
+            find_features("postgres-grpc-secured-rest-update"),
+            "server,persistence,grpc,security"
+        );
+    }
+
+    fn find_features(name: &str) -> String {
+        matrix()
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .features()
     }
 
     #[test]
@@ -228,7 +373,7 @@ mod tests {
 
     #[test]
     fn a_filter_selects_by_substring_and_none_selects_all() {
-        assert_eq!(select(matrix(), &[]).len(), 40);
+        assert_eq!(select(matrix(), &[]).len(), 80);
         let open_postgres = select(matrix(), &["postgres-open".to_string()]);
         assert_eq!(
             names(&open_postgres),
@@ -251,6 +396,10 @@ mod tests {
     #[test]
     fn backends_are_only_those_the_selection_needs() {
         assert!(backends(&select(matrix(), &["memory".into()])).is_empty());
+        assert_eq!(
+            backends(&select(matrix(), &["grpc".into()])),
+            BTreeSet::from([Backend::Postgres])
+        );
         assert_eq!(
             backends(&select(matrix(), &["outbox".into()])),
             BTreeSet::from([Backend::Postgres])
