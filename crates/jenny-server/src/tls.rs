@@ -393,6 +393,8 @@ async fn accept(
         };
         match tcp.accept().await {
             Ok((stream, peer)) => {
+                // Before the handshake, so its flights are not held back by Nagle either.
+                crate::server::no_delay(&stream);
                 let acceptor = TlsAcceptor::from(live.load_full());
                 let accepted = accepted.clone();
                 handshakes.spawn(async move {
