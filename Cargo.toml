@@ -86,7 +86,7 @@ tokio-util = { version = "0.7", features = ["time"] }
 # The WebSocket client of the tests, at the major axum's `ws` uses. Held on 0.29: axum
 # 0.8.9 depends on tokio-tungstenite 0.29, so this keeps a single copy. Bump it when
 # axum does.
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 tower = "0.5"
 tower-http = { version = "0.7", features = [
     "cors",
