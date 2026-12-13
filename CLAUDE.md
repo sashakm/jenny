@@ -92,6 +92,9 @@ just test-helpdesk      # the helpdesk example against disposable Postgres 18, N
 just test-identity      # the identity example against a disposable Keycloak with the example's realm (docker; JENNY_TEST_KEYCLOAK_IMAGE for another registry's copy)
 just bench              # load-test the kitchen sink per store, outbox, security and protocol (REST, gRPC), single-key contention per store, the event streams' fan-out (SSE, WebSocket; bus and NATS sources), attachments on memory, `file://` and S3, and links in memory and AGE; target/bench/<ts>/report.{json,md} (docker; on demand, not CI)
 just msrv               # cargo +1.94 check, the declared rust-version
+just fuzz <target> [s]  # one libFuzzer target for s seconds (60) with its seeds and dictionary (nightly, cargo-fuzz)
+just fuzz-all [s]       # every libFuzzer target in turn, s seconds each (30), stopping at the first crash
+just fuzz-seeds         # rewrite the seed corpora in fuzz/corpus (fuzz/examples/seeds.rs)
 just package            # package + verify every crate as crates.io will see it
 just site               # build the website in site/ (zola; `site-serve` serves it locally)
 just site-check         # build it and check its internal and external links (zola)
@@ -336,7 +339,17 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   30 s more; `PROPTEST_CASES=10000 cargo test -p <crate> --all-features fuzzing` goes
   deep. Shrunk failures are committed under `proptest-regressions/`, except a finding:
   stop, report it to the maintainer privately, never push its input, and fix it in a
-  pull request of its own (ADR-036, "Handling a finding").
+  pull request of its own (ADR-036, "Handling a finding"). The libFuzzer targets live in
+  `fuzz/`, a `cargo-fuzz` crate outside the workspace (its own `[workspace]`): one
+  `fuzz_targets/<crate>_<module>_<function>.rs` per table row's function, calling it and
+  nothing else, its input built through `arbitrary` in `fuzz/src/` inside the function's
+  documented domain (a crash outside it is a harness bug, not a finding). `jenny-core`'s
+  `tests/fuzz_targets.rs` keeps the table, the functions and the targets in step. A seed
+  is `seed:` plus a test vector where the input type has a raw form; `just fuzz-seeds`
+  writes them. The modules' dev-dependencies are repeated under
+  `[target.'cfg(fuzzing)'.dependencies]` for `cargo-fuzz`. The nightly workflow is
+  `.github/workflows/fuzz.yml`; its crash artifacts are private, and a crash follows the
+  same finding procedure.
 
 ## topmesys
 
