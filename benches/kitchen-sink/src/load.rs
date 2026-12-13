@@ -170,12 +170,12 @@ pub async fn seed_attachments(
     tasks.join_all().await.into_iter().collect()
 }
 
-/// An attachment as the harness sends it: bytes without a `Content-Type`, on every blob
-/// store alike. With one, the example stores it as the blob's content type, which
-/// `object_store`'s local files cannot keep (`file://` answers 500).
+/// An attachment as the harness sends it: bytes as `application/octet-stream`, on every
+/// blob store alike. The example stores it as the blob's content type; S3 and memory
+/// keep it, and `file://` stores the bytes without it.
 fn attachment(file: &Bytes) -> Body {
     Body {
-        content_type: None,
+        content_type: Some("application/octet-stream"),
         bytes: file.clone(),
     }
 }

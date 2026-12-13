@@ -82,6 +82,17 @@ over it. The standard `AWS_*` variables therefore apply, and on AWS the URL alon
 enough: the role's credentials (IRSA, ECS, instance profile) are found the way every
 AWS SDK finds them. `file:///dir` and `memory://` are for development and tests.
 
+S3 and memory keep a blob's content type, and `get` returns it. `object_store`'s local
+files implement no attributes and refuse any write that carries one, so over `file://`
+`ObjectBlobs` writes the bytes alone: a blob put with a content type is stored, and read
+back with none, as if put without one. A sidecar file holding the type was considered
+and not built: it would be a second write that can fail apart from the first, a key
+`list` must hide, and one more file for `delete` to remove, all for a backend meant for
+development. A caller serving a blob falls back to a default, as the example's
+`application/octet-stream` does. An error `object_store` reports as not implemented is
+an internal error naming the refused operation; only a conditional write's refusal is
+phrased as the conditional writes below (#244).
+
 The options use `object_store`'s names, not a jenny vocabulary. A translation would be
 one more thing to document and one more place to fall behind the crate. The option map
 can carry a secret, so its `Debug` prints the keys only.

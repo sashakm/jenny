@@ -268,7 +268,10 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   does them unasked. `put_if_match` on a missing key is `Stale` in every implementation,
   as S3's 404 arrives as a failed precondition.
   Readiness lists the bucket rather than `HEAD`ing a key, because S3 answers both a
-  missing key and a missing bucket with 404.
+  missing key and a missing bucket with 404. `object_store`'s local files refuse any
+  attribute, so `file://` writes drop the content type (`keeps_content_type`) and `get`
+  returns none there; only a conditional write's `NotImplemented` (by the mode `write`
+  sent, never the error's wording) is phrased as the conditional writes.
 - **Listing rules live in two places.** `Memory` and `NatsKv` evaluate criteria through
   `jenny_core::memory::Queryable`; the Postgres stores translate them in
   `jenny-persistence/src/criteria.rs`. A listing change needs both, and the known
