@@ -8,7 +8,9 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use topmesys::{Delivery, EventConsumer, EventMessage, EventTopic, HandlerError, Subscriptions};
+use topmesys::{
+    Delivery, EventConsumer, EventMessage, EventTopic, HandlerError, Subscription, Subscriptions,
+};
 
 use jenny_core::domain::{DomainError, DomainResult};
 use jenny_core::memory::MemoryFeed;
@@ -24,7 +26,9 @@ use crate::kv::Nats;
 /// - One subscription per event name, made when a subscriber first asks for that name
 ///   and kept from then on, on one of two sources:
 ///   - [`on_bus`](Self::on_bus): the in-process bus, `<namespace>.<name>`. It sees the
-///     events of this replica only: enough for one replica and for development.
+///     events of this replica only: enough for one replica and for development. Each
+///     name's events reach a subscriber in the order they reached the bus (one delivery
+///     at a time per name); there is no order across names.
 ///   - [`on_nats`](Self::on_nats): a plain (core, non-durable, at-most-once) NATS
 ///     subscription on the subjects a [`NatsGateway`](crate::nats::NatsGateway)
 ///     publishes to, `<stream>.<namespace>.<name>`, and nothing from the bus. Every
@@ -369,7 +373,13 @@ impl EventConsumer for BusListener {
     type Topic = ();
 
     fn subscriptions(&self) -> Subscriptions<()> {
-        self.topic.as_str().into()
+        // One delivery at a time, so one name's events reach the feed in the order they
+        // were published: by default topmesys handles as many at once as the inbox
+        // holds, and two of them could reach `MemoryFeed::publish` swapped (#243).
+        // `handle_event` never waits, so serial handling costs little.
+        Subscription::new(self.topic.as_str())
+            .with_concurrency(1)
+            .into()
     }
 
     async fn handle_event(&self, _: &(), delivery: &Delivery) -> Result<(), HandlerError> {
@@ -488,6 +498,42 @@ mod tests {
             }
         })
         .await;
+    }
+
+    /// #243: one name's events, published back to back from one task with no other
+    /// wait between them, reach a subscriber in the order they were published. With the broker's
+    /// default concurrency, several deliveries of one topic ran at once and swapped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_names_events_arrive_in_publish_order_on_the_bus() {
+        const EVENTS: u32 = 1_000;
+        let broker = Arc::new(EventBroker::new(EVENTS as usize).run().unwrap());
+        let bus = EventBus::new(broker.get_sender(), "ordered");
+        let hub = hub(&broker, "ordered").with_capacity(EVENTS as usize);
+        let request =
+            FeedRequest::new(["note.updated"], jenny_core::port::FeedFilter::Unfiltered).unwrap();
+        let mut feed = hub.subscribe(request, &Context::new()).await.unwrap();
+
+        for n in 0..EVENTS {
+            bus.publish(
+                EventEnvelope::json("note.updated", &serde_json::json!({ "n": n })).unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+
+        let mut received = Vec::with_capacity(EVENTS as usize);
+        while received.len() < EVENTS as usize {
+            match tokio::time::timeout(std::time::Duration::from_secs(10), feed.next()).await {
+                Ok(Some(jenny_core::port::FeedItem::Event { payload, .. })) => {
+                    received.push(payload["n"].as_u64().unwrap() as u32);
+                }
+                other => panic!("expected event #{}, got {other:?}", received.len()),
+            }
+        }
+        if let Some(at) = received.windows(2).position(|pair| pair[0] > pair[1]) {
+            let around = &received[at.saturating_sub(4)..(at + 6).min(received.len())];
+            panic!("out of order after index {at}: …{around:?}…");
+        }
     }
 
     /// The hub behind an `Arc`, as the conformance suite takes the port by value.
