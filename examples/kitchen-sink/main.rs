@@ -97,11 +97,15 @@ fn attachments(server: &mut JennyServer) -> anyhow::Result<Arc<Attachments>> {
 
 /// Where links between notes live: an Apache AGE graph named `notes`, in the same
 /// database as the notes, with the `graph` feature and `persistence.postgres.url` set,
-/// else memory. The runtime creates the graph before serving.
+/// else memory. The runtime creates the graph and its labels before serving, so the
+/// first links, however many arrive at once, do not race to make them.
 fn note_links(server: &mut JennyServer) -> anyhow::Result<Arc<dyn NoteLinks>> {
     #[cfg(feature = "graph")]
     if let Some(postgres) = server.postgres()? {
-        let graph = postgres.graph("notes");
+        let graph = postgres
+            .graph("notes")
+            .vertex_labels(["Note"])
+            .edge_labels(["LINKS_TO"]);
         return Ok(Arc::new(adapter::outbound::links::GraphLinks::new(graph)));
     }
     let _ = server;

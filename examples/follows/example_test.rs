@@ -174,7 +174,7 @@ async fn follows(url: String, schema: String, graph: String, admin: PgPool) {
     let stop = StopOnDrop(parts.handle());
     let serving = tokio::spawn(parts.serve());
 
-    // --- what `bind` made: the people's table, and the graph -------------------------
+    // --- what `bind` made: the people's table, and the graph with its labels ---------
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1",
     )
@@ -190,6 +190,17 @@ async fn follows(url: String, schema: String, graph: String, admin: PgPool) {
             .await
             .unwrap();
     assert_eq!(graphs, 1);
+    // Declared, so the first follows, however many at once, do not race to make them.
+    let labels: Vec<String> = sqlx::query_scalar(
+        "SELECT l.name::text FROM ag_catalog.ag_label l \
+         JOIN ag_catalog.ag_graph g ON l.graph = g.graphid \
+         WHERE g.name = $1 AND l.name IN ('Person', 'FOLLOWS') ORDER BY l.name",
+    )
+    .bind(&graph)
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(labels, ["FOLLOWS", "Person"]);
 
     // --- creating people ----------------------------------------------------------------
     for who in ["ada", "bob", "cy", "dee", "eve", "fay"] {
