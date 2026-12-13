@@ -1,6 +1,6 @@
 # ADR-012: Aggregates, Versioned Stores and Use Cases
 
-**Status:** Accepted — implemented; `Store::remove` takes an expected version and `ETag`/`If-Match` are built (ADR-014); `change` returns a builder (`expecting`, `raising`) and `change_at` is gone (ADR-016)
+**Status:** Accepted — implemented; `Store::remove` takes an expected version and `ETag`/`If-Match` are built (ADR-014); `change` returns a builder (`expecting`, `raising`) and `change_at` is gone (ADR-016); a lost race without an expected version stays a `Conflict`, with measurements (#237)
 **Date:** 2026-11-18
 
 ## Context
@@ -90,8 +90,32 @@ over the stored form, so it costs nothing extra and needs no comparison code per
 aggregate.
 
 A lost race surfaces as `Conflict`. Retrying inside `change` was considered and left out:
-it would need `Fn` rather than `FnOnce`, and it would hide contention the caller may want
-to see.
+it would need `FnMut` (first written here as `Fn`) rather than `FnOnce`, and it would hide
+contention the caller may want to see.
+
+Revisited with measurements (#237), and kept. A change without an expected version (a
+`PUT` without `If-Match`) that loses the race still fails with `Conflict`, a `409`, and a
+client that sent no `If-Match` retries it. One note, written by 1, 2, 4 and 8 writers
+without `If-Match` (`just bench contend`, 5 s each, 14 CPUs), successful writes per
+second and the share of attempts refused:
+
+| store | 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|
+| memory | 39 721 | 45 955 (0.2 %) | 75 622 (6 %) | 71 480 (34 %) |
+| Postgres | 1 118 | 760 (50 %) | 426 (75 %) | 185 (87 %) |
+| Postgres with the outbox | 807 | 708 (50 %) | 501 (75 %) | 412 (86 %) |
+| NATS KV | 4 286 | 5 720 (13 %) | 4 430 (55 %) | 3 626 (74 %) |
+
+The NATS KV row is after `NatsKv` stopped reading an entry again on save to learn its
+revision (ADR-017); before, 8 writers made 1 758 writes/s with 87 % refused. A retry
+inside `change` was not measured. The reasoning against it: writes to one key are
+serialised compare-and-swaps whatever the store, so a retry trades the client's round
+trip for another load and save on the server. That is latency for the caller and load
+on the store, where refused attempts already cost Postgres most of its throughput. A bounded retry still answers
+`409` once contention outlasts its attempts. And it needs the closure to be `FnMut`,
+which every closure that moves what it captured (`|note| note.edit(cmd.title,
+cmd.body)`) would have to give up. The client knows best whether to retry, how
+often and how soon.
 
 ### Serde on aggregates and events
 

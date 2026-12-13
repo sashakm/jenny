@@ -332,7 +332,11 @@ pub trait StoreExt<A: Aggregate>: Store<A> {
     ///   in the same transaction when the store has an outbox, right after it otherwise.
     ///
     /// A save that loses the race against another writer fails with
-    /// [`Conflict`](DomainError::Conflict) rather than overwriting it.
+    /// [`Conflict`](DomainError::Conflict) rather than overwriting it (`Stale` when it
+    /// was [`expecting`](Change::expecting) a version). `change` never retries, so a
+    /// caller that expected none (an HTTP `PUT` without `If-Match`, answered `409`)
+    /// retries itself if it wants to. Under contention on one aggregate that is common:
+    /// ADR-012 has the numbers.
     fn change<'a, T, F>(&'a self, id: &'a A::Id, change: F) -> Change<'a, A, Self, F>
     where
         F: FnOnce(&mut A) -> DomainResult<T> + Send + 'a,
