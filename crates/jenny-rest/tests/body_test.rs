@@ -148,14 +148,16 @@ async fn a_valid_json_body_round_trips() {
 }
 
 #[tokio::test]
-async fn whitespace_before_the_parameters_still_declares_json() {
-    // RFC 9110: `parameters = *( OWS ";" OWS [ parameter ] )`. `Body` decides the
-    // encoding once; nothing checks the header again (#252).
+async fn every_json_declaration_of_the_rule_is_read_as_json() {
+    // RFC 9110: `parameters = *( OWS ";" OWS [ parameter ] )`, and `Body`'s rule takes
+    // any `application/…+json`. `Body` decides the encoding once; nothing checks the
+    // header again (#252).
     for content_type in [
         "application/json ; charset=utf-8",
         "application/json\t;charset=utf-8",
         "application/problem+json ; a=b",
         "Application/JSON ;",
+        "application/+json",
     ] {
         let reply = send(
             &service(),
