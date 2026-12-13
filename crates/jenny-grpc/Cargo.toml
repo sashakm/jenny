@@ -49,6 +49,11 @@ utoipa = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 tracing-subscriber = { workspace = true }
+# The property tests of the fuzz targets (`fuzzing`, ADR-036).
+proptest = { workspace = true }
+
+[lints]
+workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
