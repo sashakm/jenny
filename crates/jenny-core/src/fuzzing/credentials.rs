@@ -150,7 +150,34 @@ pub fn lift_credentials(
     // 2. A forwarded header from a trusted proxy that does not parse fails first; one
     //    that does may still lose to the Authorization header.
     let result = match result {
-        Err(refusal) if refusal.reason() == MALFORMED && forwarded_present => return,
+        Err(refusal) if refusal.reason() == MALFORMED && forwarded_present => {
+            // Then the forwarded header alone, with nothing else, is malformed too, or
+            // the Authorization header is.
+            let header = forwarded_header.as_deref().expect("a forwarded header");
+            let alone = lift(
+                |name: &str| {
+                    if name.eq_ignore_ascii_case(header) {
+                        values(header)
+                    } else {
+                        Vec::new()
+                    }
+                },
+                Connection {
+                    peer,
+                    certificate: own.as_ref(),
+                    forwarded: settings.as_ref(),
+                },
+            );
+            let authorization = values("authorization");
+            assert!(
+                alone.as_ref().is_err_and(|r| r.reason() == MALFORMED)
+                    || (!authorization.is_empty()
+                        && authorization_credentials(&authorization).is_none()),
+                "refused as malformed, but the forwarded header alone gives {alone:?} \
+                 and Authorization is {authorization:?}"
+            );
+            return;
+        }
         result => result,
     };
 

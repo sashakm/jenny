@@ -96,7 +96,7 @@ pub fn parse(key: &str) -> Option<(MemberKind, String)> {
                 .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
         plain.then(|| rest.to_string())?
     } else {
-        if rest.len() % 2 != 0
+        if !rest.len().is_multiple_of(2)
             || !rest
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
