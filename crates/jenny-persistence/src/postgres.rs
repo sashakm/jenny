@@ -51,9 +51,10 @@ pub struct PostgresConfig {
     pub acquire_timeout_seconds: u64,
     /// Create the tables document stores need, the outbox's and the leases', if they are
     /// missing, before serving — and, with the `graph` feature, the AGE extension and
-    /// every graph handed out. Defaults to `true`; turn it off where the schema is owned
-    /// by migrations alone, and create them from [`PgDocuments::schema`],
-    /// [`Postgres::outbox_schema`], [`Postgres::lease_schema`] and `Graph::schema`.
+    /// every graph handed out, with its declared labels. Defaults to `true`; turn it
+    /// off where the schema is owned by migrations alone, and create them from
+    /// [`PgDocuments::schema`], [`Postgres::outbox_schema`], [`Postgres::lease_schema`]
+    /// and `Graph::schema`.
     pub create_tables: bool,
     /// Commit the events a change raises in the same transaction as the change, and
     /// have the runtime forward them to the event bus (ADR-016). Defaults to `false`;
@@ -208,10 +209,10 @@ impl Postgres {
     /// The Apache AGE graph `name`, queried in openCypher through this pool (see
     /// [`graph`](crate::graph)).
     ///
-    /// [`prepare`](Self::prepare) creates the extension and the graph when
-    /// `create_tables` is on, and otherwise checks that they exist, so a database
-    /// without AGE stops the service at startup. Panics when `name` is not a plain
-    /// lower-case identifier.
+    /// [`prepare`](Self::prepare) creates the extension, the graph and the labels it
+    /// [declares](Graph::vertex_labels) when `create_tables` is on, and otherwise checks
+    /// that they exist, so a database without AGE stops the service at startup. Panics
+    /// when `name` is not a plain lower-case identifier.
     #[cfg(feature = "graph")]
     pub fn graph(&self, name: &str) -> Graph {
         let graph = Graph::new(self.inner.pool.clone(), name);
@@ -394,6 +395,10 @@ impl Postgres {
                      migration (`Graph::schema` is the SQL)",
                     graph.name()
                 );
+                graph
+                    .check_labels()
+                    .await
+                    .with_context(|| format!("checking the labels of graph `{}`", graph.name()))?;
             }
             return Ok(());
         }
@@ -408,12 +413,10 @@ impl Postgres {
             .await
             .context("taking the schema lock")?;
         for graph in graphs {
-            graph.create(&mut transaction).await.with_context(|| {
-                format!(
-                    "creating graph `{}` (does this database have Apache AGE?)",
-                    graph.name()
-                )
-            })?;
+            graph
+                .create(&mut transaction)
+                .await
+                .with_context(|| format!("creating graph `{}`", graph.name()))?;
         }
         transaction
             .commit()

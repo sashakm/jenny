@@ -40,13 +40,33 @@
 //!
 //! The AGE extension, installed. [`Postgres::prepare`](crate::Postgres::prepare)
 //! creates it and every graph handed out when `create_tables` is on; otherwise it
-//! checks that they exist, and [`Graph::schema`] is the SQL for a migration. A role
+//! checks that they exist, and [`Graph::schema`] is the SQL for a migration.
+//!
+//! AGE keeps each label in a table of the graph's schema, which it makes the first time
+//! a `CREATE` or `MERGE` names the label. When several transactions do that at once on
+//! a new graph, all but one fail (`relation "Note" already exists`), so a burst of first
+//! writes answers 500s. Declare the labels a service writes, and `prepare` makes them
+//! with the graph, before serving:
+//!
+//! ```no_run
+//! # use jenny_persistence::Postgres;
+//! # fn example(postgres: Postgres) {
+//! let notes = postgres
+//!     .graph("notes")
+//!     .vertex_labels(["Note"])
+//!     .edge_labels(["LINKS_TO"]);
+//! # }
+//! ```
+//!
+//! A label that is not declared is still made on first use, as AGE does. A role
 //! that is not a superuser may not `LOAD` the library, so for one, preload it
 //! (`shared_preload_libraries` or `session_preload_libraries`); queries load it
 //! themselves only when it is not preloaded.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use anyhow::Context as _;
 
 use jenny_core::domain::{DomainError, DomainResult};
 use serde::Serialize;
@@ -67,7 +87,8 @@ const SEARCH_PATH: &str = "SELECT set_config('search_path', \
                            WHERE NOT 'ag_catalog' = ANY (current_schemas(false))";
 
 /// An AGE graph: the name it has in `ag_catalog.ag_graph`, the pool it is queried
-/// through, and the labels and relationship types queries may name by placeholder.
+/// through, the labels and relationship types queries may name by placeholder, and the
+/// labels made with the graph.
 ///
 /// Handed out by [`Postgres::graph`](crate::Postgres::graph). Cheap to clone.
 #[derive(Clone)]
@@ -75,6 +96,9 @@ pub struct Graph {
     pool: PgPool,
     name: Arc<str>,
     identifiers: Arc<BTreeSet<String>>,
+    /// Shared by every clone, the one [`Postgres`](crate::Postgres) keeps for `prepare`
+    /// included, so a label declared on any handle is made with the graph.
+    labels: Arc<Mutex<Labels>>,
     /// Whether each transaction must `LOAD 'age'` first: only when the server does not
     /// preload it, since a role that is not a superuser may not `LOAD`.
     load: Arc<OnceCell<bool>>,
@@ -93,6 +117,7 @@ impl Graph {
             pool,
             name: name.into(),
             identifiers: Arc::default(),
+            labels: Arc::default(),
             load: Arc::default(),
         }
     }
@@ -118,6 +143,78 @@ impl Graph {
         self
     }
 
+    /// Vertex labels [`Postgres::prepare`](crate::Postgres::prepare) makes with the
+    /// graph, before serving, so that concurrent first writes do not race to make them
+    /// (see the [module docs](self)). Those that exist are left alone.
+    ///
+    /// Declarations belong to the graph, not to this handle: every clone sees them, and
+    /// they count only when made before `prepare` runs (the runtime's `bind`). They do not
+    /// join the [`identifiers`](Self::identifiers) allowlist, which says what a client
+    /// may choose; a label may be written in a query's text without being one.
+    ///
+    /// Panics on a name that is not a plain identifier, or that is declared as an edge
+    /// label.
+    pub fn vertex_labels<I, S>(self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.declare(LabelKind::Vertex, names)
+    }
+
+    /// Edge labels (relationship types) made with the graph, as
+    /// [`vertex_labels`](Self::vertex_labels) makes vertex labels.
+    ///
+    /// Panics on a name that is not a plain identifier, or that is declared as a vertex
+    /// label.
+    pub fn edge_labels<I, S>(self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.declare(LabelKind::Edge, names)
+    }
+
+    fn declare<I, S>(self, kind: LabelKind, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        {
+            let mut guard = self.labels.lock().unwrap_or_else(|p| p.into_inner());
+            let labels = &mut *guard;
+            for name in names {
+                let name = name.into();
+                // AGE refuses a label longer than Postgres' identifiers, at `prepare`.
+                assert!(
+                    is_identifier(&name) && name.len() <= 63,
+                    "`{name}` is not a label"
+                );
+                let (this, other) = match kind {
+                    LabelKind::Vertex => (&mut labels.vertices, &labels.edges),
+                    LabelKind::Edge => (&mut labels.edges, &labels.vertices),
+                };
+                assert!(
+                    !other.contains(&name),
+                    "`{name}` cannot be both a vertex and an edge label"
+                );
+                this.insert(name);
+            }
+        }
+        self
+    }
+
+    /// Every declared label, with its kind as `ag_catalog.ag_label` has it.
+    fn declared(&self) -> Vec<(String, LabelKind)> {
+        let labels = self.labels.lock().unwrap_or_else(|p| p.into_inner());
+        let vertices = labels
+            .vertices
+            .iter()
+            .map(|l| (l.clone(), LabelKind::Vertex));
+        let edges = labels.edges.iter().map(|l| (l.clone(), LabelKind::Edge));
+        vertices.chain(edges).collect()
+    }
+
     /// The graph's name in `ag_catalog.ag_graph`.
     pub fn name(&self) -> &str {
         &self.name
@@ -135,26 +232,37 @@ impl Graph {
         }
     }
 
-    /// The SQL that creates the extension and this graph, for a migration of your own
-    /// when `create_tables` is off. It must run in a transaction, as migrations do,
-    /// because the search path it sets is local to one. Not idempotent:
-    /// `create_graph` fails on a graph that exists, which a migration that runs once
-    /// never meets.
+    /// The SQL that creates the extension, this graph and its declared labels, for a
+    /// migration of your own when `create_tables` is off. It must run in a transaction,
+    /// as migrations do, because the search path it sets is local to one. Not
+    /// idempotent: `create_graph` fails on a graph that exists, and `create_vlabel` on a
+    /// label, which a migration that runs once never meets.
     pub fn schema(&self) -> String {
-        format!(
+        // The graph and label names were validated as identifiers, so they need no
+        // escaping.
+        let mut schema = format!(
             "CREATE EXTENSION IF NOT EXISTS age;\n\
              {SEARCH_PATH};\n\
              SELECT ag_catalog.create_graph('{}');",
             self.name
-        )
+        );
+        for (label, kind) in self.declared() {
+            schema.push_str(&format!(
+                "\nSELECT ag_catalog.{}('{}', '{label}');",
+                kind.function(),
+                self.name
+            ));
+        }
+        schema
     }
 
-    /// Create the extension and the graph if they do not exist, inside the caller's
-    /// transaction, which holds the schema lock.
-    pub(crate) async fn create(&self, connection: &mut PgConnection) -> sqlx::Result<()> {
+    /// Create the extension, the graph and its declared labels where they do not exist,
+    /// inside the caller's transaction, which holds the schema lock.
+    pub(crate) async fn create(&self, connection: &mut PgConnection) -> anyhow::Result<()> {
         sqlx::query("CREATE EXTENSION IF NOT EXISTS age")
             .execute(&mut *connection)
-            .await?;
+            .await
+            .context("creating the extension (does this database have Apache AGE?)")?;
         self.enter(connection).await?;
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM ag_catalog.ag_graph WHERE name = $1)")
@@ -166,6 +274,66 @@ impl Graph {
                 .bind(&*self.name)
                 .execute(&mut *connection)
                 .await?;
+        }
+        let labels = self.labels_in(&mut *connection).await?;
+        labels.refuse_wrong_kinds()?;
+        for (label, kind) in labels.missing {
+            sqlx::query(AssertSqlSafe(format!(
+                "SELECT ag_catalog.{}($1::cstring, $2::cstring)",
+                kind.function()
+            )))
+            .bind(&*self.name)
+            .bind(&label)
+            .execute(&mut *connection)
+            .await
+            .with_context(|| format!("creating the {} label `{label}`", kind.noun()))?;
+        }
+        Ok(())
+    }
+
+    /// Where the declared labels stand in the graph, which must exist.
+    async fn labels_in<'c, E>(&self, executor: E) -> sqlx::Result<LabelCheck>
+    where
+        E: sqlx::Executor<'c, Database = Postgres>,
+    {
+        let declared = self.declared();
+        let mut check = LabelCheck::default();
+        if declared.is_empty() {
+            return Ok(check);
+        }
+        let names: Vec<&str> = declared.iter().map(|(label, _)| label.as_str()).collect();
+        let present: Vec<(String, String)> = sqlx::query_as(
+            "SELECT l.name::text, l.kind::text FROM ag_catalog.ag_label l \
+             JOIN ag_catalog.ag_graph g ON l.graph = g.graphid \
+             WHERE g.name = $1 AND l.name = ANY ($2::text[])",
+        )
+        .bind(&*self.name)
+        .bind(&names)
+        .fetch_all(executor)
+        .await?;
+        for (label, kind) in declared {
+            match present.iter().find(|(name, _)| *name == label) {
+                None => check.missing.push((label, kind)),
+                Some((_, code)) if code != kind.code() => check.wrong_kind.push((label, kind)),
+                Some(_) => {}
+            }
+        }
+        Ok(check)
+    }
+
+    /// Fails unless every declared label exists, as the kind it is declared as: for
+    /// `prepare` when it may not make them.
+    pub(crate) async fn check_labels(&self) -> anyhow::Result<()> {
+        let labels = self.labels_in(&self.pool).await?;
+        labels.refuse_wrong_kinds()?;
+        if !labels.missing.is_empty() {
+            let names: Vec<&str> = labels.missing.iter().map(|(l, _)| l.as_str()).collect();
+            anyhow::bail!(
+                "graph `{}` lacks the declared labels {}, and create_tables is off: create \
+                 them in a migration (`Graph::schema` is the SQL)",
+                self.name,
+                names.join(", ")
+            );
         }
         Ok(())
     }
@@ -221,7 +389,87 @@ impl std::fmt::Debug for Graph {
         f.debug_struct("Graph")
             .field("name", &self.name)
             .field("identifiers", &self.identifiers)
+            .field(
+                "labels",
+                &*self.labels.lock().unwrap_or_else(|p| p.into_inner()),
+            )
             .finish_non_exhaustive()
+    }
+}
+
+/// Declared labels the graph lacks, and those it has as the other kind.
+#[derive(Debug, Default)]
+struct LabelCheck {
+    missing: Vec<(String, LabelKind)>,
+    wrong_kind: Vec<(String, LabelKind)>,
+}
+
+impl LabelCheck {
+    /// A label declared as one kind that the graph has as the other: AGE would only say
+    /// it "already exists", and queries would fail on it.
+    fn refuse_wrong_kinds(&self) -> anyhow::Result<()> {
+        if let Some((label, kind)) = self.wrong_kind.first() {
+            anyhow::bail!(
+                "`{label}` is declared as {} label, but the graph has it as {} label",
+                kind.a(),
+                kind.other().a()
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The labels a graph declares, by kind.
+#[derive(Debug, Default)]
+struct Labels {
+    vertices: BTreeSet<String>,
+    edges: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LabelKind {
+    Vertex,
+    Edge,
+}
+
+impl LabelKind {
+    /// The kind's code in `ag_catalog.ag_label`.
+    fn code(self) -> &'static str {
+        match self {
+            Self::Vertex => "v",
+            Self::Edge => "e",
+        }
+    }
+
+    /// How an error names the kind.
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Vertex => "vertex",
+            Self::Edge => "edge",
+        }
+    }
+
+    /// The kind with its article.
+    fn a(self) -> &'static str {
+        match self {
+            Self::Vertex => "a vertex",
+            Self::Edge => "an edge",
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Self::Vertex => Self::Edge,
+            Self::Edge => Self::Vertex,
+        }
+    }
+
+    /// The `ag_catalog` function that makes a label of this kind.
+    fn function(self) -> &'static str {
+        match self {
+            Self::Vertex => "create_vlabel",
+            Self::Edge => "create_elabel",
+        }
     }
 }
 
@@ -535,6 +783,57 @@ mod tests {
             schema.ends_with("SELECT ag_catalog.create_graph('social');"),
             "{schema}"
         );
+    }
+
+    #[tokio::test]
+    async fn declared_labels_belong_to_every_clone_and_reach_the_migration() {
+        let graph = graph();
+        let kept = graph.clone();
+        let _ = graph
+            .vertex_labels(["Person"])
+            .edge_labels(["KNOWS", "FOLLOWS"]);
+        assert_eq!(
+            kept.declared(),
+            [
+                ("Person".to_string(), LabelKind::Vertex),
+                ("FOLLOWS".to_string(), LabelKind::Edge),
+                ("KNOWS".to_string(), LabelKind::Edge),
+            ]
+        );
+        let schema = kept.schema();
+        assert!(
+            schema.ends_with(
+                "SELECT ag_catalog.create_graph('social');\n\
+                 SELECT ag_catalog.create_vlabel('social', 'Person');\n\
+                 SELECT ag_catalog.create_elabel('social', 'FOLLOWS');\n\
+                 SELECT ag_catalog.create_elabel('social', 'KNOWS');"
+            ),
+            "{schema}"
+        );
+        // Declaring is not allowing: a client still cannot pick `Person`.
+        let refused = kept
+            .cypher("MATCH (a:{{label}}) RETURN a")
+            .identifier("label", "Person")
+            .statement();
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "is not a label")]
+    async fn a_label_that_is_not_an_identifier_panics() {
+        let _ = graph().vertex_labels(["Note'); DROP"]);
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "is not a label")]
+    async fn a_label_longer_than_an_identifier_panics() {
+        let _ = graph().edge_labels(["L".repeat(64)]);
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "both a vertex and an edge label")]
+    async fn a_label_of_both_kinds_panics() {
+        let _ = graph().vertex_labels(["Thing"]).edge_labels(["Thing"]);
     }
 
     #[tokio::test]

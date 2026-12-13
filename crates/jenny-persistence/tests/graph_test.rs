@@ -361,6 +361,161 @@ async fn the_search_path_of_a_pooled_connection_is_left_alone() {
         .unwrap();
 }
 
+/// The graph's own labels, without AGE's two defaults.
+async fn labels(pool: &sqlx::PgPool, graph: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT l.name::text FROM ag_catalog.ag_label l \
+         JOIN ag_catalog.ag_graph g ON l.graph = g.graphid \
+         WHERE g.name = $1 AND l.name NOT LIKE '\\_ag\\_label\\_%' ORDER BY l.name",
+    )
+    .bind(graph)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// AGE makes a label's table the first time a statement names it, and when several
+/// transactions do that at once, all but one fail: `relation "Note" already exists`.
+/// Declared, the labels are made with the graph, so a burst of first writes to a new
+/// graph all succeed.
+#[tokio::test]
+async fn concurrent_first_writes_to_a_new_graph_succeed_when_its_labels_are_declared() {
+    let Some(url) = database_url() else {
+        return;
+    };
+    const WRITERS: usize = 24;
+    let postgres = Postgres::connect_lazy(&PostgresConfig {
+        url: Some(url),
+        max_connections: WRITERS as u32,
+        ..Default::default()
+    })
+    .unwrap();
+    let name = format!("graph_test_{}", uuid::Uuid::new_v4().simple());
+    let graph = postgres
+        .graph(&name)
+        .vertex_labels(["Note"])
+        .edge_labels(["LINKS_TO"]);
+    postgres.prepare().await.unwrap();
+    // Every writer's connection open beforehand, or opening them spaces the writes
+    // out enough that the first commits its labels before the others start.
+    let warm = futures::future::try_join_all((0..WRITERS).map(|_| postgres.pool().acquire()))
+        .await
+        .unwrap();
+    drop(warm);
+
+    let start = std::sync::Arc::new(tokio::sync::Barrier::new(WRITERS));
+    let mut writes = tokio::task::JoinSet::new();
+    for writer in 0..WRITERS {
+        let (graph, start) = (graph.clone(), start.clone());
+        writes.spawn(async move {
+            start.wait().await;
+            graph
+                .cypher(
+                    "MERGE (a:Note {id: $from}) MERGE (b:Note {id: $to}) \
+                     MERGE (a)-[:LINKS_TO]->(b)",
+                )
+                .bind("from", writer)
+                .bind("to", writer + WRITERS)
+                .execute()
+                .await
+        });
+    }
+    let failures: Vec<String> = writes
+        .join_all()
+        .await
+        .into_iter()
+        .filter_map(|result| result.err().map(|e| e.to_string()))
+        .collect();
+    let links: i64 = graph
+        .cypher("MATCH (:Note)-[r:LINKS_TO]->(:Note) RETURN count(r)")
+        .fetch_optional()
+        .await
+        .unwrap()
+        .unwrap();
+
+    sqlx::query("SELECT ag_catalog.drop_graph($1, true)")
+        .bind(&name)
+        .execute(postgres.pool())
+        .await
+        .unwrap();
+    assert!(
+        failures.is_empty(),
+        "{} failed: {failures:?}",
+        failures.len()
+    );
+    assert_eq!(links, WRITERS as i64);
+}
+
+/// A graph from before its labels were declared already has those it was written
+/// with: `prepare` makes only the missing ones.
+#[tokio::test]
+async fn prepare_makes_only_the_declared_labels_a_graph_lacks() {
+    let Some(url) = database_url() else {
+        return;
+    };
+    let name = format!("graph_test_{}", uuid::Uuid::new_v4().simple());
+    let before = postgres(&url, true);
+    let graph = before.graph(&name);
+    before.prepare().await.unwrap();
+    graph
+        .cypher("CREATE (:Note {id: 1})")
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(labels(before.pool(), &name).await, ["Note"]);
+
+    // Without create_tables, a declared label the graph lacks stops the service.
+    let migrated = postgres(&url, false);
+    let _ = migrated
+        .graph(&name)
+        .vertex_labels(["Note"])
+        .edge_labels(["LINKS_TO"]);
+    let err = migrated.prepare().await.unwrap_err();
+    assert!(
+        format!("{err:#}").contains(&format!(
+            "graph `{name}` lacks the declared labels LINKS_TO"
+        )),
+        "{err:#}"
+    );
+
+    // With it, the runtime makes it and leaves `Note`, and its vertex, alone.
+    let after = postgres(&url, true);
+    let graph = after
+        .graph(&name)
+        .vertex_labels(["Note"])
+        .edge_labels(["LINKS_TO"]);
+    after.prepare().await.unwrap();
+    migrated.prepare().await.unwrap();
+    assert_eq!(labels(after.pool(), &name).await, ["LINKS_TO", "Note"]);
+    let notes: i64 = graph
+        .cypher("MATCH (n:Note) RETURN count(n)")
+        .fetch_optional()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notes, 1);
+
+    // A label declared as the other kind than the graph has it is named as such, with
+    // create_tables on or off, rather than as AGE's "already exists".
+    for create_tables in [true, false] {
+        let wrong = postgres(&url, create_tables);
+        let _ = wrong.graph(&name).edge_labels(["Note"]);
+        let err = wrong.prepare().await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains(
+                "`Note` is declared as an edge label, but the graph has it as a vertex label"
+            ),
+            "{err:#}"
+        );
+    }
+
+    sqlx::query("SELECT ag_catalog.drop_graph($1, true)")
+        .bind(&name)
+        .execute(after.pool())
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn prepare_makes_the_graph_once_even_from_several_replicas() {
     let Some(url) = database_url() else {
@@ -369,7 +524,10 @@ async fn prepare_makes_the_graph_once_even_from_several_replicas() {
     let name = format!("graph_test_{}", uuid::Uuid::new_v4().simple());
     let replicas: Vec<Postgres> = (0..4).map(|_| postgres(&url, true)).collect();
     for replica in &replicas {
-        replica.graph(&name);
+        let _ = replica
+            .graph(&name)
+            .vertex_labels(["Person"])
+            .edge_labels(["KNOWS"]);
     }
     let prepared =
         futures::future::join_all(replicas.iter().map(|replica| replica.prepare())).await;
@@ -378,6 +536,7 @@ async fn prepare_makes_the_graph_once_even_from_several_replicas() {
     }
     // And again, as a restart would.
     replicas[0].prepare().await.unwrap();
+    assert_eq!(labels(replicas[0].pool(), &name).await, ["KNOWS", "Person"]);
 
     sqlx::query("SELECT ag_catalog.drop_graph($1, true)")
         .bind(&name)
@@ -392,7 +551,10 @@ async fn without_create_tables_a_missing_graph_stops_the_service() {
         return;
     };
     let postgres = postgres(&url, false);
-    let graph = postgres.graph(&format!("graph_test_{}", uuid::Uuid::new_v4().simple()));
+    let graph = postgres
+        .graph(&format!("graph_test_{}", uuid::Uuid::new_v4().simple()))
+        .vertex_labels(["Person"])
+        .edge_labels(["KNOWS"]);
     let err = postgres.prepare().await.unwrap_err();
     assert!(
         format!("{err:#}").contains(&format!("graph `{}` does not exist", graph.name())),
@@ -407,6 +569,10 @@ async fn without_create_tables_a_missing_graph_stops_the_service() {
         .unwrap();
     migration.commit().await.unwrap();
     postgres.prepare().await.unwrap();
+    assert_eq!(
+        labels(postgres.pool(), graph.name()).await,
+        ["KNOWS", "Person"]
+    );
     sqlx::query("SELECT ag_catalog.drop_graph($1, true)")
         .bind(graph.name())
         .execute(postgres.pool())
