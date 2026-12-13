@@ -149,7 +149,10 @@ changed since, as answered on acceptance. The series is 0/6 #50 (this record), 1
    leaves limits and metrics nowhere to live.
 3. **Which replica sees what.** The hub's source is the in-process bus by default: a
    stream sees its own replica's events only, which is enough for one replica and for
-   development. `server.streams.source` (`jenny_server::StreamsConfig`: `bus`,
+   development. On the bus, one kind's events reach each subscriber in the order they
+   reached the bus: the hub's subscription for a kind handles one delivery at a time
+   (topmesys's `with_concurrency(1)`; #243); no order is kept across kinds.
+   `server.streams.source` (`jenny_server::StreamsConfig`: `bus`,
    or `{ nats: { stream: <name> } }`) can name the gateway's NATS stream instead
    (`StreamHub::on_nats`): each replica's hub then holds a plain (core, at-most-once)
    NATS subscription on `<stream>.<namespace>.<event name>`, the subject the gateway
