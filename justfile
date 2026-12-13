@@ -1109,6 +1109,37 @@ package *args:
 msrv:
   cargo +1.94 check --workspace --all-features --all-targets --locked
 
+# Coverage-guided fuzzing (ADR-036): `fuzz/` is a cargo-fuzz crate outside the workspace,
+# one libFuzzer target per function in ADR-036's table (`cargo +nightly fuzz list`). The
+# corpus grows in fuzz/corpus-work/<target> (ignored); the committed seeds in
+# fuzz/corpus/<target> are read, never written. A crash lands in fuzz/artifacts/<target>/
+# and is a finding: never commit or push it (ADR-036, "Handling a finding").
+[doc('fuzz one target under libFuzzer for a number of seconds (needs nightly and cargo-fuzz)')]
+fuzz target seconds="60":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  cd fuzz
+  mkdir -p corpus-work/{{target}} corpus/{{target}}
+  dict=()
+  if [ -f dict/{{target}}.dict ]; then dict=(-dict=dict/{{target}}.dict); fi
+  cargo +nightly fuzz run {{target}} corpus-work/{{target}} corpus/{{target}} -- \
+    -max_total_time={{seconds}} "${dict[@]}"
+
+[doc('fuzz every target in turn, stopping at the first crash (needs nightly and cargo-fuzz)')]
+fuzz-all seconds="30":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  for target in $(cd fuzz && cargo +nightly fuzz list); do
+    just fuzz "$target" {{seconds}}
+  done
+
+# Tokens, signed keys and certificates are minted with keys generated for the run, so
+# rerunning rewrites those seeds.
+[doc('rewrite the seed corpora in fuzz/corpus from the test vectors (needs nightly)')]
+fuzz-seeds:
+  RUSTFLAGS='--cfg fuzzing' cargo +nightly run --manifest-path fuzz/Cargo.toml \
+    --target-dir fuzz/target/seeds --example seeds
+
 # The object-storage tests read `JENNY_TEST_S3_URL` and the standard `AWS_*` variables,
 # and skip without them (fail, under CI). This starts RustFS, an S3-compatible server
 # that checks signatures — so the signed-URL tests prove something — on a free port.
