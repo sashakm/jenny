@@ -33,6 +33,13 @@ graph = []
 
 [dev-dependencies]
 futures = { workspace = true }
+# The property tests of the fuzz targets (`fuzzing`, ADR-036).
+proptest = { workspace = true }
+# The query strings the fuzz target's property tests generate.
+form_urlencoded = { workspace = true }
+
+[lints]
+workspace = true
 
 [[test]]
 name = "graph_test"
