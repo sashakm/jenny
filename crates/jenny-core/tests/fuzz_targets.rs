@@ -115,8 +115,9 @@ fn source(krate: &str, module: &[String]) -> Option<String> {
         .find_map(|path| fs::read_to_string(path).ok())
 }
 
-/// The top-level `pub fn`s of `source` that return nothing, outside `#[cfg(test)]`
-/// items.
+/// The top-level `pub fn`s (and `pub async fn`s) of `source` that return nothing,
+/// outside `#[cfg(test)]` items. A target is a plain synchronous function (ADR-036), so an
+/// async one is reported too, to be noticed.
 fn unit_functions(source: &str) -> Vec<String> {
     let mut functions = Vec::new();
     let mut lines = source.lines();
@@ -130,7 +131,10 @@ fn unit_functions(source: &str) -> Vec<String> {
             }
             continue;
         }
-        let Some(rest) = line.strip_prefix("pub fn ") else {
+        let Some(rest) = line
+            .strip_prefix("pub fn ")
+            .or_else(|| line.strip_prefix("pub async fn "))
+        else {
             continue;
         };
         let name: String = rest
@@ -152,21 +156,50 @@ fn unit_functions(source: &str) -> Vec<String> {
     functions
 }
 
-/// Every `fuzzing` module file of a crate, with its module path.
+/// Every crate in `crates/`.
+fn crates() -> Vec<String> {
+    let mut crates: Vec<String> = fs::read_dir(root().join("crates"))
+        .expect("crates/")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    crates.sort();
+    crates
+}
+
+/// Every `fuzzing` module file of a crate, with its module path, nested directories
+/// included.
 fn modules(krate: &str) -> Vec<(Vec<String>, String)> {
+    fn walk(dir: &Path, at: &[String], found: &mut Vec<(Vec<String>, String)>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.expect("an entry").path();
+            let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+            let mut module = at.to_vec();
+            if path.is_dir() {
+                module.push(stem);
+                walk(&path, &module, found);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                if stem != "mod" {
+                    module.push(stem);
+                }
+                found.push((module, fs::read_to_string(&path).expect("a module")));
+            }
+        }
+    }
     let src = root().join("crates").join(krate).join("src");
     let mut found = Vec::new();
     if let Ok(text) = fs::read_to_string(src.join("fuzzing.rs")) {
         found.push((vec![], text));
     }
-    if let Ok(entries) = fs::read_dir(src.join("fuzzing")) {
-        for entry in entries {
-            let path = entry.expect("an entry").path();
-            let stem = path.file_stem().unwrap().to_string_lossy().to_string();
-            let module = if stem == "mod" { vec![] } else { vec![stem] };
-            found.push((module, fs::read_to_string(&path).expect("a module")));
-        }
-    }
+    walk(&src.join("fuzzing"), &[], &mut found);
     found
 }
 
@@ -234,12 +267,12 @@ fn every_fuzzing_function_has_a_fuzz_target_and_every_target_a_function() {
         }
     }
 
-    let crates: BTreeSet<&str> = targets.iter().map(|t| t.krate.as_str()).collect();
-    for krate in crates {
-        for (module, text) in modules(krate) {
+    // Every crate, so a new crate's `fuzzing` module without a row is caught too.
+    for krate in crates() {
+        for (module, text) in modules(&krate) {
             for function in unit_functions(&text) {
                 let found = Target {
-                    krate: krate.to_string(),
+                    krate: krate.clone(),
                     module: module.clone(),
                     function,
                 };
@@ -279,8 +312,11 @@ pub fn long(
     b: &str,
 ) {
 }
+
+pub async fn later(input: &str) {
+}
 ";
-    assert_eq!(unit_functions(source), ["target", "long"]);
+    assert_eq!(unit_functions(source), ["target", "long", "later"]);
     assert_eq!(
         ticked("`fuzzing::criteria::from_query`, `from_params`"),
         ["fuzzing::criteria::from_query", "from_params"]
