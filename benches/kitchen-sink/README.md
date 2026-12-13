@@ -154,11 +154,11 @@ default, 256 KiB, refuses a 1 MiB attachment).
 | `attach` | `PUT /api/notes/{id}/attachment` of 1 KiB, 64 KiB or 1 MiB, on a random one of the first 100 seeded notes |
 | `download` | `GET /api/notes/{id}/attachment` of one of them, each attached (at the scenario's size) before the clients start |
 
-Each attachment is a fixed byte pattern sent without a `Content-Type`: with one, the
-example stores it as the blob's content type, which `object_store`'s local files cannot
-keep, so `objects-file` would answer 500 to every upload. At most 100 notes have an
-attachment, so a run keeps at most 100 MiB in memory or on disk whatever `--seed-size`
-says. MiB/s is req/s times the size: the payload alone, not headers.
+Each attachment is a fixed byte pattern sent as `Content-Type: application/octet-stream`,
+which the example stores as the blob's content type: S3 and memory keep it, and
+`objects-file` stores the bytes without it, as `file://` keeps no content type. At most
+100 notes have an attachment, so a run keeps at most 100 MiB in memory or on disk
+whatever `--seed-size` says. MiB/s is req/s times the size: the payload alone, not headers.
 
 ## Graph
 
