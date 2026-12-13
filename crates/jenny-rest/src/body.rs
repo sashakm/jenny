@@ -223,11 +223,17 @@ where
             return from_patched(req, state, patched).await.map(Body);
         }
         match declared(req.headers()) {
-            // Exactly what `axum::Json` accepts and rejects, with its reasons as problems.
-            Declared::Json => match axum::Json::<T>::from_request(req, state).await {
-                Ok(axum::Json(value)) => Ok(Body(value)),
-                Err(rejection) => Err(body_problem(rejection.status(), rejection.body_text())),
-            },
+            // The bytes as `axum::Json` reads them, with its reasons as problems, but
+            // without its own `Content-Type` check: `declared` has decided, and the
+            // `mime` parser behind that check refuses what RFC 9110 allows, such as
+            // whitespace before the parameters (#252).
+            Declared::Json => {
+                let bytes = read(req, state).await?;
+                match axum::Json::<T>::from_bytes(&bytes) {
+                    Ok(axum::Json(value)) => Ok(Body(value)),
+                    Err(rejection) => Err(body_problem(rejection.status(), rejection.body_text())),
+                }
+            }
             #[cfg(feature = "protobuf")]
             Declared::Protobuf => {
                 let bytes = read(req, state).await?;

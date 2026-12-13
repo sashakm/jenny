@@ -148,6 +148,28 @@ async fn a_valid_json_body_round_trips() {
 }
 
 #[tokio::test]
+async fn every_json_declaration_of_the_rule_is_read_as_json() {
+    // RFC 9110: `parameters = *( OWS ";" OWS [ parameter ] )`, and `Body`'s rule takes
+    // any `application/…+json`. `Body` decides the encoding once; nothing checks the
+    // header again (#252).
+    for content_type in [
+        "application/json ; charset=utf-8",
+        "application/json\t;charset=utf-8",
+        "application/problem+json ; a=b",
+        "Application/JSON ;",
+        "application/+json",
+    ] {
+        let reply = send(
+            &service(),
+            post("/notes", Some(content_type), r#"{"title":"hi","stars":4}"#),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{content_type}");
+        assert_eq!(reply.json(), json!({"title": "hi", "stars": 4}));
+    }
+}
+
+#[tokio::test]
 async fn a_malformed_json_body_is_rejected_as_a_problem() {
     for body in ["{ not json", r#"{"stars": 1}"#] {
         let reply = send(&service(), post("/notes", Some("application/json"), body)).await;
