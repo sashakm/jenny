@@ -10,7 +10,9 @@ port), so the two adapters' costs can be compared on one binary. The streams sce
 measure the event streams' fan-out: how quickly a write's event reaches 1, 100 or 1000
 subscribers over SSE and WebSocket, and what the subscribers cost the writers. The
 contention scenarios measure single-key contention per store: 1 to 8 writers replacing
-one note.
+one note. The objects scenarios measure attachment upload and download at 1 KiB, 64 KiB
+and 1 MiB on memory, a directory and S3, and the graph scenarios links between notes in
+memory and in Apache AGE.
 
 The harness is a binary of its own and depends on no jenny crate. It builds the example
 in release mode once per feature set, then runs each scenario against a fresh child
@@ -26,21 +28,28 @@ just bench grpc                              # every REST run beside its gRPC tw
 just bench --duration 5s --warmup 1s --seed-size 100 -get
 just bench streams --duration 2s --warmup 1s --subscribers 1,10   # a quick streams check
 just bench contend --duration 5s --warmup 1s --seed-size 10       # one note, 1 to 8 writers
+just bench objects --duration 2s --warmup 1s                      # attachments, every blob store
+just bench graph --duration 2s --warmup 1s --seed-size 50         # links, memory and AGE
 ```
 
-`just bench` starts the backends the selected scenarios need, once (Postgres 18, and
-NATS with JetStream and a token of the run's own, in docker on `127.0.0.1`), stops them
-on exit, and runs `jenny-bench run` with the same arguments. Memory-only scenarios need
-no docker. Without `just`, set `JENNY_BENCH_POSTGRES_URL`, `JENNY_BENCH_NATS_URL` and
-(for the NATS stream source, which needs an authenticated NATS) `JENNY_BENCH_NATS_TOKEN`
-yourself and run `cargo run --release -p jenny-bench -- run …`.
+`just bench` starts the backends the selected scenarios need, once (Postgres 18; NATS
+with JetStream and a token of the run's own; RustFS with a bucket `jenny-bench`, as
+`just test-objects` starts it; Postgres 18 with Apache AGE, the image `just test-age`
+runs; in docker on `127.0.0.1`), stops them on exit, and runs `jenny-bench run` with the
+same arguments. Memory-only scenarios, and `objects-file`, need no docker. Without
+`just`, set `JENNY_BENCH_POSTGRES_URL`, `JENNY_BENCH_NATS_URL` and (for the NATS stream
+source, which needs an authenticated NATS) `JENNY_BENCH_NATS_TOKEN`,
+`JENNY_BENCH_S3_URL` (the endpoint, `http://127.0.0.1:<port>`, of a server with a bucket
+`jenny-bench`, and its credentials in `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_REGION`) and `JENNY_BENCH_AGE_URL` yourself and run
+`cargo run --release -p jenny-bench -- run …`.
 
 | Option | Default | |
 |---|---|---|
 | `--concurrency` | 32 | clients, each on a connection of its own: HTTP/1.1 keep-alive for REST, HTTP/2 (h2c) for gRPC |
 | `--duration` | 20s | the measured window per scenario (`500ms`, `20s`, `1m`) |
 | `--warmup` | 5s | how long the clients run before measuring starts; those samples are discarded |
-| `--seed-size` | 1000 | notes created before each scenario |
+| `--seed-size` | 1000 | notes created before each scenario (the graph scenarios link each to 5 others) |
 | `--writers` | 8 | writers of the streams scenarios, each on a connection of its own |
 | `--subscribers` | `1,100,1000` | subscriber counts of the streams scenarios, a scenario each |
 | `--contenders` | `1,2,4,8` | writer counts of the contention scenarios, a scenario each; they replace `--concurrency` there |
@@ -57,9 +66,10 @@ the Markdown: one table per store, a row per scenario, with requests, req/s, lat
 p50/p90/p99/p99.9/max in µs, and errors by status. A store whose scenarios run over both
 protocols gets a second table beneath: each REST run beside its gRPC twin, with req/s,
 p50, p99 and errors of both and the change from REST to gRPC. The streams stores get a
-table of their own (see [Streams](#streams)). The report is stamped with the
-commit (and whether the tree was dirty), the CPU count, `rustc -V`, the OS, the backend
-images and the parameters. Each service's own output is in `logs/<scenario>.log` beside
+table of their own (see [Streams](#streams)), and the objects stores a size and MiB/s
+column, then a table of MiB/s by store (see [Objects](#objects)). The report is stamped
+with the commit (and whether the tree was dirty), the CPU count, `rustc -V`, the OS, the
+backend images and the parameters. Each service's own output is in `logs/<scenario>.log` beside
 it.
 
 ```sh
@@ -127,6 +137,53 @@ does not retry. So req/s is the note's successful writes per second, and the 409
 against `requests` are the share of attempts refused. The rows of a store, from one
 writer up, say what contention on a single key costs it (#237).
 
+## Objects
+
+`objects-<memory|file|s3>-open-<attach|download>-<1k|64k|1m>`: the example built with
+`objects`, open, its notes in memory and `server.body_limit` raised to 2 MiB (the
+default, 256 KiB, refuses a 1 MiB attachment).
+
+| Store | Attachments in |
+|---|---|
+| `objects-memory` | memory: no `objects.url` |
+| `objects-file` | `file://`, a fresh directory under the system's temporary directory, removed after the scenario |
+| `objects-s3` | `s3://jenny-bench/<scenario's own prefix>` on `just bench`'s RustFS; the prefixes stay until the container goes |
+
+| Workload | Each request |
+|---|---|
+| `attach` | `PUT /api/notes/{id}/attachment` of 1 KiB, 64 KiB or 1 MiB, on a random one of the first 100 seeded notes |
+| `download` | `GET /api/notes/{id}/attachment` of one of them, each attached (at the scenario's size) before the clients start |
+
+Each attachment is a fixed byte pattern sent without a `Content-Type`: with one, the
+example stores it as the blob's content type, which `object_store`'s local files cannot
+keep, so `objects-file` would answer 500 to every upload. At most 100 notes have an
+attachment, so a run keeps at most 100 MiB in memory or on disk whatever `--seed-size`
+says. MiB/s is req/s times the size: the payload alone, not headers.
+
+## Graph
+
+`graph-<memory|age>-open-<link|unlink|links>`: the example built with `graph`, open. On
+`graph-memory` notes and links are in memory; on `graph-age` both are in Postgres with
+Apache AGE, a database per scenario (the links in the graph `notes`, which the service
+creates at startup). Before the clients start, every seeded note is linked to 5 other
+seeded notes at random (fewer when `--seed-size` leaves fewer), over REST: each note's
+first link one at a time, then the rest in parallel. AGE has no uniqueness constraint, so
+concurrent `MERGE`s of one vertex could both create it (and on an empty graph race to
+create its label); after the serial pass every note has exactly one vertex. AGE runs
+without `shared_preload_libraries` (one of `just test-age`'s two modes), so each
+transaction runs `LOAD 'age'` first.
+
+| Workload | Each request |
+|---|---|
+| `link` | `PUT /api/notes/{id}/links/{target}` between two random seeded notes (a `MERGE`; the service reads both notes first) |
+| `unlink` | `DELETE /api/notes/{id}/links/{target}` of a random seeded link |
+| `links` | `GET /api/notes/{id}/links` of a random seeded note: what it links to, and what links to it |
+
+Links that `unlink` has removed stay removed, so as a run goes on more of its deletes
+find nothing to delete (still a 204, and on AGE still the `MATCH`); `link` adds edges to
+the graph it measures. Read them as the cost of the request on a graph of about
+`--seed-size` × 5 links, not of a steady state.
+
 ## Streams
 
 `streams-<bus|nats>-<sse|sse-note|ws>-s<subscribers>`: the example built with `security`,
@@ -191,8 +248,9 @@ can then exceed `expected`.
   and `memory-open-update` is not `memory-grpc-open-rest-update`.
 - Filters are substrings: `memory` and `postgres` also select the `-grpc` stores'
   scenarios, `nats` the `streams-nats` ones, `-s1` also `-s100` and `-s1000`, `-sse`
-  also `-sse-note` (`-sse-s` selects `sse` alone), and a bare `just bench` runs all 98
-  (more than half an hour at the defaults).
+  also `-sse-note` (`-sse-s` selects `sse` alone), `-link` also `-links`, `memory`
+  also `objects-memory` and `graph-memory`, and a bare `just bench` runs all 138
+  (about an hour at the defaults).
 - `just bench`'s NATS requires a token since the streams scenarios, so the `nats-*`
   load scenarios authenticate too: a small difference from reports written before them.
 - Streams: the subscribers, the writers and the service share one host's CPUs. At large

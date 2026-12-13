@@ -25,16 +25,16 @@ pub struct Response {
     pub body: Bytes,
 }
 
-/// A request body and its media type.
+/// A request body and its media type, if it has one.
 pub struct Body {
-    pub content_type: &'static str,
+    pub content_type: Option<&'static str>,
     pub bytes: Bytes,
 }
 
 impl Body {
     pub fn json(value: &serde_json::Value) -> Self {
         Self {
-            content_type: "application/json",
+            content_type: Some("application/json"),
             bytes: Bytes::from(value.to_string()),
         }
     }
@@ -129,9 +129,11 @@ impl Connection {
             request = request.header(IF_MATCH, tag);
         }
         let request = match body {
-            Some(body) => request
-                .header(CONTENT_TYPE, body.content_type)
-                .body(Full::new(body.bytes))?,
+            Some(body) => match body.content_type {
+                Some(media) => request.header(CONTENT_TYPE, media),
+                None => request,
+            }
+            .body(Full::new(body.bytes))?,
             None => request.body(Full::new(Bytes::new()))?,
         };
         let response = sender.send_request(request).await?;

@@ -22,6 +22,10 @@ const READY_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a service may take to stop after SIGTERM before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The bucket `just bench` makes in its S3 server; each scenario writes under a prefix
+/// of its own.
+pub const S3_BUCKET: &str = "jenny-bench";
+
 /// The variable `just bench` passes its NATS's token in.
 pub const NATS_TOKEN_VARIABLE: &str = "JENNY_BENCH_NATS_TOKEN";
 
