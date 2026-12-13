@@ -62,6 +62,9 @@ pub enum Via {
     MachineCertificate,
 }
 
+/// A stored profile: its attributes and its claimed values.
+pub type Stored<'a> = (&'a Map<String, Value>, &'a Map<String, Value>);
+
 /// A principal with `claims` (and, for a signed key, `claimed` values) resolved
 /// through the schema `declared`, with a stored profile or none:
 ///
@@ -78,7 +81,7 @@ pub fn resolve(
     declared: &Value,
     claims: &Map<String, Value>,
     claimed: &Map<String, Value>,
-    profile: Option<(&Map<String, Value>, &Map<String, Value>)>,
+    profile: Option<Stored<'_>>,
     via: Via,
 ) {
     let Ok(schema) = serde_json::from_value::<IdentitySchema>(declared.clone()) else {
@@ -324,10 +327,10 @@ mod tests {
         })
     }
 
-    /// A declared type as configuration writes it: the type's own forms, and garbage.
+    /// A declared type as configuration writes it: mostly the type's own forms, and garbage.
     fn declared_type() -> impl Strategy<Value = Value> {
         prop_oneof![
-            5 => prop::sample::select(vec![
+            10 => prop::sample::select(vec![
                 json!("string"),
                 json!("long"),
                 json!("bool"),
@@ -338,13 +341,29 @@ mod tests {
                 json!({ "record": { "lat": "long", "name": "string" } }),
                 json!({ "entity": "Team" }),
             ]),
-            1 => prop::sample::select(vec![
-                json!({ "record": { "9x": "long" } }),
-                json!({ "entity": "1Team" }),
-                json!("float"),
-                json!(7),
-            ]),
+            1 => prop::sample::select(GARBAGE.to_vec()).prop_map(|text| {
+                serde_json::from_str(text).expect("JSON")
+            }),
         ]
+    }
+
+    /// Declared types no schema accepts.
+    const GARBAGE: [&str; 4] = [
+        r#"{ "record": { "9x": "long" } }"#,
+        r#"{ "entity": "1Team" }"#,
+        r#""float""#,
+        "7",
+    ];
+
+    /// Whether an attribute of `declared` has a type from [`GARBAGE`].
+    fn has_garbage(declared: &Value) -> bool {
+        declared.as_object().is_some_and(|attributes| {
+            attributes.values().any(|attribute| {
+                GARBAGE.iter().any(|text| {
+                    serde_json::from_str::<Value>(text).ok().as_ref() == attribute.get("type")
+                })
+            })
+        })
     }
 
     fn path() -> impl Strategy<Value = String> {
@@ -439,6 +458,12 @@ mod tests {
             profile in prop::option::of((claims(), claims())),
             via in via(),
         ) {
+            if has_garbage(&declared) {
+                prop_assert!(
+                    serde_json::from_value::<IdentitySchema>(declared.clone()).is_err(),
+                    "a schema with an unknown type loaded: {declared}"
+                );
+            }
             resolve(&declared, &claims, &claimed, profile.as_ref().map(|(a, c)| (a, c)), via);
         }
     }

@@ -6,11 +6,18 @@
 //! name exact ids, written with every character escaped, and the request must reach
 //! exactly them.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use jenny_core::domain::policy_link::{Grantee, PolicyLink, PolicyLinkId};
+use jenny_core::domain::scope::{Member, Membership, Scope, ScopeId};
 use jenny_core::domain::{AuthorizationError, Principal, PrincipalKind};
+use jenny_core::memory::Memory;
 use jenny_core::port::outbound::{AccessRequest, Authorizer, Resource};
+use jenny_core::port::{Store, StorePolicyLinks, StoreScopes};
 
 use super::block_on;
-use crate::authorization::CedarAuthorizer;
+use crate::authorization::{CedarAuthorizer, ScopeSettings};
 
 /// One request against policies that name exact ids.
 #[derive(Clone, Debug)]
@@ -54,7 +61,9 @@ pub struct Request {
 ///
 /// - never a panic, and never anything but allowed or [`Denied`](AuthorizationError::Denied)
 ///   (403): nothing here is unavailable;
-/// - a namespace or resource kind Cedar cannot name is denied, never allowed;
+/// - a namespace or resource kind Cedar cannot name is denied, never allowed; a
+///   resource that is its own parent (two entities of one uid) may be denied, and is
+///   allowed only as below;
 /// - otherwise allowed exactly when a policy names the request: the principal's kind
 ///   picks its entity type whatever its id (a user whose id is `System::"x"` is a
 ///   `User`), and ids, roles and parents are compared exactly as given, never
@@ -121,6 +130,7 @@ pub fn authorize(request: &Request) {
     let valid = valid_namespace && is_type_path(&qualify(&request.resource_kind));
     let doc = qualify(&request.resource_kind) == qualify("Doc")
         && request.resource == request.granted_resource;
+    let kind_is = |kind: &str| qualify(&request.resource_kind) == qualify(kind);
     let named = request.principal == request.granted;
     let roles = principal.roles();
     let expected = valid
@@ -132,15 +142,244 @@ pub fn authorize(request: &Request) {
             "ROLE" => {
                 request.kind != PrincipalKind::System && roles.contains(&request.granted_role)
             }
-            "LIST" => request.adapter == request.granted_adapter,
-            "SCOPED" => request.scope.as_ref() == Some(&request.granted_scope),
+            // `in` is reflexive: an `Adapter` or `Scope` resource is in itself.
+            "LIST" => {
+                request.adapter == request.granted_adapter
+                    || (kind_is("Adapter") && request.resource == request.granted_adapter)
+            }
+            "SCOPED" => {
+                request.scope.as_ref() == Some(&request.granted_scope)
+                    || (kind_is("Scope") && request.resource == request.granted_scope)
+            }
             _ => false,
         };
+    // A resource that is also its own parent gives Cedar two entities of one uid: a
+    // request it cannot evaluate, which may only be denied.
+    let twice = (kind_is("Adapter") && request.resource == request.adapter)
+        || (kind_is("Scope") && request.scope.as_ref() == Some(&request.resource));
     match decision {
         Ok(()) => assert!(expected, "allowed: {request:?}"),
-        Err(AuthorizationError::Denied(_)) => assert!(!expected, "denied: {request:?}"),
+        Err(AuthorizationError::Denied(_)) => {
+            assert!(!expected || twice, "denied: {request:?}")
+        }
         Err(error) => panic!("neither allowed nor denied: {error:?}"),
     }
+}
+
+/// The stored scopes of [`scoped`]: `acme` ⊃ `sales` ⊃ `emea`, `emea` in `partners`
+/// too, `sales_` in `sales`, and `Sales`, a root of its own.
+pub const SCOPES: [(&str, &[&str]); 6] = [
+    ("acme", &[]),
+    ("partners", &[]),
+    ("Sales", &[]),
+    ("sales", &["acme"]),
+    ("sales_", &["sales"]),
+    ("emea", &["sales", "partners"]),
+];
+
+/// A request against stored scopes, memberships and a policy link.
+#[derive(Clone, Debug)]
+pub struct Scoped {
+    pub kind: PrincipalKind,
+    /// The principal's id. A system principal's is `<service>/<component>`.
+    pub principal: String,
+    /// Stored memberships: a member's kind and id, and a stored scope.
+    pub memberships: Vec<(PrincipalKind, String, String)>,
+    /// A link of the `reader` template, if any.
+    pub link: Option<Link>,
+    /// The scopes with `open_grants`.
+    pub open: Vec<String>,
+    /// The resource's `Scope` parents, stored or not, valid scope ids or not.
+    pub parents: Vec<String>,
+    /// The scope the static policies name.
+    pub granted: String,
+    pub action: String,
+}
+
+/// A policy link: its scope, its resource scope, and the grantee.
+#[derive(Clone, Debug)]
+pub struct Link {
+    pub scope: String,
+    pub resource: String,
+    pub grantee: Granted,
+}
+
+#[derive(Clone, Debug)]
+pub enum Granted {
+    Member(PrincipalKind, String),
+    Scope(String),
+}
+
+/// `case` evaluated by an authorizer over [`SCOPES`] (`with_scopes`), the memberships
+/// and the link (`with_policy_links`), with these policies:
+///
+/// ```cedar
+/// permit (principal in Scope::"<granted>", action == Action::"MEMBER", resource);
+/// permit (principal, action == Action::"WITHIN", resource in Scope::"<granted>");
+/// @delegable permit (principal in ?principal, action == Action::"LINKED", resource in ?resource);
+/// ```
+///
+/// - never a panic, and never anything but allowed or denied;
+/// - the principal is in a scope exactly when a membership of its kind and id, never
+///   another kind's or a near id's, is in that scope or one nested in it;
+/// - a resource is in a scope exactly when a parent is that scope or a stored scope
+///   nested in it, ids compared exactly;
+/// - the link grants exactly by the rules `authorization`'s documentation gives
+///   (its scope stored, its resource scope that scope or nested in it, its grantee a
+///   member of the scope or nested in it unless the scope has `open_grants`), and only
+///   to its grantee, by kind and id, or the members of its grantee scope.
+pub fn scoped(case: &Scoped) {
+    let parents: BTreeMap<&str, &[&str]> = SCOPES.into_iter().collect();
+    let ancestors = |scope: &str| {
+        let mut seen = BTreeSet::new();
+        let mut next = vec![scope.to_string()];
+        while let Some(scope) = next.pop() {
+            if let Some(up) = parents.get(scope.as_str()) {
+                next.extend(up.iter().map(|s| s.to_string()));
+                seen.insert(scope);
+            }
+        }
+        seen
+    };
+    let member = |kind: PrincipalKind, id: &str| Member::of(&principal(kind, id));
+    let mut members: BTreeMap<Member, Vec<&str>> = BTreeMap::new();
+    for (kind, id, scope) in &case.memberships {
+        if !id.is_empty() {
+            members.entry(member(*kind, id)).or_default().push(scope);
+        }
+    }
+    let within = |member: &Member, scope: &str| {
+        members
+            .get(member)
+            .is_some_and(|direct| direct.iter().any(|d| ancestors(d).contains(scope)))
+    };
+
+    let policies = format!(
+        r#"@id("member") permit (principal in Scope::"{g}", action == Action::"MEMBER", resource);
+@id("within") permit (principal, action == Action::"WITHIN", resource in Scope::"{g}");
+@id("reader") @delegable permit (principal in ?principal, action == Action::"LINKED", resource in ?resource);
+"#,
+        g = escaped(&case.granted),
+    );
+    let principal = principal(case.kind, &case.principal);
+    let link = case.link.as_ref().and_then(|link| {
+        let grantee = match &link.grantee {
+            Granted::Member(_, id) if id.is_empty() => return None,
+            Granted::Member(kind, id) => Grantee::Member(member(*kind, id)),
+            Granted::Scope(scope) => Grantee::Scope(scope_id(scope)),
+        };
+        Some((link, grantee))
+    });
+    let decision = block_on(async {
+        let scopes = Arc::new(StoreScopes::new(
+            Memory::<Scope>::new(),
+            Memory::<Membership>::new(),
+        ));
+        for (id, up) in SCOPES {
+            let scope = up
+                .iter()
+                .fold(Scope::new(scope_id(id)), |scope, up| {
+                    scope.with_parent(scope_id(up))
+                })
+                .with_open_grants(case.open.iter().any(|open| open == id));
+            Store::<Scope>::insert(scopes.as_ref(), scope)
+                .await
+                .expect("a scope is stored");
+        }
+        for (member, direct) in &members {
+            let mut membership = Membership::new(member.clone());
+            for scope in direct {
+                membership.join(scope_id(scope));
+            }
+            Store::<Membership>::insert(scopes.as_ref(), membership)
+                .await
+                .expect("a membership is stored");
+        }
+        let links = Arc::new(StorePolicyLinks::new(Memory::<PolicyLink>::new()));
+        if let Some((link, grantee)) = &link {
+            let link = PolicyLink::new(
+                PolicyLinkId::new("link-1").expect("a link id"),
+                "reader",
+                scope_id(&link.scope),
+                scope_id(&link.resource),
+                Some(grantee.clone()),
+                Member::user("delegate"),
+            )
+            .expect("a link");
+            Store::<PolicyLink>::insert(links.as_ref(), link)
+                .await
+                .expect("a link is stored");
+        }
+        let authorizer = CedarAuthorizer::new(&policies)
+            .expect("the policies parse")
+            .with_scopes(scopes, ScopeSettings::default())
+            .expect("scopes attach")
+            .with_policy_links(links)
+            .expect("links attach");
+        authorizer.refresh_scopes().await.expect("the scopes load");
+        let resource = case
+            .parents
+            .iter()
+            .fold(Resource::new("Doc", "d"), |resource, scope| {
+                resource.within(Resource::new("Scope", scope))
+            });
+        authorizer
+            .authorize(&principal, &AccessRequest::new(&case.action, resource))
+            .await
+    });
+
+    let me = Member::of(&principal);
+    let principal_in = |scope: &str| within(&me, scope);
+    let resource_in = |scope: &str| {
+        case.parents
+            .iter()
+            .any(|parent| parent == scope || ancestors(parent).contains(scope))
+    };
+    let linked = link.as_ref().is_some_and(|(link, grantee)| {
+        let open = case.open.contains(&link.scope);
+        let applies = parents.contains_key(link.scope.as_str())
+            && ancestors(&link.resource).contains(link.scope.as_str())
+            && match grantee {
+                Grantee::Member(member) => open || within(member, &link.scope),
+                Grantee::Scope(scope) => {
+                    open || ancestors(scope.as_str()).contains(link.scope.as_str())
+                }
+            };
+        let grants = match grantee {
+            Grantee::Member(member) => *member == me,
+            Grantee::Scope(scope) => principal_in(scope.as_str()),
+        };
+        applies && grants && resource_in(&link.resource)
+    });
+    let expected = match case.action.as_str() {
+        "MEMBER" => principal_in(&case.granted),
+        "WITHIN" => resource_in(&case.granted),
+        "LINKED" => linked,
+        _ => false,
+    };
+    match decision {
+        Ok(()) => assert!(expected, "allowed: {case:?}"),
+        Err(AuthorizationError::Denied(_)) => assert!(!expected, "denied: {case:?}"),
+        Err(error) => panic!("neither allowed nor denied: {error:?}"),
+    }
+}
+
+/// The principal of `kind` and `id`; a system principal's id is split at its first `/`.
+fn principal(kind: PrincipalKind, id: &str) -> Principal {
+    match kind {
+        PrincipalKind::User => Principal::builder(id).build(),
+        PrincipalKind::Certificate => Principal::builder(id).build_certificate(),
+        PrincipalKind::System => {
+            let (service, component) = id
+                .split_once('/')
+                .expect("a system principal's id has a `/`");
+            Principal::system(service, component)
+        }
+    }
+}
+
+fn scope_id(id: &str) -> ScopeId {
+    ScopeId::new(id).expect("a valid scope id")
 }
 
 /// `text` as the body of a Cedar string literal: every character but ASCII letters
@@ -298,7 +537,12 @@ mod tests {
                         principal,
                         prop::collection::vec(prop_oneof![near(granted_role), Just(role)], 0..3),
                         Just(resource_kind),
-                        near(granted_resource),
+                        // An `Adapter` or `Scope` resource may be the granted one itself.
+                        prop_oneof![
+                            3 => near(granted_resource),
+                            1 => near(granted_adapter.clone()),
+                            1 => near(granted_scope.clone()),
+                        ],
                         near(granted_adapter.clone()),
                         Just((granted_adapter, granted_scope.clone(), action)),
                         prop::option::of(near(granted_scope))
@@ -335,8 +579,107 @@ mod tests {
             )
     }
 
+    /// A stored scope, or the valid id of none.
+    fn stored() -> impl Strategy<Value = String> {
+        prop::sample::select(vec![
+            "acme", "partners", "Sales", "sales", "sales_", "emea", "ghost",
+        ])
+        .prop_map(str::to_string)
+    }
+
+    /// A stored scope, one near it, or any string as a resource's scope parent.
+    fn parent() -> impl Strategy<Value = String> {
+        prop_oneof![
+            4 => stored(),
+            2 => stored().prop_flat_map(near),
+            1 => prop::sample::select(vec!["", "a b", ".sales", "sales.", "acme\"", "*"])
+                .prop_map(str::to_string),
+            1 => any::<String>(),
+        ]
+    }
+
+    fn scoped_case() -> impl Strategy<Value = Scoped> {
+        // A system principal's id is `<service>/<component>`, neither empty.
+        let system = |kind: PrincipalKind, id: String| match (kind, id.split_once('/')) {
+            (PrincipalKind::System, Some((service, component)))
+                if !service.is_empty() && !component.is_empty() =>
+            {
+                id
+            }
+            (PrincipalKind::System, _) => format!("svc/c{id}"),
+            _ => id,
+        };
+        (id(), kind())
+            .prop_flat_map(move |(base, kind)| {
+                let me = (kind, system(kind, base.clone()));
+                // The principal itself, or a member of the same id and another kind, or
+                // a near id.
+                let person = move || {
+                    prop_oneof![
+                        2 => Just(me.clone()),
+                        1 => (super::tests::kind(), near(base.clone()))
+                            .prop_map(move |(kind, id)| (kind, system(kind, id))),
+                    ]
+                    .boxed()
+                };
+                (
+                    person(),
+                    prop::collection::vec(
+                        (person(), stored().prop_filter("stored", |s| s != "ghost")),
+                        0..4,
+                    ),
+                    prop::option::of((
+                        prop_oneof![
+                            3 => prop::sample::select(vec![
+                                ("acme", "acme"),
+                                ("acme", "sales"),
+                                ("acme", "emea"),
+                                ("sales", "emea"),
+                                ("partners", "emea"),
+                                ("sales", "sales_"),
+                            ])
+                            .prop_map(|(s, r)| (s.to_string(), r.to_string())),
+                            1 => (stored(), stored()),
+                        ],
+                        prop_oneof![
+                            3 => person().prop_map(|(kind, id)| Granted::Member(kind, id)),
+                            1 => stored().prop_map(Granted::Scope),
+                        ],
+                    )),
+                    prop::collection::vec(stored(), 0..3),
+                    prop::collection::vec(parent(), 0..3),
+                    stored(),
+                    prop::sample::select(vec!["MEMBER", "WITHIN", "LINKED", "LINKED", "member"]),
+                )
+            })
+            .prop_map(
+                |((kind, principal), memberships, link, open, parents, granted, action)| Scoped {
+                    kind,
+                    principal,
+                    memberships: memberships
+                        .into_iter()
+                        .map(|((kind, id), scope)| (kind, id, scope))
+                        .collect(),
+                    link: link.map(|((scope, resource), grantee)| Link {
+                        scope,
+                        resource,
+                        grantee,
+                    }),
+                    open,
+                    parents,
+                    granted,
+                    action: action.to_string(),
+                },
+            )
+    }
+
     proptest! {
         #![proptest_config(crate::fuzzing::config(256))]
+
+        #[test]
+        fn scopes_memberships_and_links_reach_exactly_whom_they_name(case in scoped_case()) {
+            scoped(&case);
+        }
 
         #[test]
         fn a_request_reaches_exactly_the_ids_it_names(request in request()) {

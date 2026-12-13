@@ -64,9 +64,29 @@ pub struct Leaf {
     pub not_after_years: i32,
     /// Issued by the listed users' CA rather than the machines' one.
     pub by_users_ca: bool,
+    /// Its extended key usages: none at all when empty.
+    pub usages: Vec<ExtendedKeyUsagePurpose>,
+    /// Its basic constraints: none, `CA:FALSE`, or `CA:TRUE`.
+    pub basic: Basic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Basic {
+    Absent,
+    NotCa,
+    Ca,
 }
 
 impl Leaf {
+    /// Whether webpki takes it as an end entity for client authentication, by its
+    /// documented rules: no `CA:TRUE`, and no extended key usage, or one that lists
+    /// `clientAuth`.
+    fn for_clients(&self) -> bool {
+        self.basic != Basic::Ca
+            && (self.usages.is_empty()
+                || self.usages.contains(&ExtendedKeyUsagePurpose::ClientAuth))
+    }
+
     /// The years its validity starts and ends in, on 1 January, around this one.
     fn years(&self) -> (i32, i32) {
         let year = 1970 + (now() / 31_557_600) as i32;
@@ -124,7 +144,12 @@ pub fn issue(leaf: &Leaf) -> Option<Vec<u8>> {
     }
     params.subject_alt_names = sans;
     params.serial_number = Some(SerialNumber::from_slice(&leaf.serial));
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    params.extended_key_usages = leaf.usages.clone();
+    params.is_ca = match leaf.basic {
+        Basic::Absent => IsCa::NoCa,
+        Basic::NotCa => IsCa::ExplicitNoCa,
+        Basic::Ca => IsCa::Ca(BasicConstraints::Unconstrained),
+    };
     let (from, to) = leaf.years();
     params.not_before = rcgen::date_time_ymd(from, 1, 1);
     params.not_after = rcgen::date_time_ymd(to, 1, 1);
@@ -148,9 +173,10 @@ pub fn issue(leaf: &Leaf) -> Option<Vec<u8>> {
 ///
 /// - never a panic;
 /// - a certificate outside its validity period is refused as expired;
-/// - one that verifies against the users' CA is the user the resolver names, or
-///   refused: never a machine certificate. One that does not is never a user, and the
-///   resolver is never asked about it;
+/// - one that verifies against the users' CA for client authentication (its extensions
+///   allow it) is the user the resolver names, or refused: never a machine certificate.
+///   One that does not, whoever issued it, is never a user, and the resolver is never
+///   asked about it;
 /// - a machine certificate's id is the value `field` names, by its documentation (the
 ///   first URI SAN, else the common name, for the default), or it is refused: never
 ///   another field;
@@ -210,15 +236,16 @@ pub fn certificate(
         assert!(!asked);
         return;
     }
-    if leaf.by_users_ca {
+    if leaf.by_users_ca && leaf.for_clients() {
         assert!(asked, "the users' CA's certificate was not resolved");
-        match (&leaf.common_name, &result) {
-            (Some(cn), Ok(principal)) if cn.starts_with('p') => {
+        let named = leaf.common_name.as_deref().filter(|cn| cn.starts_with('p'));
+        match (named, &result) {
+            (Some(cn), Ok(principal)) => {
                 assert_eq!(principal.kind(), PrincipalKind::User);
                 assert_eq!(principal.id(), format!("person-{cn}"));
             }
-            (_, Err(CertificateError::NoUser)) => {}
-            (_, other) => panic!("a user's certificate that is no one's: {other:?}"),
+            (None, Err(CertificateError::NoUser)) => {}
+            (named, other) => panic!("the user {named:?} resolved to {other:?}"),
         }
     } else {
         assert!(!asked, "a machine's certificate was resolved as a user's");
@@ -335,9 +362,19 @@ mod tests {
                 .prop_map(|(first, rest)| [vec![first], rest].concat()),
             validity,
             any::<bool>(),
+            extensions(),
         )
             .prop_map(
-                |(common_name, uris, dns, emails, serial, (nb, na), by_users_ca)| Leaf {
+                |(
+                    common_name,
+                    uris,
+                    dns,
+                    emails,
+                    serial,
+                    (nb, na),
+                    by_users_ca,
+                    (usages, basic),
+                )| Leaf {
                     common_name,
                     uris,
                     dns,
@@ -346,8 +383,29 @@ mod tests {
                     not_before_years: nb,
                     not_after_years: na,
                     by_users_ca,
+                    usages,
+                    basic,
                 },
             )
+    }
+
+    /// Mostly a client certificate's extensions, else others a leaf may carry.
+    fn extensions() -> impl Strategy<Value = (Vec<ExtendedKeyUsagePurpose>, Basic)> {
+        use ExtendedKeyUsagePurpose::*;
+        let usages = prop_oneof![
+            6 => Just(vec![ClientAuth]),
+            1 => Just(vec![]),
+            1 => Just(vec![ServerAuth]),
+            1 => Just(vec![ServerAuth, ClientAuth]),
+            1 => Just(vec![CodeSigning, EmailProtection]),
+            1 => Just(vec![Any]),
+        ];
+        let basic = prop_oneof![
+            6 => Just(Basic::Absent),
+            1 => Just(Basic::NotCa),
+            1 => Just(Basic::Ca),
+        ];
+        (usages, basic)
     }
 
     fn proxy() -> impl Strategy<Value = Option<IpAddr>> {
@@ -404,6 +462,8 @@ mod tests {
             not_before_years: -1,
             not_after_years: 1,
             by_users_ca,
+            usages: vec![ExtendedKeyUsagePurpose::ClientAuth],
+            basic: Basic::Absent,
         };
         for leaf in [
             leaf(
@@ -415,6 +475,22 @@ mod tests {
             leaf(None, &[], false),
             leaf(Some("pat"), &[], true),
             leaf(Some("quinn"), &[], true),
+            Leaf {
+                usages: vec![ExtendedKeyUsagePurpose::ServerAuth],
+                ..leaf(Some("pat"), &[], true)
+            },
+            Leaf {
+                basic: Basic::Ca,
+                ..leaf(
+                    Some("pat"),
+                    &["spiffe://cluster.local/ns/shop/sa/pat"],
+                    true,
+                )
+            },
+            Leaf {
+                usages: vec![],
+                ..leaf(Some("pat"), &[], true)
+            },
         ] {
             let der = issue(&leaf).unwrap();
             for field in [

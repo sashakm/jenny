@@ -235,10 +235,14 @@ pub fn is_signed(text: &str) {
         looks_signed(text),
         "`{text}` classified wrong"
     );
-    if looks_signed(text) {
-        for family in Family::ALL {
-            assert!(service(family).verify(text).is_err(), "`{text}` verified");
-        }
+    // Text that is not a minted key verifies nowhere, whatever its header says.
+    for family in Family::ALL {
+        let keys = service(family);
+        assert!(keys.verify(text).is_err(), "`{text}` verified");
+        assert!(
+            keys.verify_ignoring_revocation(text).is_err(),
+            "`{text}` verified ignoring revocation"
+        );
     }
 }
 
