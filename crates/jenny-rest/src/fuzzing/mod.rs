@@ -7,6 +7,7 @@
 //! target is a plain synchronous function. The table of every target is ADR-036's.
 
 pub mod body;
+pub mod patch;
 #[cfg(feature = "streams")]
 pub mod resumption;
 
