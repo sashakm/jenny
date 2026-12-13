@@ -85,6 +85,33 @@ so an operation that changes nothing does not count. `jenny_rest::Body` (`jenny_
 request is refused with `422` before the handler runs: "`/archived` cannot be changed
 through this resource".
 
+The ignored fields are collected from the representation *before* the patch as well as
+after it, by deserialising the `GET`'s representation into the same type (#250). A
+field the patch removed is no longer in the body the `PUT` reads, so only the
+representation before names it: removing `/archived` is `422` as replacing it is. A
+changed path that contains an ignored field, including the root `""`, is refused the
+same way, so a patch may replace an object wholesale only where the `PUT` reads every
+field it had. That holds even where the `PUT` would carry the change out: setting an
+`Option` object that holds an ignored field to `null`, or removing an array element
+that holds one (an item's `id`), is `422` too, since the client cannot tell which part
+of what it removed was dropped. The check is still decided from the diff's paths, not
+the operations.
+
+Its limit: the representation before the patch is deserialised only to see what it
+ignores, and one the `PUT` type cannot read (a field of the wrong type, which the patch
+may be fixing) reports the ignored fields only up to the first error. Keys visited
+after it are not seen there, so a patch that removes one is not refused. That needs a
+`GET` that already disagrees with its own `PUT`, against the first convention below.
+
+The root is the one place where the shape matters on its own. serde's derived
+`Deserialize` reads a struct from an array of its fields in order, which has no keys to
+compare with the changed paths, so a patch that turns the document into another kind of
+JSON value (an object into an array, a scalar or `null`) is `422` before the `PUT` is
+called, even when the `PUT` ignores nothing. That includes a `GET` answering `null`
+for a singleton not yet set: it cannot be patched into an object, and is created with
+a `PUT`. Below the root, an object replaced by an array is refused only where that
+object held an ignored field; elsewhere the `PUT` reads every field it had.
+
 The `PUT` body type is the allowlist: what it takes may be patched, and nothing else
 can be. That follows ADR-010's rule for client-supplied paths, and it costs nothing per
 resource. It needs two conventions, which the example and the scaffold follow:

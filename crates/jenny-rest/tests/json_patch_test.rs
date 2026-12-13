@@ -240,6 +240,283 @@ async fn a_patch_to_a_field_the_put_ignores_is_refused_rather_than_dropped() {
     assert_eq!(note.version().get(), 1, "nothing was written");
 }
 
+// #250: the three rows of the issue's table, one test each.
+
+#[tokio::test]
+async fn replacing_a_field_the_put_ignores_is_unprocessable() {
+    let (router, notes) = service(true).await;
+    let reply = patch_with(
+        &router,
+        json!([{ "op": "replace", "path": "/archived", "value": true }]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(reply.body["detail"].as_str().unwrap().contains("/archived"));
+    assert_eq!(notes.load(&1).await.unwrap().version().get(), 1);
+}
+
+#[tokio::test]
+async fn removing_a_field_the_put_ignores_is_unprocessable() {
+    let (router, notes) = service(true).await;
+    let reply = patch_with(&router, json!([{ "op": "remove", "path": "/archived" }])).await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body["detail"].as_str().unwrap().contains("/archived"),
+        "{}",
+        reply.body["detail"]
+    );
+    assert_eq!(notes.load(&1).await.unwrap().version().get(), 1);
+    assert_eq!(get(&router).await.body["archived"], false);
+}
+
+#[tokio::test]
+async fn replacing_the_document_with_an_array_is_unprocessable() {
+    let (router, notes) = service(true).await;
+    let reply = patch_with(
+        &router,
+        json!([{ "op": "replace", "path": "", "value": ["milk"] }]),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply.body["detail"].as_str().unwrap().contains("an array"),
+        "{}",
+        reply.body["detail"]
+    );
+    assert_eq!(notes.load(&1).await.unwrap().version().get(), 1);
+}
+
+#[tokio::test]
+async fn replacing_the_document_with_an_object_lacking_an_ignored_field_is_unprocessable() {
+    let (router, notes) = service(true).await;
+    // Every field `PUT` reads, but without `id` and `archived`: a removal of both.
+    let reply = patch_with(
+        &router,
+        json!([{ "op": "replace", "path": "", "value": { "title": "Groceries", "tags": [] } }]),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        reply.body
+    );
+    let detail = reply.body["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("/id") || detail.contains("/archived"),
+        "{detail}"
+    );
+    assert_eq!(notes.load(&1).await.unwrap().version().get(), 1);
+}
+
+/// A resource with a nested object whose `PUT` ignores one of its fields: replacing or
+/// nulling that object is a change to the ignored field inside it (#250).
+mod nested {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Clone, Serialize, prost::Message)]
+    struct AuthorShown {
+        #[prost(string, tag = "1")]
+        name: String,
+        #[prost(string, tag = "2")]
+        email: String,
+    }
+
+    #[derive(Serialize, prost::Message)]
+    struct Shown {
+        #[prost(string, tag = "1")]
+        title: String,
+        #[prost(message, optional, tag = "2")]
+        author: Option<AuthorShown>,
+    }
+
+    #[derive(Deserialize, prost::Message)]
+    struct Author {
+        #[prost(string, tag = "1")]
+        name: String,
+    }
+
+    /// Takes the author's name, and ignores the `email` the `GET` shows.
+    #[derive(Deserialize, prost::Message)]
+    struct Taken {
+        #[prost(string, tag = "1")]
+        title: String,
+        #[prost(message, optional, tag = "2")]
+        author: Option<Author>,
+    }
+
+    type Doc = Arc<Mutex<(String, Option<AuthorShown>)>>;
+
+    async fn fetch(State(doc): State<Doc>) -> RestBody<Shown> {
+        let (title, author) = doc.lock().unwrap().clone();
+        RestBody(Shown { title, author })
+    }
+
+    async fn replace(State(doc): State<Doc>, RestBody(taken): RestBody<Taken>) -> StatusCode {
+        let mut doc = doc.lock().unwrap();
+        let email = doc.1.as_ref().map(|a| a.email.clone()).unwrap_or_default();
+        *doc = (
+            taken.title,
+            taken.author.map(|a| AuthorShown {
+                name: a.name,
+                email,
+            }),
+        );
+        StatusCode::NO_CONTENT
+    }
+
+    fn service() -> (Router, Doc) {
+        let doc: Doc = Arc::new(Mutex::new((
+            "Shopping".into(),
+            Some(AuthorShown {
+                name: "Ada".into(),
+                email: "ada@example.com".into(),
+            }),
+        )));
+        let routes = Routes::new("notes")
+            .get("/notes/{id}", fetch)
+            .put("/notes/{id}", replace)
+            .with_state(doc.clone());
+        let router = RestAdapter::new("my-notes")
+            .unwrap()
+            .accept_json_patch()
+            .unwrap()
+            .mount(routes)
+            .unwrap()
+            .into_router();
+        (router, doc)
+    }
+
+    #[tokio::test]
+    async fn a_field_beside_the_ignored_one_patches() {
+        let (router, doc) = service();
+        let reply = patch_with(
+            &router,
+            json!([{ "op": "replace", "path": "/author/name", "value": "Grace" }]),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+        assert_eq!(doc.lock().unwrap().1.as_ref().unwrap().name, "Grace");
+    }
+
+    #[tokio::test]
+    async fn an_object_holding_an_ignored_field_cannot_be_nulled_removed_or_reshaped() {
+        let (router, doc) = service();
+        for operation in [
+            json!({ "op": "replace", "path": "/author", "value": null }),
+            json!({ "op": "remove", "path": "/author" }),
+            json!({ "op": "remove", "path": "/author/email" }),
+            json!({ "op": "replace", "path": "/author", "value": ["Grace"] }),
+            json!({ "op": "replace", "path": "/author", "value": { "name": "Grace" } }),
+        ] {
+            let reply = patch_with(&router, json!([operation])).await;
+            assert_eq!(
+                reply.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{operation}: {}",
+                reply.body
+            );
+            assert!(
+                reply.body["detail"].as_str().unwrap().contains("/author"),
+                "{operation}: {}",
+                reply.body["detail"]
+            );
+        }
+        assert_eq!(doc.lock().unwrap().1.as_ref().unwrap().name, "Ada");
+    }
+}
+
+/// A resource whose `PUT` reads everything its `GET` returns: nothing is ignored, on
+/// either side of a patch.
+mod whole {
+    use super::*;
+
+    #[derive(Serialize, prost::Message)]
+    struct Shown {
+        #[prost(string, tag = "1")]
+        title: String,
+        #[prost(string, repeated, tag = "2")]
+        tags: Vec<String>,
+    }
+
+    async fn fetch(
+        State(notes): State<Notes>,
+        Path(id): Path<u32>,
+    ) -> ApiResult<Versioned<RestBody<Shown>>> {
+        let note = notes.load(&id).await?;
+        Ok(Versioned::new(
+            note.version(),
+            RestBody(Shown {
+                title: note.title.clone(),
+                tags: note.tags.clone(),
+            }),
+        ))
+    }
+
+    async fn service() -> (Router, Notes) {
+        let (_, notes) = super::service(false).await;
+        let routes = Routes::new("notes")
+            .get("/notes/{id}", fetch)
+            .put("/notes/{id}", replace)
+            .with_state(notes.clone());
+        let router = RestAdapter::new("my-notes")
+            .unwrap()
+            .accept_json_patch()
+            .unwrap()
+            .mount(routes)
+            .unwrap()
+            .into_router();
+        (router, notes)
+    }
+
+    #[tokio::test]
+    async fn a_put_that_reads_the_whole_representation_patches_freely() {
+        let (router, notes) = service().await;
+
+        let reply = patch_with(&router, json!([{ "op": "remove", "path": "/tags" }])).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+        assert!(notes.load(&1).await.unwrap().tags.is_empty());
+
+        let reply = patch_with(
+            &router,
+            json!([{ "op": "replace", "path": "", "value": { "title": "Groceries", "tags": ["x"] } }]),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.body);
+        let note = notes.load(&1).await.unwrap();
+        assert_eq!(
+            (note.title.as_str(), note.tags.as_slice()),
+            ("Groceries", &["x".to_string()][..])
+        );
+    }
+
+    #[tokio::test]
+    async fn its_document_still_cannot_become_an_array_or_a_scalar() {
+        let (router, notes) = service().await;
+        for value in [json!(["Groceries", ["x"]]), json!("Groceries"), json!(null)] {
+            let reply = patch_with(
+                &router,
+                json!([{ "op": "replace", "path": "", "value": value }]),
+            )
+            .await;
+            assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{value}");
+        }
+        assert_eq!(notes.load(&1).await.unwrap().version().get(), 1);
+    }
+}
+
 #[tokio::test]
 async fn a_patch_that_cannot_apply_is_unprocessable_and_a_failed_test_is_a_conflict() {
     let (router, _) = service(true).await;

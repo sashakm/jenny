@@ -272,6 +272,9 @@ async fn read<S: Send + Sync>(req: Request, state: &S) -> Result<Bytes, Problem>
 /// representation, which may carry fields this type does not take. Those are ignored as
 /// usual — unless the patch is what changed them, which would otherwise succeed without
 /// effect.
+///
+/// The ignored fields are collected from the representation before the patch as well as
+/// after it: a field the patch removed is only in the one before.
 async fn from_patched<T, S>(req: Request, state: &S, patched: PatchedPaths) -> Result<T, Problem>
 where
     T: DeserializeOwned,
@@ -281,6 +284,14 @@ where
     patched.mark_checked();
 
     let mut ignored = Vec::new();
+    // The value is not wanted, only what it ignored, so `T` is built twice per patch
+    // (a `Deserialize` with side effects runs twice). A representation this type
+    // cannot read (one the patch is about to complete) reports only the fields it
+    // ignored before the first error, in the map's key order; ignored keys after it go
+    // unseen there. The body after the patch is the one that must read.
+    let _ = serde_ignored::deserialize::<_, _, T>(patched.before(), |path| {
+        ignored.push(crate::patch::pointer(&path))
+    });
     let value: T =
         serde_ignored::deserialize(&mut serde_json::Deserializer::from_slice(&bytes), |path| {
             ignored.push(crate::patch::pointer(&path))
