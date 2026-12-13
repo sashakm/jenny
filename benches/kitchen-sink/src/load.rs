@@ -201,9 +201,9 @@ pub fn plan_links(ids: &[String], per_note: usize) -> Vec<(String, String)> {
 
 /// Make the links [`plan_links`] chose: each note's first link one at a time, then the
 /// others in parallel, each note's on one seeder. AGE has no uniqueness constraint, so
-/// two concurrent `MERGE`s of one vertex can both create it (and on an empty graph race
-/// to create its label, one answering 500); after the serial pass every note has its
-/// vertex, which every later `MERGE` matches, and no two seeders merge the same link.
+/// two concurrent `MERGE`s of one vertex can both create it; after the serial pass every
+/// note has its vertex, which every later `MERGE` matches, and no two seeders merge the
+/// same link.
 pub async fn seed_links(
     addr: SocketAddr,
     api_key: Option<&str>,

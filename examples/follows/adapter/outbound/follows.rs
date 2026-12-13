@@ -69,10 +69,14 @@ struct Row {
 
 impl GraphFollows {
     /// Over `graph`, which `Postgres::graph` handed out, so the runtime creates it
-    /// before serving.
+    /// before serving, with the label and relationship type declared here: a burst of
+    /// first follows on a new graph would otherwise race to make them.
     pub fn new(graph: Graph) -> Self {
         Self {
-            graph: graph.identifiers([PERSON, FOLLOWS]),
+            graph: graph
+                .identifiers([PERSON, FOLLOWS])
+                .vertex_labels([PERSON])
+                .edge_labels([FOLLOWS]),
         }
     }
 

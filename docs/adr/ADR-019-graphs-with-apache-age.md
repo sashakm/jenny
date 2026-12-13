@@ -107,6 +107,37 @@ migration. A database without AGE therefore stops the service at startup, not on
 first traversal. There is no separate readiness check, because the graph lives in the
 database the `postgres` check already covers.
 
+### Labels are made on first use, unless declared
+
+AGE keeps each vertex and edge label in a table of the graph's schema, and makes it the
+first time a `CREATE` or `MERGE` names the label. On a new graph, several transactions
+doing that at once all but one fail, with `relation "Note" already exists` or a unique
+violation on `pg_class`: a new deployment that receives a burst of first writes
+answers 500s (found by the bench, #146, #245). So a graph can declare its labels:
+
+```rust,ignore
+let notes = postgres.graph("notes").vertex_labels(["Note"]).edge_labels(["LINKS_TO"]);
+```
+
+`prepare` makes each declared label the graph lacks (`ag_catalog.create_vlabel`,
+`create_elabel`) in the transaction and under the lock that make the graph, and leaves
+existing ones alone, so a graph written before its labels were declared keeps its data.
+`Graph::schema` emits the same statements for a migration, and with `create_tables` off
+`prepare` refuses to start while a declared label is missing. A label that is not
+declared is still made on first use, as before. When a migration makes the declared
+labels under another role, the role that serves needs no `CREATE` on the graph's schema
+for them.
+
+- Declarations belong to the graph, shared by every clone of it, including the one
+  `Postgres` keeps for `prepare`, so an adapter may declare on the handle it was given.
+  They count when made before `prepare`, as the graph itself does.
+- Label names are checked as identifiers, as allowlisted names are. Declared labels do
+  **not** join the `identifiers` allowlist: that list says what a client may pick for a
+  placeholder, and a label a service writes in its query text need not be one.
+- Retrying a statement that fails with `42P07` (duplicate_table) was considered and
+  rejected: it hides a schema change inside a request, and AGE reports the same race as
+  `23505` too.
+
 ### Tested as shipped, and without the preload
 
 The tests read `JENNY_TEST_AGE_URL`, and skip without it or fail under `CI`, like every
@@ -121,11 +152,11 @@ a service container for the first and a container started by a step for the seco
 Notes link to other notes. `NoteLinks` is the domain's port, and
 `adapter/outbound/links.rs` has two answers: `MemoryLinks` over a set, and
 `GraphLinks`, which keeps one `Note` vertex per linked note (its id only, since the
-note lives in its store) and a `LINKS_TO` edge per link. AGE has no uniqueness constraints,
-so two concurrent `MERGE`s can both create the same link. `GraphLinks` therefore reads
-with `DISTINCT` and deletes every match, which makes a duplicate harmless. Deleting a
-note forgets its links after the note is gone, the same order attachments use
-(ADR-018).
+note lives in its store) and a `LINKS_TO` edge per link, both labels declared. AGE has
+no uniqueness constraints, so two concurrent `MERGE`s can both create the same link.
+`GraphLinks` therefore reads with `DISTINCT` and deletes every match, which makes a
+duplicate harmless. Deleting a note forgets its links after the note is gone, the same
+order attachments use (ADR-018).
 
 `cargo jenny new --features graph` implies `persistence`, runs the AGE image in
 `compose.yaml` instead of `postgres:18-alpine`, and points at `postgres.graph(…)` in
@@ -141,7 +172,11 @@ the composition root.
 - Concurrent `MERGE`s can duplicate. Adapters read with `DISTINCT`, or add a unique index
   on the label's table themselves.
 - Writing a new label creates a table in the graph's schema, so the role that writes
-  needs `CREATE` there, or the labels must be created in a migration.
+  needs `CREATE` there, or the labels must be declared (made before serving) or created
+  in a migration. Concurrent first writes of an undeclared label fail. That includes a
+  rolling deploy that first declares a label: while an old replica writes it for the
+  first time, a new replica's `prepare` can lose the same race and fail once; it
+  succeeds on restart.
 - AGE follows Postgres majors (1.8 is PG18 only), and managed offerings vary, so a
   service that enables `graph` constrains where it can run.
 

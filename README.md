@@ -389,10 +389,16 @@ A graph is for questions no store answers — what is connected to what — so i
 your domain's own, and its adapter queries Apache AGE in the same Postgres. With the
 `graph` feature, `postgres.graph("social")` hands out a graph the runtime creates before
 serving. Queries are static Cypher: values are bound, and labels come from an
-allowlist, because Cypher cannot take them as parameters. Each row decodes with serde:
+allowlist, because Cypher cannot take them as parameters. Labels a graph declares are
+made with it, so concurrent first writes do not race to make them. Each row decodes
+with serde:
 
 ```rust,ignore
-let social = postgres.graph("social").identifiers(["KNOWS", "FOLLOWS"]);
+let social = postgres
+    .graph("social")
+    .identifiers(["KNOWS", "FOLLOWS"])
+    .vertex_labels(["Person"])
+    .edge_labels(["KNOWS", "FOLLOWS"]);
 let names: Vec<String> = social
     .cypher("MATCH (:Person {id: $id})-[:{{relation}}]->(f:Person) RETURN f.name")
     .bind("id", 7)
