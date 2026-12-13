@@ -177,14 +177,19 @@ depends on the six crates with every feature, as `--all-features` does.
   `workflow_dispatch`, `contents: read` and no secrets) runs one job per target with a
   time budget (10 minutes, a dispatch input), restoring and saving the corpus through
   `actions/cache` under a key per target, so it grows across runs without being
-  committed; each run merges it (`-merge=1`) into a minimal set before saving, which
-  keeps the cache small. On a crash the job fails and uploads the crashing input and
+  committed; each run minimises it (`cargo fuzz cmin`, libFuzzer's `-merge=1`) before
+  saving, which keeps the cache small. The cache is not private: any pull request's
+  workflow can restore it. So a job that crashed saves no corpus (the inputs that led to
+  the crash would be in it), and only the artifact holds a crashing input. On a crash the job fails and uploads the crashing input and
   its minimised reproducer as an artifact kept 7 days, which only people with access to
   the repository's Actions can download. The workflow never opens an issue or posts a
   comment: a public issue would disclose the bug.
 - **Reproducing a crash.** Download the artifact, then `cd fuzz && cargo +nightly fuzz
   run <target> <file>` runs the target on that one input and prints the panic;
   `cargo +nightly fuzz fmt <target> <file>` prints the input `arbitrary` read from it.
+  The JWT and signed-key targets build their time claims relative to now, so on another
+  day the same file may decode to other claims: the printed input, not the file, is
+  what to turn into a regression test.
 
 To add a target: write the function in the crate's `fuzzing` module, a property test
 beside it with a default case count, a row in the table above, a
