@@ -154,6 +154,10 @@ pub enum Workload {
     /// Subscribers on an event stream and writers whose writes it carries: the streams
     /// scenarios, whose shape is in [`Scenario::streams`]. Never in [`Workload::ALL`].
     Fanout,
+    /// Every client replaces one note (`PUT`) without `if-match`: the contention
+    /// scenarios, as many clients as [`Scenario::contenders`] says. Never in
+    /// [`Workload::ALL`].
+    Contend,
 }
 
 impl Workload {
@@ -173,6 +177,7 @@ impl Workload {
             Workload::Update => "update",
             Workload::Mixed => "mixed",
             Workload::Fanout => "fanout",
+            Workload::Contend => "contend",
         }
     }
 }
@@ -262,6 +267,13 @@ pub const STREAM_STORES: [(Source, Store); 2] = [
     ),
 ];
 
+/// The writer counts each contention scenario runs with, unless `--contenders` says
+/// otherwise.
+pub const DEFAULT_CONTENDERS: [usize; 4] = [1, 2, 4, 8];
+
+/// The stores the contention scenarios run on: one per way a save is versioned.
+pub const CONTENDED_STORES: [&str; 4] = ["memory", "postgres", "postgres-outbox", "nats"];
+
 /// One run of the service: `<store>-<open|secured>-<workload>`, or
 /// `<store>-<open|secured>-<rest|grpc>-<workload>` on a store with both protocols.
 #[derive(Debug)]
@@ -273,6 +285,9 @@ pub struct Scenario {
     pub protocol: Protocol,
     /// The shape of a streams scenario (`Workload::Fanout`); `None` for the others.
     pub streams: Option<Streams>,
+    /// The writers of a contention scenario (`Workload::Contend`), which replace
+    /// `--concurrency`; `None` for the others.
+    pub contenders: Option<usize>,
 }
 
 impl Scenario {
@@ -290,6 +305,16 @@ impl Scenario {
             workload,
             protocol,
             streams: None,
+            contenders: None,
+        }
+    }
+
+    /// `<store>-open-contend-w<writers>`.
+    fn contend(store: &'static Store, writers: usize) -> Self {
+        Self {
+            name: format!("{}-open-contend-w{writers}", store.name),
+            contenders: Some(writers),
+            ..Self::new(store, false, Workload::Contend, Protocol::Rest)
         }
     }
 
@@ -307,6 +332,7 @@ impl Scenario {
             workload: Workload::Fanout,
             protocol: Protocol::Rest,
             streams: Some(streams),
+            contenders: None,
         }
     }
 
@@ -351,16 +377,26 @@ impl Scenario {
     }
 }
 
-/// Every scenario with the default subscriber counts.
+/// Every scenario with the default subscriber and writer counts.
 #[cfg(test)]
 pub fn matrix() -> Vec<Scenario> {
-    matrix_with(&DEFAULT_SUBSCRIBERS)
+    matrix_with(&DEFAULT_SUBSCRIBERS, &DEFAULT_CONTENDERS)
+}
+
+/// Counts in any order, repeated or not, fewest first and once each: the names must be
+/// unique.
+fn ascending(counts: &[usize]) -> Vec<usize> {
+    let mut counts = counts.to_vec();
+    counts.sort_unstable();
+    counts.dedup();
+    counts
 }
 
 /// Every scenario, stores in report order, then security, then workload, then protocol,
-/// so a REST run and its gRPC twin follow each other; then the streams scenarios, by
-/// source, subscriber kind and each of `subscribers`, fewest first.
-pub fn matrix_with(subscribers: &[usize]) -> Vec<Scenario> {
+/// so a REST run and its gRPC twin follow each other; then the contention scenarios, by
+/// store and each of `contenders`, fewest first; then the streams scenarios, by source,
+/// subscriber kind and each of `subscribers`, fewest first.
+pub fn matrix_with(subscribers: &[usize], contenders: &[usize]) -> Vec<Scenario> {
     let mut scenarios = Vec::new();
     for store in &STORES {
         for secured in [false, true] {
@@ -371,11 +407,13 @@ pub fn matrix_with(subscribers: &[usize]) -> Vec<Scenario> {
             }
         }
     }
-    // Fewest subscribers first, each count once: the report compares every row with
-    // its kind's first, and names must be unique.
-    let mut counts = subscribers.to_vec();
-    counts.sort_unstable();
-    counts.dedup();
+    for store in STORES.iter().filter(|s| CONTENDED_STORES.contains(&s.name)) {
+        for writers in ascending(contenders) {
+            scenarios.push(Scenario::contend(store, writers));
+        }
+    }
+    // Fewest subscribers first: the report compares every row with its kind's first.
+    let counts = ascending(subscribers);
     for (source, store) in &STREAM_STORES {
         for kind in [Subscriber::Sse, Subscriber::SseNote, Subscriber::Ws] {
             for &count in &counts {
@@ -418,9 +456,10 @@ mod tests {
     #[test]
     fn the_matrix_is_every_store_security_and_workload_once() {
         let all = matrix();
-        // Four REST-only stores, and two with both protocols; then the streams scenarios,
-        // two sources by three subscriber kinds by three subscriber counts.
-        assert_eq!(all.len(), 4 * 2 * 5 + 2 * 2 * 5 * 2 + 2 * 3 * 3);
+        // Four REST-only stores, and two with both protocols; then the contention
+        // scenarios, four stores by four writer counts; then the streams scenarios, two
+        // sources by three subscriber kinds by three subscriber counts.
+        assert_eq!(all.len(), 4 * 2 * 5 + 2 * 2 * 5 * 2 + 4 * 4 + 2 * 3 * 3);
         let unique: BTreeSet<_> = names(&all).into_iter().collect();
         assert_eq!(unique.len(), all.len());
         assert_eq!(all[0].name, "memory-open-create");
@@ -509,8 +548,8 @@ mod tests {
 
     #[test]
     fn a_filter_selects_by_substring_and_none_selects_all() {
-        assert_eq!(select(matrix(), &[]).len(), 98);
-        let open_postgres = select(matrix(), &["postgres-open".to_string()]);
+        assert_eq!(select(matrix(), &[]).len(), 114);
+        let open_postgres = select(matrix(), &["postgres-open-".to_string()]);
         assert_eq!(
             names(&open_postgres),
             [
@@ -518,7 +557,11 @@ mod tests {
                 "postgres-open-get",
                 "postgres-open-list",
                 "postgres-open-update",
-                "postgres-open-mixed"
+                "postgres-open-mixed",
+                "postgres-open-contend-w1",
+                "postgres-open-contend-w2",
+                "postgres-open-contend-w4",
+                "postgres-open-contend-w8",
             ]
         );
         let either = select(
@@ -530,8 +573,51 @@ mod tests {
     }
 
     #[test]
+    fn contention_scenarios_are_each_contended_store_and_writer_count() {
+        let contend = select(matrix_with(&[1], &[4, 1, 4]), &["-contend-".into()]);
+        assert_eq!(
+            names(&contend),
+            [
+                "memory-open-contend-w1",
+                "memory-open-contend-w4",
+                "postgres-open-contend-w1",
+                "postgres-open-contend-w4",
+                "postgres-outbox-open-contend-w1",
+                "postgres-outbox-open-contend-w4",
+                "nats-open-contend-w1",
+                "nats-open-contend-w4",
+            ]
+        );
+        // Open, over REST (the only protocol `Workload::Contend` speaks), each on its
+        // store's own binary and configuration.
+        assert!(contend.iter().all(|s| !s.secured
+            && s.protocol == Protocol::Rest
+            && s.store.protocols == [Protocol::Rest]
+            && s.workload == Workload::Contend
+            && s.streams.is_none()
+            && s.config_file() == "open.yaml"));
+        assert_eq!(contend[1].contenders, Some(4));
+        assert_eq!(contend[5].features(), "server,persistence,messaging");
+        assert_eq!(
+            backends(&contend),
+            BTreeSet::from([Backend::Postgres, Backend::Nats])
+        );
+        // No other scenario has contenders, and none of them is in `Workload::ALL`.
+        assert!(
+            matrix()
+                .iter()
+                .filter(|s| s.workload != Workload::Contend)
+                .all(|s| s.contenders.is_none())
+        );
+        assert!(!Workload::ALL.contains(&Workload::Contend));
+    }
+
+    #[test]
     fn streams_scenarios_are_each_source_kind_and_subscriber_count() {
-        let streams = select(matrix_with(&[1, 10]), &["streams".into()]);
+        let streams = select(
+            matrix_with(&[1, 10], &DEFAULT_CONTENDERS),
+            &["streams".into()],
+        );
         assert_eq!(
             names(&streams),
             [
@@ -572,7 +658,7 @@ mod tests {
         // Counts in any order, repeated or not, run fewest first and once each.
         assert_eq!(
             names(&select(
-                matrix_with(&[10, 1, 10]),
+                matrix_with(&[10, 1, 10], &DEFAULT_CONTENDERS),
                 &["streams-bus-sse-s".into()]
             )),
             ["streams-bus-sse-s1", "streams-bus-sse-s10"]

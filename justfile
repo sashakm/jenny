@@ -1211,13 +1211,13 @@ test-identity:
   JENNY_TEST_KEYCLOAK_ISSUER="$issuer" \
       cargo test -p jenny --features server,security --example identity
 
-# Load benchmarks of the kitchen sink over REST and gRPC, and its event streams' fan-out
-# over SSE and WebSocket (benches/kitchen-sink/README.md): an
+# Load benchmarks of the kitchen sink over REST and gRPC, single-key contention per store,
+# and its event streams' fan-out over SSE and WebSocket (benches/kitchen-sink/README.md): an
 # on-demand report, never a CI gate. The harness builds the example once per feature set
 # and runs each scenario against a fresh release-build process and fresh backend state;
 # this starts only the backends the selected scenarios need, once, as `test-postgres` and
 # `test-nats` do, and stops them on exit. `just bench postgres-open --duration 5s`.
-[doc('load-test the kitchen sink per store, outbox, security and protocol, and its streams fan-out; report under target/bench (docker for Postgres and NATS)')]
+[doc('load-test the kitchen sink per store, outbox, security and protocol, single-key contention per store, and its streams fan-out; report under target/bench (docker for Postgres and NATS)')]
 [positional-arguments]
 bench *args:
   #!/usr/bin/env bash

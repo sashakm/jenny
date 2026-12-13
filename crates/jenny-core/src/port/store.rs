@@ -41,6 +41,7 @@
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
@@ -98,8 +99,9 @@ pub(crate) fn decode_stored<A: Aggregate>(document: &Value) -> DomainResult<A> {
         .map_err(|e| DomainError::internal(format!("a stored {} is unusable: {e}", A::KIND)))
 }
 
-/// An aggregate as a store handed it out: the value, the version it was read at, and
-/// the document it was read from.
+/// An aggregate as a store handed it out: the value, the version it was read at, the
+/// document it was read from and, for store adapters, where the store read it in its own
+/// terms ([`store_revision`](Self::store_revision)).
 ///
 /// It dereferences to the aggregate, so domain methods are called on it directly.
 /// Handing it back to [`Store::save`] is what makes the save conditional on nobody
@@ -109,6 +111,8 @@ pub struct Loaded<A> {
     aggregate: A,
     version: Version,
     stored: Value,
+    /// Where a store read or wrote this, in its own terms, and which store that was.
+    revision: Option<(Arc<str>, u64)>,
 }
 
 impl<A: Aggregate> Loaded<A> {
@@ -123,6 +127,7 @@ impl<A: Aggregate> Loaded<A> {
             aggregate,
             version,
             stored: document,
+            revision: None,
         })
     }
 
@@ -133,7 +138,32 @@ impl<A: Aggregate> Loaded<A> {
             aggregate,
             version,
             stored,
+            revision: None,
         })
+    }
+
+    /// Remember where the store read or wrote this, in the store's own terms (a NATS
+    /// key-value entry's revision), so that saving it back can be conditional on that
+    /// without reading it again. For store adapters; the version stays what callers see.
+    ///
+    /// `origin` names the store instance that recorded it, and only that one reads it
+    /// back ([`store_revision`](Self::store_revision)): a revision means nothing in
+    /// another bucket, where the same number may name another write. Make it unique per
+    /// instance, not just per name, since two instances can share a name on different
+    /// servers.
+    pub fn with_store_revision(mut self, origin: Arc<str>, revision: u64) -> Self {
+        self.revision = Some((origin, revision));
+        self
+    }
+
+    /// What [`with_store_revision`](Self::with_store_revision) recorded, if the store
+    /// named `origin` did; `None` when another store, or none, recorded one. For store
+    /// adapters.
+    pub fn store_revision(&self, origin: &str) -> Option<u64> {
+        match &self.revision {
+            Some((recorded, revision)) if **recorded == *origin => Some(*revision),
+            _ => None,
+        }
     }
 
     /// The version this was read at.
@@ -302,7 +332,11 @@ pub trait StoreExt<A: Aggregate>: Store<A> {
     ///   in the same transaction when the store has an outbox, right after it otherwise.
     ///
     /// A save that loses the race against another writer fails with
-    /// [`Conflict`](DomainError::Conflict) rather than overwriting it.
+    /// [`Conflict`](DomainError::Conflict) rather than overwriting it (`Stale` when it
+    /// was [`expecting`](Change::expecting) a version). `change` never retries, so a
+    /// caller that expected none (an HTTP `PUT` without `If-Match`, answered `409`)
+    /// retries itself if it wants to. Under contention on one aggregate that is common:
+    /// ADR-012 has the numbers.
     fn change<'a, T, F>(&'a self, id: &'a A::Id, change: F) -> Change<'a, A, Self, F>
     where
         F: FnOnce(&mut A) -> DomainResult<T> + Send + 'a,
@@ -668,5 +702,43 @@ impl DomainEvent for Updated {
 
     fn scopes(&self) -> Vec<ScopeId> {
         self.scopes.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    struct Note {
+        id: u32,
+        title: String,
+    }
+
+    impl Aggregate for Note {
+        type Id = u32;
+        const KIND: &'static str = "note";
+        fn id(&self) -> u32 {
+            self.id
+        }
+    }
+
+    #[test]
+    fn a_store_revision_is_read_back_only_by_the_store_that_recorded_it() {
+        let note = Note {
+            id: 1,
+            title: "a".into(),
+        };
+        let loaded = Loaded::written(note, Version::FIRST).unwrap();
+        assert_eq!(loaded.store_revision("bucket#0"), None);
+
+        let mut loaded = loaded.with_store_revision("bucket#0".into(), 42);
+        assert_eq!(loaded.store_revision("bucket#0"), Some(42));
+        assert_eq!(loaded.store_revision("bucket#1"), None);
+        assert_eq!(loaded.store_revision("bucket"), None);
+        // A change through the aggregate keeps it: it is where the store read it.
+        loaded.title = "b".into();
+        assert_eq!(loaded.clone().store_revision("bucket#0"), Some(42));
+        assert_eq!(loaded.version(), Version::FIRST);
     }
 }

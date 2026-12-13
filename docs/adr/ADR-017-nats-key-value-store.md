@@ -1,6 +1,6 @@
 # ADR-017: The NATS Key-Value Store
 
-**Status:** Accepted — implemented; `Nats::new` takes a `NatsConnectionConfig` (the whole `messaging.nats` section, with TLS and credentials) rather than a URL, the gateway shares the connection, and `bind` connects whenever `messaging.nats.url` is set, not only when a bucket was registered (ADR-031)
+**Status:** Accepted — implemented; `Nats::new` takes a `NatsConnectionConfig` (the whole `messaging.nats` section, with TLS and credentials) rather than a URL, the gateway shares the connection, and `bind` connects whenever `messaging.nats.url` is set, not only when a bucket was registered (ADR-031); `save` writes at the revision `find` or the last write recorded on the `Loaded`, without reading again (#237)
 **Date:** 2026-11-18
 
 ## Context
@@ -29,7 +29,8 @@ Each value is the aggregate's document beside its version:
 ```
 
 `insert` is the bucket's `create`, which fails when the key exists (`Conflict`), at
-version 1. `save` reads the entry, refuses when its version is not the one the aggregate
+version 1. `save` of a `Loaded` this bucket handle did not record (see below for one it
+did) reads the entry, refuses when its version is not the one the aggregate
 was read at, and writes version + 1 with `update(key, value, revision)`, the bucket's
 compare-and-swap on the revision it just read. The version check covers the time since
 the use case loaded the aggregate; the revision check covers the moment between that
@@ -39,6 +40,19 @@ read and the write. `remove` checks the same way and deletes with
 Using the revision as the version would have saved a read per write. It was rejected
 because `Version` would then mean something different per store, and an aggregate's
 first `ETag` would be `"57"`.
+
+The read is saved another way (#237). `find`, `insert` and `save` record the entry's
+revision on the `Loaded` they return (`Loaded::with_store_revision`), under an origin
+unique to the bucket handle: the bucket's name and a number unique in the process. A
+`save` of such a `Loaded` through the same handle skips the read and writes at that
+revision. The compare-and-swap then covers the whole time since the use case read the
+entry, which the version check and the revision check covered together before. A
+`Loaded` from anywhere else — another bucket, whose sequences may name another write
+with the same number, another handle, or none — takes the read and the version check as
+above. A refused compare-and-swap reads once more, on the failure path only, to say
+whether the key was removed (`NotFound`) or which version won (`Conflict`). `Version` is
+unchanged. On one key with 8 writers, this doubled the successful writes per second
+(ADR-012 has the numbers).
 
 The bucket is created with `history: 1`: the store keeps its own versions, so the
 bucket needs only the latest value.

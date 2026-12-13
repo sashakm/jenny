@@ -239,6 +239,22 @@ impl Wire {
         outcome
     }
 
+    /// Replace `id` with a `PUT` of the whole note and no `if-match`, as many writers do at
+    /// once in the contention scenarios: a save that loses the race answers 409.
+    async fn replace(&mut self, id: &str, body: String) -> Outcome {
+        match self {
+            Wire::Rest(connection, _) => {
+                let (method, request) = rest_update(RestUpdate::Put, body);
+                rest(
+                    connection
+                        .send(method, &note_path(id), Some(request), None)
+                        .await,
+                )
+            }
+            Wire::Grpc(_) => unreachable!("the contention scenarios run over REST"),
+        }
+    }
+
     /// Read the note's current version again, after an update that did not apply.
     async fn resync(&mut self, note: &mut Owned) {
         let current = match self {
@@ -296,6 +312,12 @@ impl Client {
                 let slot = n as usize % self.owned.len();
                 let body = format!("update {n} by client {}", self.index);
                 return self.wire.update(&mut self.owned[slot], body).await;
+            }
+            Workload::Contend => {
+                // Every client on the first seeded note; a body of its own each time, so
+                // no write is a no-op.
+                let body = format!("contend {n} by client {}", self.index);
+                return self.wire.replace(&self.ids[0], body).await;
             }
             Workload::Mixed => match rng.below(10) {
                 0..=7 => Workload::Get,

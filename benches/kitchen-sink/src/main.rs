@@ -70,6 +70,9 @@ struct RunArgs {
     /// Subscriber counts of the streams scenarios, one scenario each: `1,100,1000`.
     #[arg(long, value_delimiter = ',', default_values_t = scenario::DEFAULT_SUBSCRIBERS, value_parser = parse_count)]
     subscribers: Vec<usize>,
+    /// Writer counts of the contention scenarios, one scenario each: `1,2,4,8`.
+    #[arg(long, value_delimiter = ',', default_values_t = scenario::DEFAULT_CONTENDERS, value_parser = parse_count)]
+    contenders: Vec<usize>,
 }
 
 /// A count of writers or subscribers: at least one.
@@ -112,14 +115,19 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Commands::List => {
-            for scenario in scenario::matrix_with(&scenario::DEFAULT_SUBSCRIBERS) {
+            for scenario in scenario::matrix_with(
+                &scenario::DEFAULT_SUBSCRIBERS,
+                &scenario::DEFAULT_CONTENDERS,
+            ) {
                 println!("{}", scenario.name);
             }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Backends(args) => {
-            let selected =
-                scenario::select(scenario::matrix_with(&args.subscribers), &args.filters);
+            let selected = scenario::select(
+                scenario::matrix_with(&args.subscribers, &args.contenders),
+                &args.filters,
+            );
             let names: Vec<_> = scenario::backends(&selected)
                 .into_iter()
                 .map(Backend::name)
@@ -198,7 +206,10 @@ fn target_dir() -> PathBuf {
 }
 
 async fn run_scenarios(args: RunArgs) -> anyhow::Result<ExitCode> {
-    let selected = scenario::select(scenario::matrix_with(&args.subscribers), &args.filters);
+    let selected = scenario::select(
+        scenario::matrix_with(&args.subscribers, &args.contenders),
+        &args.filters,
+    );
     if selected.is_empty() {
         bail!(
             "no scenario matches {:?}; `jenny-bench list` shows them",
@@ -449,13 +460,17 @@ impl Run<'_> {
             }
             let user = keys.as_ref().map(|(user, _)| user.as_str());
             let ids = load::seed(addr, user, self.load.seed_size).await?;
+            let load = Load {
+                concurrency: scenario.contenders.unwrap_or(self.load.concurrency),
+                ..self.load
+            };
             load::run(
                 addr,
                 user,
                 scenario.workload,
                 scenario.protocol,
                 scenario.rest_update(),
-                self.load,
+                load,
                 ids,
             )
             .await
@@ -539,6 +554,7 @@ mod tests {
         assert_eq!(args.concurrency, 32);
         assert_eq!(args.writers, 8);
         assert_eq!(args.subscribers, [1, 100, 1000]);
+        assert_eq!(args.contenders, [1, 2, 4, 8]);
     }
 
     #[test]
@@ -560,5 +576,12 @@ mod tests {
         assert_eq!(args.writers, 2);
         assert!(Cli::try_parse_from(["jenny-bench", "run", "--subscribers", "0"]).is_err());
         assert!(Cli::try_parse_from(["jenny-bench", "run", "--writers", "0"]).is_err());
+        let cli =
+            Cli::try_parse_from(["jenny-bench", "run", "contend", "--contenders", "8,16"]).unwrap();
+        let Commands::Run(args) = cli.command else {
+            panic!("not run");
+        };
+        assert_eq!(args.contenders, [8, 16]);
+        assert!(Cli::try_parse_from(["jenny-bench", "run", "--contenders", "0"]).is_err());
     }
 }

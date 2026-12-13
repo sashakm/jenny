@@ -8,7 +8,9 @@ to compare two commits on one machine.
 The same reads and writes run over REST and over gRPC (`notes.v1.Notes`, on the same
 port), so the two adapters' costs can be compared on one binary. The streams scenarios
 measure the event streams' fan-out: how quickly a write's event reaches 1, 100 or 1000
-subscribers over SSE and WebSocket, and what the subscribers cost the writers.
+subscribers over SSE and WebSocket, and what the subscribers cost the writers. The
+contention scenarios measure single-key contention per store: 1 to 8 writers replacing
+one note.
 
 The harness is a binary of its own and depends on no jenny crate. It builds the example
 in release mode once per feature set, then runs each scenario against a fresh child
@@ -23,6 +25,7 @@ just bench postgres-open nats                # scenarios whose name contains eit
 just bench grpc                              # every REST run beside its gRPC twin
 just bench --duration 5s --warmup 1s --seed-size 100 -get
 just bench streams --duration 2s --warmup 1s --subscribers 1,10   # a quick streams check
+just bench contend --duration 5s --warmup 1s --seed-size 10       # one note, 1 to 8 writers
 ```
 
 `just bench` starts the backends the selected scenarios need, once (Postgres 18, and
@@ -40,6 +43,7 @@ yourself and run `cargo run --release -p jenny-bench -- run …`.
 | `--seed-size` | 1000 | notes created before each scenario |
 | `--writers` | 8 | writers of the streams scenarios, each on a connection of its own |
 | `--subscribers` | `1,100,1000` | subscriber counts of the streams scenarios, a scenario each |
+| `--contenders` | `1,2,4,8` | writer counts of the contention scenarios, a scenario each; they replace `--concurrency` there |
 
 `jenny-bench list` prints every scenario. Ctrl-C during a scenario stops its service
 (SIGTERM, then a kill after 20s; from a terminal the service gets the SIGINT too, and
@@ -111,6 +115,17 @@ no answer within 30s) is an error, counted by HTTP status, by gRPC status name
 (`FAILED_PRECONDITION`) or as `transport`, and never stopping the run. `requests`
 counts them all, req/s only the successful ones.
 Latencies cover every answered request, errors included; a transport error has none.
+
+## Contention
+
+`<store>-open-contend-w<writers>`, on `memory`, `postgres`, `postgres-outbox` and `nats`:
+every writer, each on a connection of its own, replaces the same seeded note with
+`PUT /api/notes/{id}` and no `if-match`, a body of its own each time. That is an
+unconditional change (`StoreExt::change` with no expected version): a save that loses
+the race against another writer answers 409, which the writer counts as an error and
+does not retry. So req/s is the note's successful writes per second, and the 409s
+against `requests` are the share of attempts refused. The rows of a store, from one
+writer up, say what contention on a single key costs it (#237).
 
 ## Streams
 
