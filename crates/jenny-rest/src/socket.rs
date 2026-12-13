@@ -148,6 +148,13 @@ const OUTGOING: usize = 64;
 /// behind it. Bounded, so a busy feed never keeps the client's frames unread for long.
 const EVENT_BATCH: usize = 64;
 
+/// The read buffer tungstenite keeps per connection, where axum's default is 128 KiB.
+/// Before every read, also one that finds nothing to read, tungstenite 0.29 zero-fills
+/// up to this many bytes past what it already holds. The loop polls the socket before
+/// the feed, so the default meant a 128 KiB fill for every feed event (#240). A longer
+/// message still arrives whole, through more reads.
+const READ_BUFFER: usize = 4 * 1024;
+
 /// What a socket route serves: an optional [`EventStream`] and an optional message
 /// handler, at least one of the two. See the [module documentation](self).
 #[derive(Default)]
@@ -438,7 +445,7 @@ pub(crate) async fn serve(served: Arc<Served>, request: Request) -> Response {
                 .into_response();
         }
     };
-    let upgrade = match negotiate(upgrade) {
+    let upgrade = match negotiate(upgrade.read_buffer_size(READ_BUFFER)) {
         Ok(upgrade) => upgrade,
         Err(refused) => return refused,
     };
