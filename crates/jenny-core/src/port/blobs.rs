@@ -25,7 +25,9 @@ impl Blob {
         }
     }
 
-    /// The media type to store with it — `image/png` — and serve it as.
+    /// The media type to store with it — `image/png` — and serve it as. A store that
+    /// keeps none (`jenny-objects`' `file://`) stores the bytes without it, and returns
+    /// the blob with no content type.
     pub fn with_content_type(mut self, content_type: impl Into<String>) -> Self {
         self.content_type = Some(content_type.into());
         self

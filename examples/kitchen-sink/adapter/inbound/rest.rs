@@ -288,6 +288,7 @@ async fn attachment(
     cx: Ctx,
 ) -> ApiResult<Response> {
     let file = notes.attachment(NoteId::from_uuid(id), &cx).await?;
+    // A blob stored without a content type, or in a `file://` directory, which keeps none.
     let media = file
         .content_type()
         .unwrap_or("application/octet-stream")

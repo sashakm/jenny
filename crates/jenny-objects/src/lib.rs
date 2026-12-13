@@ -27,7 +27,9 @@
 //! ignored their headers would overwrite instead, and nothing on this side could tell.
 //!
 //! `file:///var/lib/notes/blobs` keeps blobs in a directory and `memory://` in the
-//! process, for development and tests; neither hands out signed URLs.
+//! process, for development and tests; neither hands out signed URLs. A directory keeps
+//! the bytes only: a blob put there with a content type is stored without it, and read
+//! back with none.
 //!
 //! The decisions — the port's shape, conditional writes, readiness — are ADR-018.
 //!
@@ -89,6 +91,12 @@ impl fmt::Debug for ObjectsConfig {
 /// Until then they are refused with an internal error. AWS S3 and the compatible
 /// servers jenny is tested against honour them. Local files support `put_if_absent`
 /// only, and memory both.
+///
+/// S3 and memory keep a blob's content type, and [`get`](Blobs::get) returns it. Local
+/// files (`file://`) keep the bytes only: a blob with a content type is written without
+/// it, and `get` returns it with none, as for a blob put without one. A store built
+/// with [`new`](Self::new) is sent the content type; one that refuses it fails the
+/// write with an internal error naming what it refused.
 pub struct ObjectBlobs {
     store: Arc<dyn ObjectStore>,
     signer: Option<Arc<dyn Signer>>,
@@ -97,6 +105,9 @@ pub struct ObjectBlobs {
     describe: String,
     /// What metrics and spans call it: the bucket, or `describe` for other backends.
     name: String,
+    /// Whether writes send the content type. `object_store`'s local files implement no
+    /// attributes and refuse every write that carries one.
+    keeps_content_type: bool,
 }
 
 impl ObjectBlobs {
@@ -138,15 +149,19 @@ impl ObjectBlobs {
                 prefix: (!prefix.is_empty()).then(|| prefix.to_string()),
                 describe: format!("s3://{bucket}"),
                 name: bucket.to_string(),
+                keeps_content_type: true,
             });
         }
         if let Some(directory) = url.strip_prefix("file://") {
             std::fs::create_dir_all(directory)
                 .map_err(|e| anyhow::anyhow!("creating blob directory `{directory}`: {e}"))?;
-            return Ok(Self::new(
-                Arc::new(LocalFileSystem::new_with_prefix(directory)?),
-                format!("file://{directory}"),
-            ));
+            return Ok(Self {
+                keeps_content_type: false,
+                ..Self::new(
+                    Arc::new(LocalFileSystem::new_with_prefix(directory)?),
+                    format!("file://{directory}"),
+                )
+            });
         }
         if url == "memory://" || url == "memory:" {
             return Ok(Self::new(Arc::new(InMemory::new()), "memory://"));
@@ -163,6 +178,7 @@ impl ObjectBlobs {
             prefix: None,
             name: describe.clone(),
             describe,
+            keeps_content_type: true,
         }
     }
 
@@ -206,13 +222,14 @@ impl ObjectBlobs {
     async fn write(&self, key: &str, blob: Blob, mode: PutMode) -> DomainResult<BlobInfo> {
         let path = self.path(key)?;
         let mut attributes = Attributes::new();
-        if let Some(content_type) = blob.content_type() {
+        if let Some(content_type) = blob.content_type().filter(|_| self.keeps_content_type) {
             attributes.insert(
                 Attribute::ContentType,
                 AttributeValue::from(content_type.to_string()),
             );
         }
         let size = blob.bytes().len() as u64;
+        let conditional = !matches!(mode, PutMode::Overwrite);
         let written = self
             .store
             .put_opts(
@@ -225,7 +242,20 @@ impl ObjectBlobs {
                 },
             )
             .await
-            .map_err(|e| self.failure(key, e))?;
+            .map_err(|e| match e {
+                // A store that cannot write conditionally refuses the mode; which
+                // mode it was is known here, not from the error's wording.
+                object_store::Error::NotImplemented { operation, .. } if conditional => {
+                    DomainError::internal(format!(
+                        "{} does not write `{key}` conditionally (it refused {operation}): \
+                         over S3 that takes `objects.options.conditional_put: etag`, for \
+                         a server that honours If-None-Match and If-Match; a directory has \
+                         `put_if_absent` only",
+                        self.describe
+                    ))
+                }
+                e => self.failure(key, e),
+            })?;
         Ok(BlobInfo {
             key: key.to_string(),
             size,
@@ -247,15 +277,14 @@ impl ObjectBlobs {
             Error::Precondition { .. } => DomainError::stale(format!(
                 "blob `{key}` changed, or is gone, since the entity tag it was read with"
             )),
-            Error::NotImplemented { .. } | Error::NotSupported { .. } => {
-                DomainError::internal(format!(
-                    "{} does not write `{key}` conditionally ({error}): over S3 that \
-                     takes `objects.options.conditional_put: etag`, for a server that \
-                     honours If-None-Match and If-Match; a directory has \
-                     `put_if_absent` only",
-                    self.describe
-                ))
+            // A conditional write's refusal is phrased in `write`, which knows the mode.
+            Error::NotImplemented { operation, .. } => {
+                DomainError::internal(format!("{} refused {operation} for `{key}`", self.describe))
             }
+            Error::NotSupported { source } => DomainError::internal(format!(
+                "{} does not support what `{key}` needed: {source}",
+                self.describe
+            )),
             other => DomainError::internal(format!("{}: {other}", self.describe)),
         }
     }
@@ -456,6 +485,48 @@ mod tests {
         );
         blobs.delete("a/b.txt").await.unwrap();
         assert!(blobs.get("a/b.txt").await.unwrap().is_none());
+
+        // A blob with a content type is stored too, without it (#244).
+        let typed = || Blob::new(b"\x89PNG".to_vec()).with_content_type("image/png");
+        let created = blobs.put_if_absent("c/d.png", typed()).await.unwrap();
+        assert_eq!(created.size, 4);
+        blobs.put("c/d.png", typed()).await.unwrap();
+        let (blob, info) = blobs.get("c/d.png").await.unwrap().unwrap();
+        assert_eq!(blob.bytes().as_ref(), b"\x89PNG");
+        assert_eq!(blob.content_type(), None);
+        assert_eq!(info.size, 4);
+        // A directory has no `put_if_match`, and says so, content type or not.
+        let err = blobs
+            .put_if_match("c/d.png", typed(), created.etag.as_deref().unwrap_or("x"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, DomainError::Internal { detail, .. } if detail.contains("conditionally") && detail.contains("PutMode::Update")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_store_that_refuses_the_content_type_is_not_blamed_on_conditions() {
+        // Built by hand, the store is sent the content type, and local files refuse it.
+        let directory = tempfile::tempdir().unwrap();
+        let blobs = ObjectBlobs::new(
+            Arc::new(LocalFileSystem::new_with_prefix(directory.path()).unwrap()),
+            "by-hand",
+        );
+        let err = blobs
+            .put(
+                "k",
+                Blob::new(b"1".to_vec()).with_content_type("text/plain"),
+            )
+            .await
+            .unwrap_err();
+        let DomainError::Internal { detail, .. } = &err else {
+            panic!("{err:?}");
+        };
+        assert!(detail.contains("attributes"), "{detail}");
+        assert!(detail.contains("`k`"), "{detail}");
+        assert!(!detail.contains("conditional"), "{detail}");
     }
 
     #[tokio::test]
@@ -497,6 +568,15 @@ mod tests {
     async fn memory_answers_readiness_and_conditional_writes() {
         let blobs = Arc::new(ObjectBlobs::from_url("memory://", &BTreeMap::new()).unwrap());
         assert_eq!(blobs.health_check().check().await, Ok(()));
+        blobs
+            .put(
+                "typed",
+                Blob::new(b"x".to_vec()).with_content_type("text/plain"),
+            )
+            .await
+            .unwrap();
+        let (blob, _) = blobs.get("typed").await.unwrap().unwrap();
+        assert_eq!(blob.content_type(), Some("text/plain"));
         let first = blobs.put("k", Blob::new(b"1".to_vec())).await.unwrap();
         let etag = first.etag.unwrap();
         blobs
