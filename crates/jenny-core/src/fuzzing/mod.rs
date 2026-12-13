@@ -5,7 +5,10 @@
 //! `cargo-fuzz`'s libFuzzer targets call the same functions. The table of every target
 //! is ADR-036's.
 
+pub mod caller;
+pub mod credentials;
 pub mod criteria;
+pub mod member;
 pub mod queryable;
 
 #[cfg(feature = "protobuf")]

@@ -42,6 +42,13 @@
 
 pub mod authentication;
 pub mod authorization;
+/// Fuzz targets: one function per parser or verifier on the authentication path, and
+/// per Cedar input jenny builds, asserting its invariants by panicking (ADR-036).
+/// Compiled only for this crate's tests and under `cargo-fuzz`'s `--cfg fuzzing`,
+/// never into a normal build.
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod identity;
 pub mod profiles;
 pub mod remote;

@@ -39,6 +39,8 @@ rustls-pki-types = { workspace = true }
 rustls-webpki = { workspace = true }
 
 [dev-dependencies]
+# The property tests of the fuzz targets (`fuzzing`, ADR-036).
+proptest = { workspace = true }
 # Checks the Basic credentials introspection sends.
 base64 = { workspace = true }
 # Client certificates for the certificate authenticator's tests.
@@ -50,3 +52,6 @@ futures = { workspace = true }
 tracing-subscriber = { workspace = true }
 # A stand-in identity provider for the JWKS tests.
 tokio = { workspace = true, features = ["net", "io-util", "test-util"] }
+
+[lints]
+workspace = true
