@@ -49,6 +49,12 @@
 pub mod credentials;
 pub mod delegation;
 pub mod domain;
+/// Fuzz targets: one function per parser, asserting its invariants by panicking
+/// (ADR-036). Compiled only for this crate's tests and under `cargo-fuzz`'s
+/// `--cfg fuzzing`, never into a normal build.
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod memory;
 pub mod metrics;
 pub mod port;
@@ -59,6 +65,11 @@ pub mod streams;
 pub mod task;
 pub mod testing;
 pub mod trace;
+
+// The codec target's messages derive `Dto` with `#[dto(krate = ::jenny_core)]`, a path
+// that names this crate from inside it only through this alias.
+#[cfg(all(any(test, fuzzing), feature = "protobuf"))]
+extern crate self as jenny_core;
 
 /// Who the service is: its name and version, as its own `Cargo.toml` states them.
 ///

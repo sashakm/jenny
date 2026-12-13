@@ -57,3 +57,12 @@ all-features = true
 tokio = { workspace = true, features = ["test-util"] }
 # Capturing what the scheduler logs when a lease is lost.
 tracing-subscriber = { workspace = true }
+# The property tests of the fuzz targets (`fuzzing`, ADR-036).
+proptest = { workspace = true }
+# The codec target's messages derive `Dto` (`#[dto(krate = ::jenny_core)]`), and the
+# derive emits `::utoipa` impls when anything turns on `jenny-macros/openapi`.
+jenny-macros = { path = "../jenny-macros", features = ["protobuf"] }
+utoipa = { workspace = true }
+
+[lints]
+workspace = true

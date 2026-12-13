@@ -328,6 +328,16 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   scaffolded project's starter `.proto` comes from `cargo-jenny`'s `proto::starter`,
   which mirrors the templates' DTO doc comments: change both together.
 
+- **Fuzz targets are functions in a crate's hidden `fuzzing` module** (`#[cfg(any(test,
+  fuzzing))]`, ADR-036): one per parser of client bytes, asserting its invariants by
+  panicking, called by `proptest` tests beside it and by `cargo-fuzz` (`--cfg fuzzing`).
+  A new target gets a row in ADR-036's table. Integration tests cannot see the module,
+  nor can another crate's tests. Default case counts keep `just test-all` within about
+  30 s more; `PROPTEST_CASES=10000 cargo test -p <crate> --all-features fuzzing` goes
+  deep. Shrunk failures are committed under `proptest-regressions/`, except a finding:
+  stop, report it to the maintainer privately, never push its input, and fix it in a
+  pull request of its own (ADR-036, "Handling a finding").
+
 ## topmesys
 
 `../topmesys` is the sibling repo providing the in-process broker; jenny uses the
