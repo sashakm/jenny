@@ -395,6 +395,22 @@ async fn each_message_reaches_the_handler_with_the_handshakes_context() {
 }
 
 #[tokio::test]
+async fn a_message_longer_than_the_read_buffer_arrives_whole() {
+    let server = start(MemoryFeed::new(), quiet()).await;
+    let mut ws = connect(&server, "ada", "/notes/n-1/socket").await;
+
+    // Many times the 4 KiB read buffer, so it takes many reads.
+    let long: String = (0..64 * 1024)
+        .map(|i| (b'a' + (i % 26) as u8) as char)
+        .collect();
+    say(&mut ws, &long).await;
+    assert_eq!(text(&mut ws).await["text"], long.as_str());
+    // The buffer it grew to does not hold back the next, short, message.
+    say(&mut ws, "after").await;
+    assert_eq!(text(&mut ws).await["text"], "after");
+}
+
+#[tokio::test]
 async fn a_failed_message_is_answered_and_the_connection_stays_open() {
     let server = start(MemoryFeed::new(), quiet()).await;
     let mut ws = connect(&server, "ada", "/notes/n-1/socket").await;
