@@ -1,6 +1,6 @@
 # ADR-036: Fuzzing the Parsers an Attacker Feeds
 
-**Status:** Accepted — the harness and the request-path targets are implemented (#148); authentication and authorization (#149) and coverage-guided fuzzing at night (#150) are not
+**Status:** Accepted — the harness and the request-path targets are implemented (#148), and so are the authentication and authorization targets (#149); JSON Patch's target (#149) and coverage-guided fuzzing at night (#150) are not
 **Date:** 2026-12-13
 
 ## Context
@@ -110,9 +110,20 @@ A security finding is the exception.
 | `jenny-rest` | `fuzzing::body::body` | a content type and bytes, into a DTO a handler echoes | no panic, never a 5xx; the encoding by `Body`'s documented rule (type and subtype, any case, parameters ignored): `415` for another type, for protobuf without the feature, and for a body without a type; in an encoding the route reads, `413` exactly when over the limit, else `200` exactly when the bytes decode, echoing what they decode to (`Body` validates nothing) | 256 | #148 |
 | `jenny-rest` (`streams`) | `fuzzing::resumption::changes`, `events` | a `Last-Event-ID` (raw bytes) and a query | through the routes, a version read by the documented grammar (`3`, `"3"`, `W/"3"`): a `Last-Event-ID` is never refused, one that is no version is "no version" (`reset` first); else a `?since=` that is no version is `400`; a client at the current version gets the next patch first; an undocumented form (`+3`, `W/3`) gets one of those outcomes; an events stream after any `Last-Event-ID` starts with `reset` | 128 each | #148 |
 | `jenny-grpc` | `fuzzing::length_prefix` | a limit, a body of gRPC frames, the points it is split at | a prefix over the limit is `RESOURCE_EXHAUSTED`, and nothing from the frame that completes it on passes, so the message never reaches the handler; under the limit every byte passes unchanged, a partial frame included (tonic refuses it); the split changes neither | 512 | #148 |
+| `jenny-security` | `fuzzing::signed_key::signed_key`, `is_signed` | a minted key (each family signing, the others published), changed in its header (`alg`, `kid`, `typ`, `crit`, `jku`, …), a claim, a byte, its length, re-signed with `none`, `HS*` over the public key, or an attacker's key; JWS-shaped and arbitrary strings | no panic; signed exactly when the header's `typ` is `jenny-key+jwt` (any case), whatever the `alg`; only the key as minted verifies, with and without revocation, carrying its claims; through `AuthenticationConfig` with hashed keys too, and a hashed key stored under the same string, a key that looks signed is never looked up as a hashed key | 128; 1024 | #149 |
+| `jenny-security` | `fuzzing::jwt::verify_token`, `signed_key_as_token` | a token from Ed25519, P-256, P-384 or RSA (RS/PS), with valid and invalid claims, changed as above (`alg` RS↔PS and ES256↔ES384 included), against a key set served from `127.0.0.1` (the signer's key with or without a declared `alg`, `oct`, 1024-bit RSA, DSA, other curves, `use: enc`, malformed, mismatched `alg`, not keys); a signed API key | no panic; only the unchanged token verifies, exactly when its key is published and a declared `alg` is its own; every key the cache hands out passes the key policy, restated; a signed API key is never a token, even with the service's keys published | 96; 16 | #149 |
+| `jenny-security` | `fuzzing::certificate::certificate` | `rcgen` leaves (common name, URI/DNS/email SANs, serial, validity) from a listed users' CA or a machines' one, each principal-id field, direct or forwarded; leaves with a byte changed; arbitrary bytes | no panic; outside the validity period expired; a leaf that verifies against the users' CA is the resolver's user or refused, never a machine, and only it reaches the resolver; a machine's id is the field named, by its documentation, or it is refused; its SANs, serial, validity and proxy are its attributes | 128 each | #149 |
+| `jenny-security` | `fuzzing::cedar::authorize` | principals of each kind with ids near the one the policies name (padded, trimmed, cased, cut, decomposed, `System::"x"`), roles, resources of valid and invalid kinds with `Adapter` and `Scope` parents, actions, valid and invalid namespaces | through `CedarAuthorizer` over policies naming exact ids, every character escaped: no panic; allowed or `Denied`, never anything else; an unrepresentable namespace or kind is denied; otherwise allowed exactly when a policy names the request: the kind picks the entity type whatever the id, ids compared exactly as given | 256 | #149 |
+| `jenny-security` | `fuzzing::identity::claim_path`, `conform`, `resolve` | claim paths; declared types and any JSON; identity schemas (valid and not) with claim, profile and certificate sources, claims, claimed values, a stored profile, each way of authenticating | no panic; a path accepted exactly by its grammar, displayed as written, looking up its segments; `conform` agrees with its documented rule and passes on only values of the type; a resolved principal (alone and through `IdentityAuthenticator`) keeps its id and kind, carries only declared attributes, `user_editable` ones only as claimed values, each of its type and one of its sources' values | 512 each | #149 |
 
-JSON Patch (ADR-014) has no target yet: it is added once #250 is fixed. Credentials, tokens, certificates, caller headers, scope
-keys, Cedar ids and claim paths are #149's.
+JSON Patch (ADR-014) has no target yet: it is added once #250 is fixed. Two of #149's rows
+restate a rule that lives elsewhere, because the code that enforces it is out of the
+target's reach: the store key rules (`NatsKv`'s check is private to `jenny-messaging`,
+Postgres's is the database's), and the key policy, restated to check what the JWKS
+cache hands out. The JWT target's identity provider is a local listener rather than a
+seam in `JwksCache`, which only fetches over HTTP: the fetch and the filter run as in a
+service. The principal an inbound event restores is `jenny-messaging`'s target, beside
+`Dispatcher`, while `EventCaller`'s reading of the subject is `jenny-core`'s.
 
 ### Handling a finding
 
@@ -148,22 +159,22 @@ repository is public:
 
 - A change to a parser on the request path runs against generated input on its own
   pull request; a new parser of client bytes gets a target and a row in the table.
-- `proptest` is a dev-dependency of four crates; `jenny-core`'s tests also use the derive
+- `proptest` is a dev-dependency of six crates; `jenny-core`'s tests also use the derive
   (`jenny-macros`, and `utoipa` for its `openapi` output) for the codec's messages, through
   an `extern crate self as jenny_core` that exists only for tests and fuzzing.
 - `just test-all` takes a little longer; `PROPTEST_CASES` trades time for depth either
   way.
 - Targets that use a dev-dependency (`jenny-core`'s codec: `jenny-macros` and `utoipa`; `jenny-rest`:
-  `prost`'s derive and `form_urlencoded`) need it as a dependency under
+  `prost`'s derive and `form_urlencoded`; `jenny-security`'s: `rcgen`, `base64` and
+  `tokio`'s `net` and `io-util`) need it as a dependency under
   `cfg(fuzzing)` when `cargo-fuzz` builds them: #150 declares those
   (`[target.'cfg(fuzzing)'.dependencies]`).
 - Findings follow a procedure that keeps them private until the maintainer decides.
 
 ## Not built yet
 
-- Authentication and authorization invariants (#149).
-- Coverage-guided fuzzing at night, with corpora seeded from these strategies (#150).
 - A JSON Patch target, after #250.
+- Coverage-guided fuzzing at night, with corpora seeded from these strategies (#150).
 - A gRPC target end to end through `GrpcRouter`: the length-prefix target stops at
   `codec::Limited`, and that tonic never decodes what it refused is tonic's behaviour,
   covered end to end by `jenny-grpc`'s `a_message_over_the_limit_is_resource_exhausted`

@@ -2241,6 +2241,7 @@ dependencies = [
  "jenny-core",
  "jenny-macros",
  "jsonwebtoken",
+ "proptest",
  "rcgen",
  "reqwest",
  "rustls-pki-types",
