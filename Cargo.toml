@@ -14,6 +14,8 @@ members = [
     "crates/jenny-server",
     "benches/kitchen-sink",
 ]
+# `cargo-fuzz`'s crate (ADR-036): a workspace of its own, built on nightly only.
+exclude = ["fuzz"]
 
 [workspace.package]
 # Every crate ships on this one version: release-plz bumps them together (version_group).

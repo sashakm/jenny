@@ -64,5 +64,11 @@ proptest = { workspace = true }
 jenny-macros = { path = "../jenny-macros", features = ["protobuf"] }
 utoipa = { workspace = true }
 
+# The same, for `cargo-fuzz`'s libFuzzer targets (`fuzz/`, ADR-036), which build the
+# `fuzzing` module with `--cfg fuzzing`: never part of a normal build.
+[target.'cfg(fuzzing)'.dependencies]
+jenny-macros = { workspace = true, features = ["protobuf"] }
+utoipa = { workspace = true }
+
 [lints]
 workspace = true

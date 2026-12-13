@@ -53,5 +53,12 @@ tracing-subscriber = { workspace = true }
 # A stand-in identity provider for the JWKS tests.
 tokio = { workspace = true, features = ["net", "io-util", "test-util"] }
 
+# The same, for `cargo-fuzz`'s libFuzzer targets (`fuzz/`, ADR-036), which build the
+# `fuzzing` module with `--cfg fuzzing`: never part of a normal build.
+[target.'cfg(fuzzing)'.dependencies]
+base64 = { workspace = true }
+rcgen = { workspace = true }
+tokio = { workspace = true, features = ["net", "io-util"] }
+
 [lints]
 workspace = true
