@@ -60,8 +60,8 @@ of this ADR said 1.94.1, read off a summary rather than the manifest; it was wro
 The key-value store, because jenny already depends on `async-nats` for messaging and
 the in-process bus forwards to NATS. JetStream KV has per-key revisions,
 `update(key, value, revision)` as a compare-and-swap, `create` that only succeeds if the
-key is absent, and watch streams. A revision is a `Version`, so `Store<A>` maps onto it
-directly. It is also the natural home for the generic uses of a key-value store: caching,
+key is absent, and watch streams. A revision guards a compare-and-swap on the store's own
+`Version` (ADR-017), so `Store<A>` maps onto it. It is also the natural home for the generic uses of a key-value store: caching,
 idempotency keys, leases.
 
 ### Object storage, through the S3 API

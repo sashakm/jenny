@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -82,8 +83,15 @@ pub(crate) struct Inner {
 /// One bucket, opened — or created — once.
 struct Bucket {
     name: String,
+    /// What this handle's [`Loaded`]s carry their revisions under: the name and a
+    /// number unique in the process, since a revision means nothing in another bucket,
+    /// nor in one of the same name on another server.
+    origin: Arc<str>,
     store: OnceCell<kv::Store>,
 }
+
+/// Numbers the buckets opened in this process, for [`Bucket::origin`].
+static BUCKETS_OPENED: AtomicU64 = AtomicU64::new(0);
 
 impl Nats {
     /// A connection configured by `config`, which is validated when it connects.
@@ -134,6 +142,9 @@ impl Nats {
     ///
     /// Panics when that is not a valid bucket name (letters, digits, `-` and `_`): the
     /// prefix and the kind are configuration and code, so it is a mistake to fix there.
+    ///
+    /// Each call is a handle of its own: save through the one that loaded, or the save
+    /// pays a read to learn the entry's revision (see [`NatsKv`]).
     pub fn kv<A: Aggregate>(&self) -> NatsKv<A> {
         self.kv_in(&format!("{}-{}", self.inner.prefix, A::KIND))
     }
@@ -147,8 +158,10 @@ impl Nats {
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
             "`{bucket}` is not a valid NATS bucket name: use letters, digits, `-` and `_`"
         );
+        let opened = BUCKETS_OPENED.fetch_add(1, Ordering::Relaxed);
         let bucket = Arc::new(Bucket {
             name: bucket.to_string(),
+            origin: format!("{bucket}#{opened}").into(),
             store: OnceCell::new(),
         });
         self.inner
@@ -417,9 +430,11 @@ impl fmt::Debug for Nats {
 /// `{ "version": 3, "document": { … } }`, so versions count writes from 1 as in every
 /// other store, whatever revision the bucket assigns.
 ///
-/// Every save reads the entry, checks its version, and writes with the bucket's
-/// compare-and-swap on the revision it read, so a write between the two is refused
-/// rather than overwritten.
+/// Every save writes with the bucket's compare-and-swap on the entry's revision, so a
+/// write since the aggregate was read is refused rather than overwritten. What this store
+/// loaded or wrote remembers that revision ([`Loaded::store_revision`], under this handle's
+/// own origin), so saving it is one round trip; an aggregate loaded elsewhere, from
+/// another bucket or through another handle, is read again first and its version checked.
 ///
 /// Listing reads every entry in the bucket in one pass and filters, sorts and pages in
 /// memory with the same [`Queryable`] allowlist as [`Memory`](jenny_core::memory::Memory).
@@ -451,6 +466,12 @@ impl<A: Aggregate> NatsKv<A> {
     {
         self.queryable = Queryable::new(paths);
         self
+    }
+
+    /// The bucket's revision this handle recorded on `loaded` when it read or wrote it;
+    /// `None` for what another bucket or handle loaded, which a save reads again first.
+    pub fn revision(&self, loaded: &Loaded<A>) -> Option<u64> {
+        loaded.store_revision(&self.bucket.origin)
     }
 
     async fn store(&self) -> DomainResult<&kv::Store> {
@@ -630,10 +651,11 @@ impl<A: Aggregate> Store<A> for NatsKv<A> {
         jenny_core::metrics::framework::store_operation(&self.bucket.name, "load", async move {
             let key = key::<A>(id)?;
             match self.read(&key).await? {
-                Some((_, stored)) => Ok(Some(Loaded::decode(
-                    stored.document,
-                    Version::new(stored.version),
-                )?)),
+                // The revision lets `save` write conditionally without reading again.
+                Some((revision, stored)) => Ok(Some(
+                    Loaded::<A>::decode(stored.document, Version::new(stored.version))?
+                        .with_store_revision(self.bucket.origin.clone(), revision),
+                )),
                 None => Ok(None),
             }
         })
@@ -645,7 +667,8 @@ impl<A: Aggregate> Store<A> for NatsKv<A> {
             let key = key::<A>(&aggregate.id())?;
             let value = Self::value(encode(&aggregate)?, Version::FIRST)?;
             match self.store().await?.create(&key, value).await {
-                Ok(_) => Loaded::written(aggregate, Version::FIRST),
+                Ok(revision) => Ok(Loaded::written(aggregate, Version::FIRST)?
+                    .with_store_revision(self.bucket.origin.clone(), revision)),
                 Err(e) if e.kind() == kv::CreateErrorKind::AlreadyExists => Err(
                     DomainError::conflict(format!("{} {key} already exists", A::KIND)),
                 ),
@@ -661,20 +684,29 @@ impl<A: Aggregate> Store<A> for NatsKv<A> {
         jenny_core::metrics::framework::store_operation(&self.bucket.name, "save", async move {
             let key = key::<A>(&aggregate.id())?;
             let read_at = aggregate.version();
-            let Some((revision, stored)) = self.read(&key).await? else {
-                return Err(DomainError::not_found());
+            // What this store loaded carries the entry's revision, which is all the
+            // compare-and-swap needs; anything else is read first, to learn it.
+            let revision = match aggregate.store_revision(&self.bucket.origin) {
+                Some(revision) => revision,
+                None => {
+                    let Some((revision, stored)) = self.read(&key).await? else {
+                        return Err(DomainError::not_found());
+                    };
+                    let current = Version::new(stored.version);
+                    if current != read_at {
+                        return Err(stale_write::<A>(&key, read_at, current));
+                    }
+                    revision
+                }
             };
-            let current = Version::new(stored.version);
-            if current != read_at {
-                return Err(stale_write::<A>(&key, read_at, current));
-            }
             let next = read_at.next();
             let value = Self::value(aggregate.document()?, next)?;
             match self.store().await?.update(&key, value, revision).await {
-                Ok(_) => Loaded::written(aggregate.into_inner(), next),
-                // Someone wrote between the read and this update.
+                Ok(revision) => Ok(Loaded::written(aggregate.into_inner(), next)?
+                    .with_store_revision(self.bucket.origin.clone(), revision)),
+                // Someone wrote since it was read, or removed it.
                 Err(e) if e.kind() == kv::UpdateErrorKind::WrongLastRevision => {
-                    Err(stale_write::<A>(&key, read_at, next))
+                    Err(self.lost_race(&key, read_at).await)
                 }
                 Err(e) => Err(DomainError::internal(format!(
                     "writing `{key}` to NATS bucket: {e}"
@@ -842,6 +874,22 @@ fn key<A: Aggregate>(id: &A::Id) -> DomainResult<String> {
             "the {} id `{key}` cannot be a NATS key: use letters, digits and `-/_=.`",
             A::KIND
         )))
+    }
+}
+
+impl<A: Aggregate> NatsKv<A> {
+    /// Why a compare-and-swap on `key`, read at `read_at`, was refused: removed since, or
+    /// written by someone else. Read once more, on the failure path only, to say which.
+    async fn lost_race(&self, key: &str, read_at: Version) -> DomainError {
+        match self.read(key).await {
+            Ok(None) => DomainError::not_found(),
+            Ok(Some((_, stored))) => stale_write::<A>(key, read_at, Version::new(stored.version)),
+            // Still a lost race, whatever the second read ran into.
+            Err(_) => DomainError::conflict(format!(
+                "{} {key} was changed by someone else since it was read at version {read_at}",
+                A::KIND
+            )),
+        }
     }
 }
 

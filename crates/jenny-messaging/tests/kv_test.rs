@@ -6,7 +6,7 @@
 //! missing server is a failure rather than a skip.
 
 use jenny_core::domain::{Aggregate, Criteria, DomainError, DomainResult, Page, ValueKind};
-use jenny_core::port::{Context, Events, Store, StoreExt, Version};
+use jenny_core::port::{Context, Events, Loaded, Store, StoreExt, Version};
 use jenny_core::testing::RecordedEvents;
 use jenny_messaging::NatsConnectionConfig;
 use jenny_messaging::kv::{Nats, NatsKv};
@@ -215,6 +215,128 @@ async fn stale_writes_are_refused_and_concurrent_ones_cannot_both_win() {
         "one version per successful save, none lost"
     );
     kv.delete_bucket().await;
+}
+
+#[tokio::test]
+async fn a_save_of_what_the_store_loaded_writes_at_the_revision_it_was_read_at() {
+    let Some(kv) = Fixture::new().await else {
+        return;
+    };
+    let id = "s1".to_string();
+    kv.sessions
+        .insert(Session::new("s1", "ada", 0))
+        .await
+        .unwrap();
+
+    // `find` remembers the entry's revision, and a save hands back the new one, so a
+    // load-change-save is a read and a compare-and-swap, never a second read.
+    let found = kv.sessions.load(&id).await.unwrap();
+    let read_at = kv
+        .sessions
+        .revision(&found)
+        .expect("a loaded entry carries its revision");
+    let mut session = found;
+    session.visits = 1;
+    let saved = kv.sessions.save(session).await.unwrap();
+    assert_eq!(saved.version().get(), 2);
+    let written_at = kv
+        .sessions
+        .revision(&saved)
+        .expect("a saved entry carries its revision");
+    assert!(written_at > read_at);
+    let mut again = saved;
+    again.visits = 2;
+    let again = kv.sessions.save(again).await.unwrap();
+    assert_eq!(again.version().get(), 3);
+    let reloaded = kv.sessions.load(&id).await.unwrap();
+    assert_eq!(
+        kv.sessions.revision(&reloaded),
+        kv.sessions.revision(&again)
+    );
+    // An insert records the revision it created, too.
+    let inserted = kv
+        .sessions
+        .insert(Session::new("s2", "grace", 0))
+        .await
+        .unwrap();
+    assert!(kv.sessions.revision(&inserted).is_some());
+
+    // Loaded elsewhere, without a revision: read first, and still refused when stale.
+    let current = kv.sessions.load(&id).await.unwrap();
+    let elsewhere = Loaded::<Session>::decode(current.stored().clone(), current.version()).unwrap();
+    assert_eq!(kv.sessions.revision(&elsewhere), None);
+    let stale = Loaded::<Session>::decode(current.stored().clone(), Version::FIRST).unwrap();
+    assert!(matches!(
+        kv.sessions.save(stale).await.unwrap_err(),
+        DomainError::Conflict { .. }
+    ));
+    assert_eq!(
+        kv.sessions.save(elsewhere).await.unwrap().version().get(),
+        4
+    );
+
+    // A save that loses the race says so with the version the winner wrote; one of a
+    // key removed since it was read says that.
+    let stale = kv.sessions.load(&id).await.unwrap();
+    kv.sessions.change(&id, Session::close).await.unwrap();
+    let err = kv.sessions.save(stale).await.unwrap_err();
+    assert!(
+        matches!(&err, DomainError::Conflict { detail } if detail.contains("now at 5")),
+        "{err}"
+    );
+    let removed = kv.sessions.load(&id).await.unwrap();
+    kv.sessions.remove(&id, None).await.unwrap();
+    assert!(matches!(
+        kv.sessions.save(removed).await.unwrap_err(),
+        DomainError::NotFound
+    ));
+    kv.delete_bucket().await;
+}
+
+#[tokio::test]
+async fn a_revision_read_in_one_bucket_never_writes_in_another() {
+    let (Some(a), Some(b)) = (Fixture::new().await, Fixture::new().await) else {
+        return;
+    };
+    let id = "s1".to_string();
+    // In `a`, the key's entry is the bucket's second message: revision 2, version 1.
+    a.sessions
+        .insert(Session::new("other", "grace", 0))
+        .await
+        .unwrap();
+    a.sessions
+        .insert(Session::new("s1", "ada", 0))
+        .await
+        .unwrap();
+    let from_a = a.sessions.load(&id).await.unwrap();
+    assert_eq!(a.sessions.revision(&from_a), Some(2));
+    // In `b`, the same key is at revision 2 too, but at version 2.
+    b.sessions
+        .insert(Session::new("s1", "ada", 0))
+        .await
+        .unwrap();
+    b.sessions.change(&id, Session::close).await.unwrap();
+    assert_eq!(
+        b.sessions.revision(&from_a),
+        None,
+        "another bucket's revision"
+    );
+
+    // Saved into `b`, it is read and version-checked there, and refused as stale
+    // rather than written at a revision that happens to match.
+    let mut stale = from_a;
+    stale.visits = 7;
+    assert!(matches!(
+        b.sessions.save(stale).await.unwrap_err(),
+        DomainError::Conflict { .. }
+    ));
+    let in_b = b.sessions.load(&id).await.unwrap();
+    assert_eq!(
+        (in_b.version().get(), in_b.visits, in_b.closed),
+        (2, 0, true)
+    );
+    a.delete_bucket().await;
+    b.delete_bucket().await;
 }
 
 #[tokio::test]
