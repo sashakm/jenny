@@ -23,9 +23,13 @@
 //! The patch applies to what `GET` returns, which includes fields a `PUT` does not take:
 //! an `id`, an `archived` flag. A `PUT` body ignores those, so a patch changing one
 //! would succeed without effect. To prevent that, the forwarded request carries the
-//! paths the patch changed, and [`Body`](crate::Body) refuses with `422` when a field it
-//! ignored is one of them. The convention this needs, and the scaffold follows, is that
-//! a `PUT` accepts the `GET` representation and ignores what it does not use.
+//! paths the patch changed and the representation before the patch, and
+//! [`Body`](crate::Body) refuses with `422` when a field it ignored in either is one of
+//! them, inside one, or contains one: so removing an ignored field is refused too. A
+//! patch that turns the document into another kind of JSON value (an object into an
+//! array or a scalar) is `422` before the `PUT` is called. The convention this needs,
+//! and the scaffold follows, is that a `PUT` accepts the `GET` representation and
+//! ignores what it does not use.
 //!
 //! ### Authorization
 //!
@@ -64,19 +68,28 @@ pub const JSON_PATCH_CONTENT_TYPE: &str = "application/json-patch+json";
 const ACCEPT_PATCH: HeaderName = HeaderName::from_static("accept-patch");
 
 /// What the derived `PATCH` hands the `PUT` it forwards to: which paths the patch
-/// changed, so [`Body`](crate::Body) can refuse one its type ignores.
+/// changed, and the representation it changed them in, so [`Body`](crate::Body) can
+/// refuse a path its type ignores before the patch or after it.
 #[derive(Clone, Debug)]
 pub(crate) struct PatchedPaths {
     paths: Arc<[String]>,
+    before: Arc<Value>,
     checked: Arc<AtomicBool>,
 }
 
 impl PatchedPaths {
-    fn new(paths: Vec<String>) -> Self {
+    fn new(paths: Vec<String>, before: Value) -> Self {
         Self {
             paths: paths.into(),
+            before: Arc::new(before),
             checked: Arc::default(),
         }
+    }
+
+    /// The representation the `GET` returned, before the patch: a field the body's
+    /// type ignores there and the patch removed is not in the body it reads.
+    pub(crate) fn before(&self) -> &Value {
+        &self.before
     }
 
     /// The changed path that collides with a field the body's type ignored, if any. A
@@ -178,7 +191,11 @@ async fn apply(
     // when one fails), which a copy does not need.
     let mut after = before.clone();
     json_patch::patch_unsafe(&mut after, &patch).map_err(|e| rejected(&e))?;
-    let patched = PatchedPaths::new(Changes::between(&before, &after).paths().collect());
+    if let Some(problem) = reshaped(&before, &after) {
+        return Err(problem);
+    }
+    let changed = Changes::between(&before, &after).paths().collect();
+    let patched = PatchedPaths::new(changed, before);
 
     // --- 3. the result, through the resource's own PUT -----------------------------
     let body = serde_json::to_vec(&after).expect("a JSON value always serialises");
@@ -202,6 +219,31 @@ async fn apply(
         );
     }
     Ok(response)
+}
+
+/// A patch that changed what kind of JSON value the document is, `422`. A `PUT` body
+/// type reads an object, but serde's derived `Deserialize` also reads a struct from an
+/// array of its fields in order, which has no keys for `Body` to compare with the
+/// changed paths: the client would patch the resource through a representation it
+/// never got from the `GET`.
+fn reshaped(before: &Value, after: &Value) -> Option<Problem> {
+    fn kind(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Bool(_) => "a boolean",
+            Value::Number(_) => "a number",
+            Value::String(_) => "a string",
+            Value::Array(_) => "an array",
+            Value::Object(_) => "an object",
+        }
+    }
+    let (was, is) = (kind(before), kind(after));
+    (was != is).then(|| {
+        Problem::unprocessable(format!(
+            "the patch replaced the document, {was}, with {is}; \
+             it cannot change its shape through this resource"
+        ))
+    })
 }
 
 fn is_json_patch(parts: &Parts) -> bool {
@@ -331,7 +373,7 @@ mod tests {
 
     #[test]
     fn a_collision_is_the_same_path_one_inside_it_or_one_containing_it() {
-        let patched = PatchedPaths::new(vec!["/author/name".into(), "/tags".into()]);
+        let patched = PatchedPaths::new(vec!["/author/name".into(), "/tags".into()], Value::Null);
         assert_eq!(patched.changed_within("/author/name"), Some("/author/name"));
         assert_eq!(patched.changed_within("/author"), Some("/author/name"));
         assert_eq!(patched.changed_within("/tags/0/colour"), Some("/tags"));
