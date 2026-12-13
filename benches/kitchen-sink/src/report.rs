@@ -54,6 +54,9 @@ pub struct ScenarioResult {
     #[serde(default)]
     pub protocol: Protocol,
     pub features: String,
+    /// An objects scenario's attachment size, in bytes; absent for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_bytes: Option<u64>,
     /// The numbers, unless the scenario failed before or while measuring: the requests,
     /// or a streams scenario's writes.
     pub summary: Option<Summary>,
@@ -139,6 +142,14 @@ pub fn render_markdown(report: &Report) -> String {
             render_streams(&mut out, report, store);
             continue;
         }
+        if report
+            .scenarios
+            .iter()
+            .any(|s| s.store == store && s.payload_bytes.is_some())
+        {
+            render_objects(&mut out, report, store);
+            continue;
+        }
         let _ = write!(
             out,
             "\n## {store}\n\n\
@@ -179,7 +190,132 @@ pub fn render_markdown(report: &Report) -> String {
         }
         render_pairs(&mut out, report, store);
     }
+    render_object_backends(&mut out, report);
     out
+}
+
+/// Throughput in MiB/s: `per_second` successful transfers of `bytes` each.
+pub fn mib_per_second(per_second: f64, bytes: u64) -> f64 {
+    per_second * bytes as f64 / (1024.0 * 1024.0)
+}
+
+/// An attachment size as the scenarios name it: `1 KiB`, `64 KiB`, `1 MiB`.
+fn size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1024 * 1024 && b % (1024 * 1024) == 0 => format!("{} MiB", b / (1024 * 1024)),
+        b if b >= 1024 && b % 1024 == 0 => format!("{} KiB", b / 1024),
+        b => format!("{b} B"),
+    }
+}
+
+fn failure(scenario: &ScenarioResult) -> String {
+    scenario
+        .failure
+        .as_deref()
+        .unwrap_or("no result")
+        .replace(['\n', '|'], " ")
+}
+
+/// An objects store's table: the generic one, with each scenario's attachment size and
+/// its throughput in MiB/s beside req/s.
+fn render_objects(out: &mut String, report: &Report, store: &str) {
+    let _ = write!(
+        out,
+        "\n## {store}\n\n\
+         MiB/s is req/s times the attachment's size: uploaded for `attach`, downloaded for `download`.\n\n\
+         | scenario | size | requests | req/s | MiB/s | p50 | p90 | p99 | p99.9 | max | errors |\n\
+         |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
+    );
+    for scenario in report.scenarios.iter().filter(|s| s.store == store) {
+        let bytes = scenario.payload_bytes.unwrap_or(0);
+        match &scenario.summary {
+            Some(s) => {
+                let l = &s.latency_us;
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | {} | {:.1} | {:.1} | {} | {} | {} | {} | {} | {} |",
+                    scenario.name,
+                    size(bytes),
+                    s.requests,
+                    s.requests_per_second,
+                    mib_per_second(s.requests_per_second, bytes),
+                    l.p50,
+                    l.p90,
+                    l.p99,
+                    l.p99_9,
+                    l.max,
+                    errors(s)
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "| {} | {} | – | – | – | – | – | – | – | – | failed: {} |",
+                    scenario.name,
+                    size(bytes),
+                    failure(scenario)
+                );
+            }
+        }
+    }
+}
+
+/// The objects scenarios side by side: per workload and size, the MiB/s of each blob
+/// store, in report order. A store whose run is missing or failed shows `–`.
+fn render_object_backends(out: &mut String, report: &Report) {
+    let objects: Vec<_> = report
+        .scenarios
+        .iter()
+        .filter(|s| s.payload_bytes.is_some())
+        .collect();
+    let mut stores: Vec<&str> = Vec::new();
+    let mut rows: Vec<(&str, u64)> = Vec::new();
+    for scenario in &objects {
+        if !stores.contains(&scenario.store.as_str()) {
+            stores.push(&scenario.store);
+        }
+        let row = (
+            scenario.workload.as_str(),
+            scenario.payload_bytes.unwrap_or(0),
+        );
+        if !rows.contains(&row) {
+            rows.push(row);
+        }
+    }
+    if stores.len() < 2 {
+        return;
+    }
+    let _ = write!(
+        out,
+        "\n## objects: MiB/s by store\n\n| workload | size | {} |\n|---|---:|{}\n",
+        stores.join(" | "),
+        "---:|".repeat(stores.len())
+    );
+    for (workload, bytes) in rows {
+        let cells: Vec<String> = stores
+            .iter()
+            .map(|store| {
+                objects
+                    .iter()
+                    .find(|s| {
+                        s.store == *store
+                            && s.workload == workload
+                            && s.payload_bytes == Some(bytes)
+                    })
+                    .and_then(|s| s.summary.as_ref())
+                    .map_or_else(
+                        || "–".to_string(),
+                        |s| format!("{:.1}", mib_per_second(s.requests_per_second, bytes)),
+                    )
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "| {workload} | {} | {} |",
+            size(bytes),
+            cells.join(" | ")
+        );
+    }
 }
 
 /// A streams store's table: per scenario the writers' throughput (and its change from the
@@ -442,6 +578,7 @@ mod tests {
             workload: "get".to_string(),
             protocol: Protocol::Rest,
             features: "server".to_string(),
+            payload_bytes: None,
             streams: None,
             failure: summary
                 .is_none()
@@ -516,6 +653,7 @@ mod tests {
             workload: workload.to_string(),
             protocol,
             features: "server,grpc".to_string(),
+            payload_bytes: None,
             streams: None,
             failure: summary.is_none().then(|| "it broke".into()),
             summary,
@@ -636,6 +774,7 @@ mod tests {
             workload: "fanout".to_string(),
             protocol: Protocol::Rest,
             features: "server,streams,websocket,security".to_string(),
+            payload_bytes: None,
             summary: Some(summary(writes, 300, 900)),
             streams: Some(StreamsSummary {
                 subscribers,
@@ -814,5 +953,127 @@ mod tests {
             table.contains("Without numbers in a or b: postgres-open-get\n"),
             "{table}"
         );
+    }
+
+    #[test]
+    fn throughput_in_mib_per_second_is_requests_times_size() {
+        assert_eq!(mib_per_second(1024.0, 1024), 1.0);
+        assert_eq!(mib_per_second(3.0, 1024 * 1024), 3.0);
+        assert_eq!(mib_per_second(100.0, 64 * 1024), 6.25);
+        assert_eq!(mib_per_second(0.0, 1024), 0.0);
+        assert_eq!(size(1024), "1 KiB");
+        assert_eq!(size(64 * 1024), "64 KiB");
+        assert_eq!(size(1024 * 1024), "1 MiB");
+        assert_eq!(size(1000), "1000 B");
+    }
+
+    fn object(store: &str, workload: &str, bytes: u64, summary: Option<Summary>) -> ScenarioResult {
+        let label = match bytes {
+            1024 => "1k",
+            65536 => "64k",
+            _ => "1m",
+        };
+        ScenarioResult {
+            name: format!("{store}-open-{workload}-{label}"),
+            store: store.to_string(),
+            security: "open".to_string(),
+            workload: workload.to_string(),
+            protocol: Protocol::Rest,
+            features: "server,objects".to_string(),
+            payload_bytes: Some(bytes),
+            streams: None,
+            failure: summary.is_none().then(|| "S3 said no".into()),
+            summary,
+        }
+    }
+
+    #[test]
+    fn objects_stores_get_mib_per_second_and_a_table_by_store() {
+        let report = report(
+            "abc",
+            vec![
+                object(
+                    "objects-memory",
+                    "attach",
+                    1024 * 1024,
+                    Some(summary(200.0, 900, 4000)),
+                ),
+                object(
+                    "objects-memory",
+                    "download",
+                    65536,
+                    Some(summary(1600.0, 300, 900)),
+                ),
+                object(
+                    "objects-s3",
+                    "attach",
+                    1024 * 1024,
+                    Some(summary(50.0, 9000, 40000)),
+                ),
+                object("objects-s3", "download", 65536, None),
+                result(
+                    "graph-memory-open-links",
+                    "graph-memory",
+                    Some(summary(9000.0, 50, 200)),
+                ),
+            ],
+        );
+        let markdown = render_markdown(&report);
+        assert_eq!(
+            markdown
+                .matches("| scenario | size | requests | req/s | MiB/s |")
+                .count(),
+            2
+        );
+        assert!(
+            markdown.contains(
+                "| objects-memory-open-attach-1m | 1 MiB | 400 | 200.0 | 200.0 | 900 | 1800 | 4000 | 8000 | 12000 | 0 |"
+            ),
+            "{markdown}"
+        );
+        assert!(
+            markdown
+                .contains("| objects-memory-open-download-64k | 64 KiB | 3200 | 1600.0 | 100.0 |"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains(
+                "| objects-s3-open-download-64k | 64 KiB | – | – | – | – | – | – | – | – | failed: S3 said no |"
+            ),
+            "{markdown}"
+        );
+        // Side by side, a failed run as `–`.
+        let by_store = markdown.find("\n## objects: MiB/s by store\n").unwrap();
+        assert!(markdown[by_store..].contains("| workload | size | objects-memory | objects-s3 |"));
+        assert!(
+            markdown[by_store..].contains("| attach | 1 MiB | 200.0 | 50.0 |"),
+            "{markdown}"
+        );
+        assert!(
+            markdown[by_store..].contains("| download | 64 KiB | 100.0 | – |"),
+            "{markdown}"
+        );
+        // A graph store gets the generic table.
+        assert!(markdown.contains("\n## graph-memory\n\n| scenario | requests | req/s |"));
+        // One objects store alone has nothing to compare with.
+        let alone = report_of(vec![object(
+            "objects-file",
+            "attach",
+            1024,
+            Some(summary(10.0, 1, 2)),
+        )]);
+        assert!(!render_markdown(&alone).contains("MiB/s by store"));
+        // The size survives the JSON; reports without it still parse.
+        let json = serde_json::to_string(&report).unwrap();
+        assert_eq!(serde_json::from_str::<Report>(&json).unwrap(), report);
+        assert!(
+            !serde_json::to_string(&report.scenarios[4])
+                .unwrap()
+                .contains("payload_bytes")
+        );
+    }
+
+    fn report_of(scenarios: Vec<ScenarioResult>) -> Report {
+        report("abc", scenarios)
     }
 }

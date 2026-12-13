@@ -21,9 +21,9 @@ use anyhow::{Context as _, bail};
 use clap::{Args, Parser, Subcommand};
 use tokio::sync::watch;
 
-use crate::load::Load;
+use crate::load::{Fixture, Load};
 use crate::report::{Meta, Parameters, Report, ScenarioResult};
-use crate::scenario::{Backend, Scenario};
+use crate::scenario::{Backend, Scenario, Workload};
 use crate::service::Launch;
 use crate::stats::Summary;
 use crate::streams::StreamsSummary;
@@ -305,6 +305,7 @@ async fn run_scenarios(args: RunArgs) -> anyhow::Result<ExitCode> {
             workload: scenario.workload.to_string(),
             protocol: scenario.protocol,
             features: scenario.features(),
+            payload_bytes: scenario.payload.map(|bytes| bytes as u64),
             summary,
             streams,
             failure,
@@ -374,12 +375,32 @@ impl Run<'_> {
             .collect();
         let mut database = None;
         let mut jetstream = None;
+        let mut directory = None;
+        if scenario.store.in_directory() {
+            // A fresh directory per scenario, removed after it.
+            let path = std::env::temp_dir().join(format!("jenny-{}", self.unique));
+            fs::create_dir_all(&path)?;
+            let url = url::Url::from_directory_path(&path)
+                .map_err(|()| anyhow::anyhow!("{} is not an absolute path", path.display()))?;
+            env.insert("JENNY__OBJECTS__URL".into(), url.to_string());
+            directory = Some(path);
+        }
         match scenario.store.backend {
-            Some(Backend::Postgres) => {
-                let server = &self.urls[&Backend::Postgres];
+            Some(backend @ (Backend::Postgres | Backend::Age)) => {
+                let server = &self.urls[&backend];
                 let url = service::create_database(server, &self.unique).await?;
                 env.insert("JENNY__PERSISTENCE__POSTGRES__URL".into(), url);
                 database = Some(server);
+            }
+            Some(Backend::S3) => {
+                // A prefix of the scenario's own in `just bench`'s bucket, signed with the
+                // credentials it exports (AWS_ACCESS_KEY_ID, …), which the service inherits.
+                env.insert(
+                    "JENNY__OBJECTS__URL".into(),
+                    format!("s3://{}/{}", service::S3_BUCKET, self.unique),
+                );
+                env.insert("AWS_ENDPOINT".into(), self.urls[&Backend::S3].clone());
+                env.insert("AWS_ALLOW_HTTP".into(), "true".into());
             }
             Some(Backend::Nats) => {
                 env.insert(
@@ -421,6 +442,14 @@ impl Run<'_> {
                 streams::NATS_STREAM
             );
         }
+        if let Some(path) = directory
+            && let Err(error) = fs::remove_dir_all(&path)
+        {
+            eprintln!(
+                "jenny-bench:   could not remove {}: {error:#}",
+                path.display()
+            );
+        }
         if let Some(server) = database {
             // Best effort: the container is thrown away at the end anyway.
             if let Err(error) = service::drop_database(server, &self.unique).await {
@@ -460,6 +489,7 @@ impl Run<'_> {
             }
             let user = keys.as_ref().map(|(user, _)| user.as_str());
             let ids = load::seed(addr, user, self.load.seed_size).await?;
+            let fixture = seed_fixture(scenario, addr, user, &ids).await?;
             let load = Load {
                 concurrency: scenario.contenders.unwrap_or(self.load.concurrency),
                 ..self.load
@@ -472,6 +502,7 @@ impl Run<'_> {
                 scenario.rest_update(),
                 load,
                 ids,
+                fixture,
             )
             .await
         };
@@ -514,6 +545,36 @@ impl Run<'_> {
         stopped?;
         Ok((summary, Some(streams)))
     }
+}
+
+/// What the objects and graph scenarios need beyond the seeded notes: the attachment,
+/// already on each note `download` reads; the seeded links.
+async fn seed_fixture(
+    scenario: &Scenario,
+    addr: std::net::SocketAddr,
+    api_key: Option<&str>,
+    ids: &[String],
+) -> anyhow::Result<Fixture> {
+    let mut fixture = Fixture::default();
+    if let Some(size) = scenario.payload {
+        let file = load::payload(size);
+        if scenario.workload == Workload::Download {
+            load::seed_attachments(addr, api_key, ids, &file).await?;
+        }
+        fixture.payload = Some(file);
+    }
+    if matches!(
+        scenario.workload,
+        Workload::Link | Workload::Unlink | Workload::Links
+    ) {
+        let links = load::plan_links(ids, scenario::LINKS_PER_NOTE);
+        if links.is_empty() {
+            bail!("the graph scenarios need at least two seeded notes (--seed-size)");
+        }
+        load::seed_links(addr, api_key, &links).await?;
+        fixture.links = links.into();
+    }
+    Ok(fixture)
 }
 
 #[cfg(test)]

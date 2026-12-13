@@ -1,6 +1,7 @@
 //! The scenarios, as data: a store, security off or on, a workload, and the protocol it
-//! runs over; and the streams scenarios: a stream source, a subscriber kind and how many
-//! subscribers.
+//! runs over; the streams scenarios: a stream source, a subscriber kind and how many
+//! subscribers; and the objects and graph scenarios: attachments of a size on a blob
+//! store, and links between notes in memory or in Apache AGE.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -12,6 +13,10 @@ use serde::{Deserialize, Serialize};
 pub enum Backend {
     Postgres,
     Nats,
+    /// An S3-compatible server (RustFS) with a bucket `just bench` made.
+    S3,
+    /// Postgres with Apache AGE, apart from [`Backend::Postgres`]: another image.
+    Age,
 }
 
 impl Backend {
@@ -20,14 +25,18 @@ impl Backend {
         match self {
             Backend::Postgres => "postgres",
             Backend::Nats => "nats",
+            Backend::S3 => "s3",
+            Backend::Age => "age",
         }
     }
 
-    /// The variable `just bench` passes the backend's URL in.
+    /// The variable `just bench` passes the backend's URL in: for S3 its endpoint.
     pub fn url_variable(self) -> &'static str {
         match self {
             Backend::Postgres => "JENNY_BENCH_POSTGRES_URL",
             Backend::Nats => "JENNY_BENCH_NATS_URL",
+            Backend::S3 => "JENNY_BENCH_S3_URL",
+            Backend::Age => "JENNY_BENCH_AGE_URL",
         }
     }
 
@@ -36,6 +45,8 @@ impl Backend {
         match self {
             Backend::Postgres => "JENNY_BENCH_POSTGRES_IMAGE",
             Backend::Nats => "JENNY_BENCH_NATS_IMAGE",
+            Backend::S3 => "JENNY_BENCH_S3_IMAGE",
+            Backend::Age => "JENNY_BENCH_AGE_IMAGE",
         }
     }
 }
@@ -158,6 +169,18 @@ pub enum Workload {
     /// scenarios, as many clients as [`Scenario::contenders`] says. Never in
     /// [`Workload::ALL`].
     Contend,
+    /// `PUT /api/notes/{id}/attachment` of [`Scenario::payload`] bytes, on one of the
+    /// first [`ATTACHED_NOTES`] seeded notes: the objects scenarios.
+    Attach,
+    /// `GET /api/notes/{id}/attachment`, one of those notes' attachments, seeded first.
+    Download,
+    /// `PUT /api/notes/{id}/links/{target}` between two random seeded notes: the graph
+    /// scenarios, on a seeded graph.
+    Link,
+    /// `DELETE /api/notes/{id}/links/{target}`, a random seeded link.
+    Unlink,
+    /// `GET /api/notes/{id}/links`, a random seeded note.
+    Links,
 }
 
 impl Workload {
@@ -178,6 +201,11 @@ impl Workload {
             Workload::Mixed => "mixed",
             Workload::Fanout => "fanout",
             Workload::Contend => "contend",
+            Workload::Attach => "attach",
+            Workload::Download => "download",
+            Workload::Link => "link",
+            Workload::Unlink => "unlink",
+            Workload::Links => "links",
         }
     }
 }
@@ -274,6 +302,74 @@ pub const DEFAULT_CONTENDERS: [usize; 4] = [1, 2, 4, 8];
 /// The stores the contention scenarios run on: one per way a save is versioned.
 pub const CONTENDED_STORES: [&str; 4] = ["memory", "postgres", "postgres-outbox", "nats"];
 
+/// The largest attachment the objects scenarios send, and the service's
+/// `server.body_limit` there: the default (256 KiB) would refuse it.
+const OBJECTS_BODY_LIMIT: &str = "2097152";
+
+/// The objects scenarios' stores: one binary built with `objects`, its attachments in
+/// memory (no `objects.url`), in a fresh directory (`file://`) or under a fresh prefix of
+/// an S3 bucket. The notes stay in memory.
+pub const OBJECT_STORES: [Store; 3] = [
+    Store {
+        name: "objects-memory",
+        features: &["objects"],
+        env: &[("JENNY__SERVER__BODY_LIMIT", OBJECTS_BODY_LIMIT)],
+        backend: None,
+        protocols: &[Protocol::Rest],
+    },
+    Store {
+        name: "objects-file",
+        features: &["objects"],
+        env: &[("JENNY__SERVER__BODY_LIMIT", OBJECTS_BODY_LIMIT)],
+        backend: None,
+        protocols: &[Protocol::Rest],
+    },
+    Store {
+        name: "objects-s3",
+        features: &["objects"],
+        env: &[("JENNY__SERVER__BODY_LIMIT", OBJECTS_BODY_LIMIT)],
+        backend: Some(Backend::S3),
+        protocols: &[Protocol::Rest],
+    },
+];
+
+/// Attachment sizes of the objects scenarios, a scenario each: the name's suffix and
+/// the bytes.
+pub const PAYLOADS: [(&str, usize); 3] = [("1k", 1024), ("64k", 64 * 1024), ("1m", 1024 * 1024)];
+
+/// The seeded notes the objects scenarios attach to and download from, at most: a
+/// bounded footprint (100 MiB at 1 MiB) whatever `--seed-size` says.
+pub const ATTACHED_NOTES: usize = 100;
+
+/// The graph scenarios' stores: one binary built with `graph`, its links in memory (no
+/// database), or notes and links in Postgres with Apache AGE, a database per scenario.
+pub const GRAPH_STORES: [Store; 2] = [
+    Store {
+        name: "graph-memory",
+        features: &["graph"],
+        env: &[],
+        backend: None,
+        protocols: &[Protocol::Rest],
+    },
+    Store {
+        name: "graph-age",
+        features: &["graph"],
+        env: &[],
+        backend: Some(Backend::Age),
+        protocols: &[Protocol::Rest],
+    },
+];
+
+impl Store {
+    /// Whether the scenario's attachments go to a fresh directory of its own (`file://`).
+    pub fn in_directory(&self) -> bool {
+        self.name == "objects-file"
+    }
+}
+
+/// Links each seeded note gets in the graph scenarios, to other seeded notes at random.
+pub const LINKS_PER_NOTE: usize = 5;
+
 /// One run of the service: `<store>-<open|secured>-<workload>`, or
 /// `<store>-<open|secured>-<rest|grpc>-<workload>` on a store with both protocols.
 #[derive(Debug)]
@@ -288,6 +384,8 @@ pub struct Scenario {
     /// The writers of a contention scenario (`Workload::Contend`), which replace
     /// `--concurrency`; `None` for the others.
     pub contenders: Option<usize>,
+    /// The attachment size of an objects scenario, in bytes; `None` for the others.
+    pub payload: Option<usize>,
 }
 
 impl Scenario {
@@ -306,6 +404,16 @@ impl Scenario {
             protocol,
             streams: None,
             contenders: None,
+            payload: None,
+        }
+    }
+
+    /// `<store>-open-<attach|download>-<size>`.
+    fn objects(store: &'static Store, workload: Workload, (size, bytes): (&str, usize)) -> Self {
+        Self {
+            name: format!("{}-open-{workload}-{size}", store.name),
+            payload: Some(bytes),
+            ..Self::new(store, false, workload, Protocol::Rest)
         }
     }
 
@@ -333,6 +441,7 @@ impl Scenario {
             protocol: Protocol::Rest,
             streams: Some(streams),
             contenders: None,
+            payload: None,
         }
     }
 
@@ -395,7 +504,8 @@ fn ascending(counts: &[usize]) -> Vec<usize> {
 /// Every scenario, stores in report order, then security, then workload, then protocol,
 /// so a REST run and its gRPC twin follow each other; then the contention scenarios, by
 /// store and each of `contenders`, fewest first; then the streams scenarios, by source,
-/// subscriber kind and each of `subscribers`, fewest first.
+/// subscriber kind and each of `subscribers`, fewest first; then the objects scenarios,
+/// by store, workload and size; then the graph scenarios, by store and workload.
 pub fn matrix_with(subscribers: &[usize], contenders: &[usize]) -> Vec<Scenario> {
     let mut scenarios = Vec::new();
     for store in &STORES {
@@ -424,6 +534,18 @@ pub fn matrix_with(subscribers: &[usize], contenders: &[usize]) -> Vec<Scenario>
                 };
                 scenarios.push(Scenario::streams(store, streams));
             }
+        }
+    }
+    for store in &OBJECT_STORES {
+        for workload in [Workload::Attach, Workload::Download] {
+            for payload in PAYLOADS {
+                scenarios.push(Scenario::objects(store, workload, payload));
+            }
+        }
+    }
+    for store in &GRAPH_STORES {
+        for workload in [Workload::Link, Workload::Unlink, Workload::Links] {
+            scenarios.push(Scenario::new(store, false, workload, Protocol::Rest));
         }
     }
     scenarios
@@ -458,14 +580,20 @@ mod tests {
         let all = matrix();
         // Four REST-only stores, and two with both protocols; then the contention
         // scenarios, four stores by four writer counts; then the streams scenarios, two
-        // sources by three subscriber kinds by three subscriber counts.
-        assert_eq!(all.len(), 4 * 2 * 5 + 2 * 2 * 5 * 2 + 4 * 4 + 2 * 3 * 3);
+        // sources by three subscriber kinds by three subscriber counts; then the objects
+        // scenarios, three stores by two workloads by three sizes; then the graph
+        // scenarios, two stores by three workloads.
+        assert_eq!(
+            all.len(),
+            4 * 2 * 5 + 2 * 2 * 5 * 2 + 4 * 4 + 2 * 3 * 3 + 3 * 2 * 3 + 2 * 3
+        );
         let unique: BTreeSet<_> = names(&all).into_iter().collect();
         assert_eq!(unique.len(), all.len());
         assert_eq!(all[0].name, "memory-open-create");
         assert_eq!(all[39].name, "nats-secured-mixed");
         assert_eq!(all[79].name, "postgres-grpc-secured-grpc-mixed");
-        assert_eq!(all.last().unwrap().name, "streams-nats-ws-s1000");
+        assert_eq!(all[113].name, "streams-nats-ws-s1000");
+        assert_eq!(all.last().unwrap().name, "graph-age-open-links");
     }
 
     #[test]
@@ -548,7 +676,7 @@ mod tests {
 
     #[test]
     fn a_filter_selects_by_substring_and_none_selects_all() {
-        assert_eq!(select(matrix(), &[]).len(), 114);
+        assert_eq!(select(matrix(), &[]).len(), 138);
         let open_postgres = select(matrix(), &["postgres-open-".to_string()]);
         assert_eq!(
             names(&open_postgres),
@@ -696,7 +824,85 @@ mod tests {
         );
         assert_eq!(
             backends(&matrix()),
-            BTreeSet::from([Backend::Postgres, Backend::Nats])
+            BTreeSet::from([Backend::Postgres, Backend::Nats, Backend::S3, Backend::Age])
         );
+        // RustFS and AGE only when an S3 or AGE scenario is selected.
+        assert!(backends(&select(matrix(), &["objects-memory".into()])).is_empty());
+        assert!(backends(&select(matrix(), &["objects-file".into()])).is_empty());
+        assert_eq!(
+            backends(&select(matrix(), &["objects".into()])),
+            BTreeSet::from([Backend::S3])
+        );
+        assert_eq!(
+            backends(&select(matrix(), &["graph".into()])),
+            BTreeSet::from([Backend::Age])
+        );
+        assert!(backends(&select(matrix(), &["graph-memory".into()])).is_empty());
+        assert_eq!(Backend::S3.name(), "s3");
+        assert_eq!(Backend::Age.url_variable(), "JENNY_BENCH_AGE_URL");
+    }
+
+    #[test]
+    fn objects_scenarios_are_each_blob_store_workload_and_size() {
+        let objects = select(matrix(), &["objects-".into()]);
+        assert_eq!(objects.len(), 18);
+        assert_eq!(
+            names(&objects)[..6],
+            [
+                "objects-memory-open-attach-1k",
+                "objects-memory-open-attach-64k",
+                "objects-memory-open-attach-1m",
+                "objects-memory-open-download-1k",
+                "objects-memory-open-download-64k",
+                "objects-memory-open-download-1m",
+            ]
+        );
+        assert_eq!(objects[2].payload, Some(1024 * 1024));
+        assert_eq!(objects[4].payload, Some(64 * 1024));
+        assert_eq!(objects[4].workload, Workload::Download);
+        // One binary, open, every attachment within the body limit it is started with.
+        assert!(objects.iter().all(|s| {
+            !s.secured
+                && s.features() == "server,objects"
+                && s.config_file() == "open.yaml"
+                && s.store
+                    .env
+                    .contains(&("JENNY__SERVER__BODY_LIMIT", OBJECTS_BODY_LIMIT))
+        }));
+        let limit: usize = OBJECTS_BODY_LIMIT.parse().unwrap();
+        assert!(PAYLOADS.iter().all(|(_, bytes)| *bytes < limit));
+        assert!(objects[6].store.in_directory());
+        assert_eq!(objects[6].name, "objects-file-open-attach-1k");
+        assert!(!objects[0].store.in_directory() && !objects[12].store.in_directory());
+        assert_eq!(objects[12].store.backend, Some(Backend::S3));
+        // Only they have a payload.
+        assert!(
+            matrix()
+                .iter()
+                .filter(|s| !s.name.starts_with("objects-"))
+                .all(|s| s.payload.is_none())
+        );
+    }
+
+    #[test]
+    fn graph_scenarios_are_each_link_store_and_workload() {
+        let graph = select(matrix(), &["graph-".into()]);
+        assert_eq!(
+            names(&graph),
+            [
+                "graph-memory-open-link",
+                "graph-memory-open-unlink",
+                "graph-memory-open-links",
+                "graph-age-open-link",
+                "graph-age-open-unlink",
+                "graph-age-open-links",
+            ]
+        );
+        assert!(graph.iter().all(|s| s.features() == "server,graph"));
+        assert_eq!(graph[0].store.backend, None);
+        assert_eq!(graph[5].store.backend, Some(Backend::Age));
+        assert_eq!(graph[2].workload, Workload::Links);
+        // `-link` also selects `-links`, as the README warns.
+        assert_eq!(select(matrix(), &["-link".into()]).len(), 4);
     }
 }

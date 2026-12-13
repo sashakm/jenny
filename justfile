@@ -1212,12 +1212,14 @@ test-identity:
       cargo test -p jenny --features server,security --example identity
 
 # Load benchmarks of the kitchen sink over REST and gRPC, single-key contention per store,
-# and its event streams' fan-out over SSE and WebSocket (benches/kitchen-sink/README.md): an
-# on-demand report, never a CI gate. The harness builds the example once per feature set
-# and runs each scenario against a fresh release-build process and fresh backend state;
-# this starts only the backends the selected scenarios need, once, as `test-postgres` and
-# `test-nats` do, and stops them on exit. `just bench postgres-open --duration 5s`.
-[doc('load-test the kitchen sink per store, outbox, security and protocol, single-key contention per store, and its streams fan-out; report under target/bench (docker for Postgres and NATS)')]
+# its event streams' fan-out over SSE and WebSocket, attachments on object storage and
+# links in Apache AGE (benches/kitchen-sink/README.md): an on-demand report, never a CI
+# gate. The harness builds the example once per feature set and runs each scenario
+# against a fresh release-build process and fresh backend state; this starts only the
+# backends the selected scenarios need, once, as `test-postgres`, `test-nats`,
+# `test-objects` and `test-age` do, and stops them on exit.
+# `just bench postgres-open --duration 5s`.
+[doc('load-test the kitchen sink per store, outbox, security and protocol, single-key contention per store, its streams fan-out, attachments and links; report under target/bench (docker for Postgres, NATS, RustFS and AGE)')]
 [positional-arguments]
 bench *args:
   #!/usr/bin/env bash
@@ -1256,6 +1258,37 @@ bench *args:
       sleep 1
     done
     export JENNY_BENCH_NATS_URL="nats://127.0.0.1:$(port "$nats" 4222)"
+  fi
+  if [[ " $needs " == *" s3 "* ]]; then
+    s3="jenny-bench-s3-$$"
+    export JENNY_BENCH_S3_IMAGE="rustfs/rustfs:1.0.6"
+    docker run -d --rm --name "$s3" -p 127.0.0.1::9000 \
+        -e RUSTFS_ACCESS_KEY=jenny -e RUSTFS_SECRET_KEY=jenny-secret "$JENNY_BENCH_S3_IMAGE" >/dev/null
+    names+=("$s3")
+    endpoint="http://127.0.0.1:$(port "$s3" 9000)"
+    # The bucket, as `test-objects` makes it; each scenario writes under a prefix of its own.
+    for attempt in $(seq 1 30); do
+      curl -sf -o /dev/null --aws-sigv4 "aws:amz:us-east-1:s3" --user jenny:jenny-secret \
+          -X PUT "$endpoint/jenny-bench" && break
+      [ "$attempt" = 30 ] && { docker logs "$s3"; echo "the S3 server never accepted a bucket" >&2; exit 1; }
+      sleep 1
+    done
+    # The harness hands the endpoint to the service; the credentials reach it inherited.
+    export JENNY_BENCH_S3_URL="$endpoint" AWS_REGION=us-east-1 \
+        AWS_ACCESS_KEY_ID=jenny AWS_SECRET_ACCESS_KEY=jenny-secret
+  fi
+  if [[ " $needs " == *" age "* ]]; then
+    age="jenny-bench-age-$$"
+    export JENNY_BENCH_AGE_IMAGE="apache/age:release_PG18_1.8.0"
+    docker run -d --rm --name "$age" -e POSTGRES_USER=jenny -e POSTGRES_PASSWORD=jenny \
+        -e POSTGRES_DB=jenny -p 127.0.0.1::5432 "$JENNY_BENCH_AGE_IMAGE" >/dev/null
+    names+=("$age")
+    for attempt in $(seq 1 61); do
+      docker exec "$age" pg_isready -h 127.0.0.1 -U jenny -q && break
+      [ "$attempt" = 61 ] && { docker logs "$age"; echo "Postgres with AGE never got ready" >&2; exit 1; }
+      sleep 1
+    done
+    export JENNY_BENCH_AGE_URL="postgres://jenny:jenny@127.0.0.1:$(port "$age" 5432)/jenny"
   fi
   bench run "$@"
 
