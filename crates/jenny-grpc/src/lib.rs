@@ -39,6 +39,12 @@
 
 mod adapter;
 mod codec;
+/// Fuzz targets: one function per parser, asserting its invariants by panicking
+/// (ADR-036). Compiled only for this crate's tests and under `cargo-fuzz`'s
+/// `--cfg fuzzing`, never into a normal build.
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod health;
 mod listing;
 pub mod reflection;

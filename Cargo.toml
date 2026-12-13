@@ -178,3 +178,11 @@ darling = "0.24"
 tempfile = "3"
 # Compile-fail tests of the derives.
 trybuild = "1"
+# Property-based tests of the fuzz targets (ADR-036): `std` only, without `fork` and
+# `timeout`, which no target needs.
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[workspace.lints.rust]
+# `cargo-fuzz` builds with `--cfg fuzzing`, which compiles each crate's hidden
+# `fuzzing` module (ADR-036).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
