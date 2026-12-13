@@ -38,6 +38,11 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+# The property tests of the fuzz targets (`fuzzing`, ADR-036).
+proptest = { workspace = true }
 tempfile = { workspace = true }
 # Paused time, for the bus handler's retry delays.
 tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

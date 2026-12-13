@@ -2145,6 +2145,7 @@ dependencies = [
  "futures",
  "jenny-core",
  "nkeys",
+ "proptest",
  "rustls",
  "serde",
  "serde_json",
