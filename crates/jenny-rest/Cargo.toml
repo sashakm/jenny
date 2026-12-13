@@ -64,6 +64,13 @@ tower = { workspace = true, features = ["util"] }
 tokio-tungstenite = { workspace = true }
 # Forwarded client certificates in the tests arrive URL-encoded.
 percent-encoding = { workspace = true }
+# The property tests of the fuzz targets (`fuzzing`, ADR-036), and the query strings
+# the resumption target reads.
+proptest = { workspace = true }
+form_urlencoded = { workspace = true }
+
+[lints]
+workspace = true
 
 # Everything is feature-gated, so docs.rs would otherwise show next to nothing.
 [package.metadata.docs.rs]

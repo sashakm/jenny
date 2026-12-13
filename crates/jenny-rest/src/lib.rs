@@ -110,6 +110,12 @@ mod conditional;
 #[cfg(feature = "streams")]
 pub mod events;
 mod extract;
+/// Fuzz targets: one function per parser, asserting its invariants by panicking
+/// (ADR-036). Compiled only for this crate's tests and under `cargo-fuzz`'s
+/// `--cfg fuzzing`, never into a normal build.
+#[cfg(any(test, fuzzing))]
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod metrics;
 pub mod patch;
 mod problem;
