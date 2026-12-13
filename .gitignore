@@ -2,6 +2,7 @@
 .*swp
 /target
 coverage.xml
+*.profraw
 /site/public
 /site/static/brand
 /site/quoted
