@@ -173,8 +173,11 @@ async fn apply(
     };
 
     // --- 2. the patch, applied to it ----------------------------------------------
+    // `after` is a copy that a failed patch leaves behind, so the patch is applied
+    // without json-patch's own rollback (`patch` undoes the operations already applied
+    // when one fails), which a copy does not need.
     let mut after = before.clone();
-    json_patch::patch(&mut after, &patch).map_err(|e| rejected(&e))?;
+    json_patch::patch_unsafe(&mut after, &patch).map_err(|e| rejected(&e))?;
     let patched = PatchedPaths::new(Changes::between(&before, &after).paths().collect());
 
     // --- 3. the result, through the resource's own PUT -----------------------------

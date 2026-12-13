@@ -265,6 +265,23 @@ async fn a_patch_that_cannot_apply_is_unprocessable_and_a_failed_test_is_a_confl
 }
 
 #[tokio::test]
+async fn a_patch_that_fails_after_moving_a_value_up_changes_nothing() {
+    let (router, _) = service(true).await;
+
+    let reply = patch_with(
+        &router,
+        json!([
+            { "op": "move", "from": "/title", "path": "" },
+            { "op": "remove", "path": "/title" },
+        ]),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(reply.body["type"], "urn:jenny:problem:unprocessable");
+    assert_eq!(get(&router).await.body["title"], "Shopping");
+}
+
+#[tokio::test]
 async fn the_puts_own_validation_still_applies() {
     let (router, _) = service(true).await;
     let reply = patch_with(
