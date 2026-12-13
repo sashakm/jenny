@@ -106,8 +106,7 @@ A security finding is the exception.
 | `jenny-rest` (`streams`) | `fuzzing::resumption::changes`, `events` | a `Last-Event-ID` (raw bytes) and a query | through the routes, a version read by the documented grammar (`3`, `"3"`, `W/"3"`): a `Last-Event-ID` is never refused, one that is no version is "no version" (`reset` first); else a `?since=` that is no version is `400`; a client at the current version gets the next patch first; an undocumented form (`+3`, `W/3`) gets one of those outcomes; an events stream after any `Last-Event-ID` starts with `reset` | 128 each | #148 |
 | `jenny-grpc` | `fuzzing::length_prefix` | a limit, a body of gRPC frames, the points it is split at | a prefix over the limit is `RESOURCE_EXHAUSTED`, and nothing from the frame that completes it on passes, so the message never reaches the handler; under the limit every byte passes unchanged, a partial frame included (tonic refuses it); the split changes neither | 512 | #148 |
 
-JSON Patch (ADR-014) has no target yet: it is added once #250 is fixed. The `Body` target
-leaves out the two header forms of #252 until its fix is merged. Credentials, tokens, certificates, caller headers, scope
+JSON Patch (ADR-014) has no target yet: it is added once #250 is fixed. Credentials, tokens, certificates, caller headers, scope
 keys, Cedar ids and claim paths are #149's.
 
 ### Handling a finding

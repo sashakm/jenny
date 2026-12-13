@@ -75,15 +75,7 @@ pub fn body(content_type: Option<&str>, bytes: &[u8]) {
                 (Some(_), false) => StatusCode::OK,
                 (None, false) => StatusCode::BAD_REQUEST,
             };
-            // Known gap, #252 (fixed by #253): `axum::Json` checks a JSON header again
-            // and refuses these forms the rule reads as JSON with `400`, before the
-            // body is read. Remove once #253 is merged.
-            let known_gap = encoding == Declared::Json
-                && status == StatusCode::BAD_REQUEST
-                && content_type.is_some_and(refused_by_axum);
-            if !known_gap {
-                assert_eq!(status, expected, "{encoding:?}, {} bytes", bytes.len());
-            }
+            assert_eq!(status, expected, "{encoding:?}, {} bytes", bytes.len());
             if status == StatusCode::OK {
                 assert!(
                     Some(echoed()) == decoded,
@@ -92,17 +84,6 @@ pub fn body(content_type: Option<&str>, bytes: &[u8]) {
             }
         }
     }
-}
-
-/// The JSON declarations of #252: whitespace before the parameters, or an empty name
-/// before `+json`.
-fn refused_by_axum(content_type: &str) -> bool {
-    let essence = content_type.split(';').next().unwrap_or_default();
-    content_type.contains(';') && essence.ends_with([' ', '\t'])
-        || essence
-            .trim_end_matches([' ', '\t'])
-            .split_once('/')
-            .is_some_and(|(_, subtype)| subtype.eq_ignore_ascii_case("+json"))
 }
 
 fn decode_json(bytes: &[u8]) -> Option<Note> {
