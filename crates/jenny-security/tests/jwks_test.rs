@@ -266,6 +266,7 @@ async fn tokens_for_another_audience_issuer_or_time_are_rejected() {
         ("aud", json!("someone-else")),
         ("iss", json!("https://evil.example.com/")),
         ("exp", json!(now() - 3600)),
+        ("nbf", json!(now() + 3600)),
     ] {
         let mut claims = claims();
         claims[field] = value;
@@ -275,6 +276,21 @@ async fn tokens_for_another_audience_issuer_or_time_are_rejected() {
         assert!(
             verifier.verify_token(&token(claims)).await.is_err(),
             "a token with the wrong `{field}` must be rejected"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_token_whose_nbf_has_arrived_or_is_within_the_leeway_is_accepted() {
+    let provider = rsa_provider().await;
+    let verifier = verifier(&provider);
+    for nbf in [now() - 3600, now(), now() + 30] {
+        let mut claims = claims();
+        claims["nbf"] = json!(nbf);
+        assert!(
+            verifier.verify_token(&token(claims)).await.is_ok(),
+            "`nbf` {nbf} at {}",
+            now()
         );
     }
 }

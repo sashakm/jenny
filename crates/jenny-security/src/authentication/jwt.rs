@@ -180,7 +180,11 @@ impl JwtAuthContextConfig {
         Ok(self.jwks_cache.read_jwk(kid).await?)
     }
 
-    /// Validate JWT signature, expiration and issuer and decode token into [TokenData]<[JwtClaims]>
+    /// Validate JWT signature, expiration, not-before and issuer and decode token into
+    /// [TokenData]<[JwtClaims]>
+    ///
+    /// `exp` must not have passed and an `nbf` must have arrived, each with 60 seconds
+    /// of leeway for clock skew (RFC 7519 §4.1.4, §4.1.5).
     ///
     /// Before the signature is checked, the token's `alg` must be one the cache's
     /// [`KeyPolicy`] accepts for its key: of the key's own family and curve, and the
@@ -211,6 +215,9 @@ impl JwtAuthContextConfig {
                 self.create_token_decoder(&jwk).map(|decoder| {
                     let mut validation = jsonwebtoken::Validation::new(header.alg);
                     validation.validate_aud = false;
+                    // jsonwebtoken leaves `nbf` unchecked unless asked; a token issued
+                    // for later is not valid yet.
+                    validation.validate_nbf = true;
                     if !self.valid_issuers.is_empty() {
                         validation.set_issuer(&self.valid_issuers);
                         validation.required_spec_claims.insert("iss".to_string());

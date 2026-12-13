@@ -248,16 +248,13 @@ pub fn verify_token(
                 Some(None) => true,
                 Some(Some(declared)) => *declared == format!("{:?}", signer.alg()),
             };
-        // A future `nbf` is not documented either way, so the outcome of such a token,
-        // as issued, is left open; a changed one must still be refused.
-        let open = not_yet_valid(claims);
         match verified {
             Ok(data) => {
                 assert!(unchanged, "a changed token verified: {mutation:?}");
-                assert!(expected || open, "verified against {served:?}");
+                assert!(expected, "verified against {served:?}");
                 assert_eq!(Some(&Value::from(data.claims.user_id)), claims.get("sub"));
             }
-            Err(e) => assert!(!expected || open, "the token as issued was refused: {e}"),
+            Err(e) => assert!(!expected, "the token as issued was refused: {e}"),
         }
     });
 }
@@ -289,28 +286,20 @@ pub fn signed_key_as_token(signer: Family, owner: &str) {
     });
 }
 
-/// Whether the token's `nbf` lies beyond the leeway, a reading `verify_token` does not
-/// document.
-fn not_yet_valid(claims: &Map<String, Value>) -> bool {
-    claims
-        .get("nbf")
-        .and_then(Value::as_u64)
-        .is_some_and(|nbf| nbf > now() + 60)
-}
-
 /// Whether the claims make a token the verifier accepts, signature aside, by
-/// `verify_token`'s documentation ("signature, expiration and issuer") and the claims'
-/// types: a string `sub`, `iat`, `exp` and any `nbf` as unsigned integers, `exp` not
-/// past (60 s of leeway), `iss` the issuer, any `aud` a string or list of strings. A
-/// future `nbf` is not documented as checked, so the target holds no reading of it
-/// (`not_yet_valid`).
+/// `verify_token`'s documentation ("signature, expiration, not-before and issuer") and
+/// the claims' types: a string `sub`, `iat`, `exp` and any `nbf` as unsigned integers,
+/// `exp` not past and `nbf` not ahead (60 s of leeway each), `iss` the issuer, any `aud`
+/// a string or list of strings.
 fn claims_valid(claims: &Map<String, Value>) -> bool {
     let time = |name: &str| claims.get(name).and_then(Value::as_u64);
     let leeway = 60;
     claims.get("sub").is_some_and(Value::is_string)
         && time("iat").is_some()
         && time("exp").is_some_and(|exp| exp + leeway >= now())
-        && claims.get("nbf").is_none_or(|nbf| nbf.as_u64().is_some())
+        && claims
+            .get("nbf")
+            .is_none_or(|nbf| nbf.as_u64().is_some_and(|nbf| nbf <= now() + leeway))
         && claims.get("iss").and_then(Value::as_str) == Some(ISSUER)
         && claims.get("aud").is_none_or(|aud| {
             aud.is_string()
