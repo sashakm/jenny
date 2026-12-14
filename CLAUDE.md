@@ -96,6 +96,7 @@ just fuzz <target> [s]  # one libFuzzer target for s seconds (60) with its seeds
 just fuzz-all [s]       # every libFuzzer target in turn, s seconds each (30), stopping at the first crash
 just fuzz-seeds         # rewrite the seed corpora in fuzz/corpus (fuzz/examples/seeds.rs)
 just package            # package + verify every crate as crates.io will see it
+just deny               # cargo-deny against deny.toml (advisories, licences, bans, sources) + no path crate outside the workspace (needs cargo-deny)
 just site               # build the website in site/ (zola; `site-serve` serves it locally)
 just site-check         # build it and check its internal and external links (zola)
 ```
@@ -350,6 +351,15 @@ Which ones a change needs is in the `verify` skill. Run `cargo fmt --all` before
   `[target.'cfg(fuzzing)'.dependencies]` for `cargo-fuzz`. The nightly workflow is
   `.github/workflows/fuzz.yml`; its crash artifacts are private, and a crash follows the
   same finding procedure.
+
+- **The dependency tree has a policy: `deny.toml`** (`just deny`, the CI `deny` job, and
+  the daily `advisories` workflow on `main`). Every exception in it (an advisory
+  `ignore`, a licence `exceptions` entry, a duplicate `skip`) carries its reason;
+  revisit an ignore when its crate is updated. A new dependency's licence must be on
+  the `allow` list, or the pull request says why it is added. Dev-dependencies are
+  licence-checked too (`include-dev`). A committed `[patch]` fails: a git one in
+  cargo-deny's sources check, a path one in `scripts/check-registry-sources.sh`, which
+  `just deny` runs after it, because cargo-deny skips crates without a source.
 
 ## topmesys
 

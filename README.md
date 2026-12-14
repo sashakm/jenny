@@ -1407,6 +1407,12 @@ Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
 dual licensed as above, without any additional terms or conditions.
 
+The dependency tree is checked by [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny)
+on every pull request, and daily for new RustSec advisories: no known vulnerability, no
+unmaintained or yanked crate, only licences compatible with `MIT OR Apache-2.0`, only
+crates.io as a source, and no OpenSSL. The policy, with the reason for every exception,
+is [`deny.toml`](deny.toml); `just deny` runs the check locally.
+
 [`Store<A>`]: https://docs.rs/jenny/latest/jenny/port/trait.Store.html
 [`Context`]: https://docs.rs/jenny/latest/jenny/port/struct.Context.html
 [`Validate`]: https://docs.rs/jenny/latest/jenny/domain/validation/trait.Validate.html
