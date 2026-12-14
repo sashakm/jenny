@@ -2,6 +2,36 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0](https://github.com/sashakm/jenny/compare/v0.2.0...v0.3.0) - 2026-12-14
+
+### 🚀 Features
+
+- *(persistence)* Declare graph labels, so concurrent first writes to a new AGE graph do not fail ([#248](https://github.com/sashakm/jenny/pull/248))
+
+### 🐛 Bug Fixes
+
+- *(messaging)* List a NatsKv bucket in one pass with a consumer it deletes ([#231](https://github.com/sashakm/jenny/pull/231))
+- *(messaging)* A bus-backed StreamHub delivers one event name's events in publish order ([#246](https://github.com/sashakm/jenny/pull/246))
+- *(rest)* Apply a JSON Patch to its copy without json-patch's rollback ([#251](https://github.com/sashakm/jenny/pull/251))
+- *(rest)* Read JSON once Body has classified the Content-Type ([#253](https://github.com/sashakm/jenny/pull/253))
+- *(rest)* Refuse a derived PATCH that removes an ignored field or reshapes the root ([#255](https://github.com/sashakm/jenny/pull/255))
+- *(objects)* A blob with a content type can be stored in a file:// directory ([#247](https://github.com/sashakm/jenny/pull/247))
+
+### ⚡ Performance
+
+- *(server)* Set TCP_NODELAY on accepted connections ([#235](https://github.com/sashakm/jenny/pull/235))
+- *(rest)* Write a WebSocket's ready feed events, then flush once ([#239](https://github.com/sashakm/jenny/pull/239))
+- *(rest)* Keep a 4 KiB WebSocket read buffer, so an idle poll no longer zero-fills 128 KiB per event ([#249](https://github.com/sashakm/jenny/pull/249))
+- *(core)* [**breaking**] List Memory over shared documents, under a read lock ([#232](https://github.com/sashakm/jenny/pull/232))
+- *(messaging)* Single-key contention measured, 409 kept for unconditional changes, NatsKv saves without a second read ([#241](https://github.com/sashakm/jenny/pull/241))
+
+### 🧪 Testing
+
+- *(cli)* Compare only dependency tables in the template-majors check ([#225](https://github.com/sashakm/jenny/pull/225))
+- Property-based fuzzing of authentication and authorization invariants ([#256](https://github.com/sashakm/jenny/pull/256))
+- Property-based fuzzing of the request-path parsers, and the harness (security testing 1/3) ([#254](https://github.com/sashakm/jenny/pull/254))
+- Coverage-guided cargo-fuzz targets, run nightly in CI (security testing 3/3) ([#257](https://github.com/sashakm/jenny/pull/257))
+
 ## [0.2.0](https://github.com/sashakm/jenny/compare/v0.1.0...v0.2.0) - 2026-12-09
 
 ### 🚀 Features
