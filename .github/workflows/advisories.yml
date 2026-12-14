@@ -1,0 +1,35 @@
+name: advisories
+
+# New RustSec advisories appear without any change to the code, so the dependency tree on
+# main is checked for them every day, not only when a pull request runs ci.yml's `deny`
+# job (#151). A new advisory fails this workflow, and GitHub's failed-workflow
+# notification is what reaches the maintainer; it opens no issue. Fix it with an update,
+# or add an `ignore` with its reason to deny.toml.
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advisories
+  cancel-in-progress: true
+
+jobs:
+  advisories:
+    name: RustSec advisories on main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
+        with:
+          command: check
+          arguments: --all-features
+          command-arguments: advisories
+          rust-version: "1.94"
