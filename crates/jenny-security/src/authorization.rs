@@ -3884,32 +3884,45 @@ mod tests {
         let authorizer = Arc::new(CedarAuthorizer::from_source(source.clone()));
         authorizer.refresh().await.unwrap();
 
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        // The readers run until the swapper has swapped often enough, not for a fixed
+        // count: on a loaded machine a fixed count can end before the swapper ran at all.
+        const SWAPS: usize = 20;
+        let stop = Arc::new(AtomicBool::new(false));
+        let swaps = Arc::new(AtomicUsize::new(0));
         let swapper = {
-            let (authorizer, stop) = (authorizer.clone(), stop.clone());
+            let (authorizer, stop, swaps) = (authorizer.clone(), stop.clone(), swaps.clone());
             tokio::spawn(async move {
-                let mut swaps = 0;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    source.set(if swaps % 2 == 0 {
+                while !stop.load(Ordering::Relaxed) {
+                    source.set(if swaps.load(Ordering::Relaxed) % 2 == 0 {
                         new.clone()
                     } else {
                         old.clone()
                     });
                     authorizer.refresh().await.unwrap();
-                    swaps += 1;
+                    swaps.fetch_add(1, Ordering::Relaxed);
                     tokio::task::yield_now().await;
                 }
-                swaps
             })
         };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         let readers: Vec<_> = (0..3)
             .map(|_| {
-                let authorizer = authorizer.clone();
+                let (authorizer, swaps) = (authorizer.clone(), swaps.clone());
                 tokio::spawn(async move {
                     let who = principal("u-1", &["A"]);
-                    for _ in 0..300 {
+                    let mut reads = 0;
+                    while reads < 300 || swaps.load(Ordering::Relaxed) < SWAPS {
+                        assert!(
+                            tokio::time::Instant::now() < deadline,
+                            "the set was swapped {} times in 60 s",
+                            swaps.load(Ordering::Relaxed)
+                        );
                         let request = AccessRequest::new("GET", route("/x"));
                         assert!(allows(&authorizer, &who, request).await, "saw a mixed set");
+                        reads += 1;
+                        tokio::task::yield_now().await;
                     }
                 })
             })
@@ -3917,8 +3930,9 @@ mod tests {
         for reader in readers {
             reader.await.unwrap();
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(swapper.await.unwrap() > 1, "the set was swapped meanwhile");
+        stop.store(true, Ordering::Relaxed);
+        swapper.await.unwrap();
+        assert!(swaps.load(Ordering::Relaxed) >= SWAPS);
     }
 
     #[tokio::test(start_paused = true)]

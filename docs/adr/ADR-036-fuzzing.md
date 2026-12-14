@@ -1,6 +1,6 @@
 # ADR-036: Fuzzing the Parsers an Attacker Feeds
 
-**Status:** Accepted — the harness and the request-path targets are implemented (#148), and so are the authentication and authorization targets and JSON Patch's (#149); coverage-guided fuzzing at night (#150) is not
+**Status:** Accepted — implemented: the harness and the request-path targets (#148), the authentication and authorization targets and JSON Patch's (#149), and coverage-guided fuzzing at night (#150)
 **Date:** 2026-12-13
 
 ## Context
@@ -31,6 +31,13 @@ Two techniques fit, with different costs:
 Every target is a property test that runs in `cargo test` (so in `just test-all`, `just
 test` and CI) on every pull request, and the same target runs under libFuzzer at night
 (#150). A target is written once.
+
+What runs where:
+
+| Where | Engine | Toolchain | How long | Inputs |
+|---|---|---|---|---|
+| every pull request (`just test`, `just test-all`) | `proptest`, the strategies beside each target | stable | the default cases below, about 30 s in all | generated afresh, shrunk failures replayed from `proptest-regressions/` |
+| every night (`.github/workflows/fuzz.yml`), and by hand (`just fuzz`, `just fuzz-all`) | libFuzzer through `cargo-fuzz`, AddressSanitizer | nightly | 10 minutes per target in CI | the committed seeds, then a corpus kept in the CI cache that grows run by run |
 
 ### A target is a function in a hidden `fuzzing` module
 
@@ -127,6 +134,71 @@ seam in `JwksCache`, which only fetches over HTTP: the fetch and the filter run 
 service. The principal an inbound event restores is `jenny-messaging`'s target, beside
 `Dispatcher`, while `EventCaller`'s reading of the subject is `jenny-core`'s.
 
+### libFuzzer at night
+
+`fuzz/` is a `cargo-fuzz` crate (`cargo-fuzz = true`, `publish = false`) with a
+`[workspace]` of its own, outside jenny's (`[workspace] exclude`), so `cargo test
+--workspace`, `just check`, `just package` and `just msrv` neither build nor see it. It
+depends on the six crates with every feature, as `--all-features` does.
+
+- **One libFuzzer target per function in the table**, in
+  `fuzz/fuzz_targets/<crate>_<module>_<function>.rs` (`core_criteria_from_query`,
+  `messaging_envelope`): it calls that function, by its full path, and nothing else, so
+  an invariant lives in one place. `jenny-core`'s `tests/fuzz_targets.rs` fails when a
+  row's function does not exist, has no target or no `[[bin]]`, when a target names no
+  row, and when a `fuzzing` module has a `pub fn` returning nothing that is in no row
+  (the few oracles the targets share are listed there by name).
+- **Inputs are derived on the fuzz side.** A target over `&str` or `&[u8]` takes
+  libFuzzer's bytes. Any other reads them through `arbitrary`, into types of
+  `jenny-fuzz`'s library (`fuzz/src/`) that stay inside the domain the function
+  documents, as its strategies do: finite floats, timestamps in the well-known
+  `Timestamp`'s range, a system principal's `<service>/<component>`, the strategies'
+  word lists and weights, and ids near the ones a policy names (the same, padded,
+  cased, cut), so that exact matches are reached at all. A crash is then the target's
+  finding, never an input it does not take. Inputs the target builds itself (a token it
+  signs, a certificate it issues) stay the target's.
+- **Seeds** are committed in `fuzz/corpus/<target>/`, small and without secrets, written by
+  `just fuzz-seeds` (`fuzz/examples/seeds.rs`) from the tests' vectors: listing query
+  strings, XFCC and nginx headers, bodies, patches and versions, protobuf messages and
+  gRPC frames, and tokens, signed keys and certificates minted with keys generated for
+  that run alone. An input type with a raw form reads `seed:` followed by the vector
+  (`jenny_fuzz::generate::SEED`; each type says how the vector maps onto the
+  function's arguments), so a seed stays readable and libFuzzer mutates around it. A
+  structured target without one starts from a few fixed byte strings; its vectors are
+  its generators' word lists. Dictionaries (`fuzz/dict/<target>.dict`) give the
+  textual formats' tokens: the listing query syntax, credential headers and XFCC, JWS
+  headers, `caller-subject`.
+- **Recipes.** `just fuzz <target> [seconds]` (60 by default) runs one target with its
+  seeds and dictionary; `just fuzz-all [seconds]` (30) runs every target in turn and
+  stops at the first crash. Both need nightly and `cargo install cargo-fuzz`. The
+  corpus grows in `fuzz/corpus-work/<target>`, ignored by git; the seeds are read,
+  never written. A crash is written to `fuzz/artifacts/<target>/`, also ignored.
+- **The nightly workflow** (`.github/workflows/fuzz.yml`: `schedule` and
+  `workflow_dispatch`, `contents: read` and no secrets) runs one job per target with a
+  time budget (10 minutes, a dispatch input), restoring and saving the corpus through
+  `actions/cache` under a key per target, so it grows across runs without being
+  committed; each run minimises it (`cargo fuzz cmin`, libFuzzer's `-merge=1`) before
+  saving, which keeps the cache small. The cache is not private: any pull request's
+  workflow can restore it. So a job that crashed saves no corpus (the inputs that led to
+  the crash would be in it), and only the artifact holds a crashing input. On a crash the job fails and uploads the crashing input and
+  its minimised reproducer as an artifact kept 7 days, which only people with access to
+  the repository's Actions can download. The workflow never opens an issue or posts a
+  comment: a public issue would disclose the bug.
+- **Reproducing a crash.** Download the artifact, then `cd fuzz && cargo +nightly fuzz
+  run <target> <file>` runs the target on that one input and prints the panic;
+  `cargo +nightly fuzz fmt <target> <file>` prints the input `arbitrary` read from it.
+  The JWT and signed-key targets build their time claims relative to now, so on another
+  day the same file may decode to other claims: the printed input, not the file, is
+  what to turn into a regression test.
+
+To add a target: write the function in the crate's `fuzzing` module, a property test
+beside it with a default case count, a row in the table above, a
+`fuzz/fuzz_targets/<crate>_<module>_<function>.rs` (and its `[[bin]]` in
+`fuzz/Cargo.toml`) with an input type in `fuzz/src/` if the function takes more than
+bytes, seeds in `fuzz/examples/seeds.rs` (then `just fuzz-seeds`), and a dictionary if
+the input is textual. `jenny-core`'s `fuzz_targets` test says what is missing, and
+`just fuzz <target> 60` shows it finds coverage past its seeds.
+
 ### Handling a finding
 
 A target that fails on a property the code should hold has found a bug, and the
@@ -143,7 +215,12 @@ repository is public:
 3. **A defect in a dependency** goes upstream once it is known to be fixable; check
    first whether upstream already knows (its issues, pull requests and unreleased
    `main`), and ask for a release rather than reporting it again.
-4. The target keeps its invariant. Until the fix is merged it may leave out exactly the
+4. **A crash at night** is the same: the artifact is private to the repository's
+   Actions, and nothing about it goes into a public issue, comment or branch until the
+   maintainer decides. Its fix's pull request turns the minimised input into a
+   `proptest-regressions` entry or a plain regression test beside the target,
+   committed only with the fix.
+5. The target keeps its invariant. Until the fix is merged it may leave out exactly the
    cases the open issue names, with the issue's number beside the exception, or wait
    for the fix; it is never weakened to pass.
 
@@ -154,6 +231,10 @@ repository is public:
   holds already gives one target for both engines.
 - **Property tests only.** No coverage guidance: a strategy explores what its author
   imagined, which is where the bugs are not.
+- **AFL++** instead of libFuzzer: no gain for Rust targets here, and `cargo-fuzz`
+  drives libFuzzer with no harness of jenny's own.
+- **The corpus in the repository.** It grows with every run; the repository holds only
+  the small seeds, and the CI cache the rest.
 - **`cargo-fuzz` only.** It needs nightly and long runs, so it never runs on a pull
   request: a regression would be found at night, after the merge.
 
@@ -169,13 +250,19 @@ repository is public:
 - Targets that use a dev-dependency (`jenny-core`'s codec: `jenny-macros` and `utoipa`; `jenny-rest`:
   `prost`'s derive and `form_urlencoded`; `jenny-security`'s: `rcgen`, `base64` and
   `tokio`'s `net` and `io-util`) need it as a dependency under
-  `cfg(fuzzing)` when `cargo-fuzz` builds them: #150 declares those
-  (`[target.'cfg(fuzzing)'.dependencies]`).
+  `cfg(fuzzing)` when `cargo-fuzz` builds them, declared as
+  `[target.'cfg(fuzzing)'.dependencies]` (#150): never built otherwise.
+- The nightly job needs a nightly toolchain and `cargo-fuzz`; nothing on a pull
+  request does. Its corpora live in the CI cache: losing it loses progress, never the
+  seeds' coverage.
 - Findings follow a procedure that keeps them private until the maintainer decides.
 
 ## Not built yet
 
-- Coverage-guided fuzzing at night, with corpora seeded from these strategies (#150).
+- OSS-Fuzz, or another continuous fuzzing service: possible once jenny has users, as
+  a decision of its own (it needs an application, and makes bug reports public after a
+  disclosure window).
+- Sanitizers other than libFuzzer's default AddressSanitizer.
 - A gRPC target end to end through `GrpcRouter`: the length-prefix target stops at
   `codec::Limited`, and that tonic never decodes what it refused is tonic's behaviour,
   covered end to end by `jenny-grpc`'s `a_message_over_the_limit_is_resource_exhausted`

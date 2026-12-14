@@ -69,6 +69,12 @@ percent-encoding = { workspace = true }
 proptest = { workspace = true }
 form_urlencoded = { workspace = true }
 
+# The same, for `cargo-fuzz`'s libFuzzer targets (`fuzz/`, ADR-036), which build the
+# `fuzzing` module with `--cfg fuzzing`: never part of a normal build.
+[target.'cfg(fuzzing)'.dependencies]
+prost = { workspace = true, features = ["derive"] }
+form_urlencoded = { workspace = true }
+
 [lints]
 workspace = true
 

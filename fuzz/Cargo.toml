@@ -1,0 +1,238 @@
+[package]
+name = "jenny-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: never a member of jenny's, so `cargo test --workspace`, `just
+# check`, `just package` and `just msrv` neither build nor see it (ADR-036).
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+jenny-core = { path = "../crates/jenny-core", features = ["protobuf"] }
+jenny-grpc = { path = "../crates/jenny-grpc", features = ["streams"] }
+jenny-messaging = { path = "../crates/jenny-messaging" }
+jenny-persistence = { path = "../crates/jenny-persistence", features = ["graph"] }
+jenny-rest = { path = "../crates/jenny-rest", features = ["openapi", "protobuf", "streams", "websocket"] }
+jenny-security = { path = "../crates/jenny-security" }
+# What the inputs are built from, on the workspace's versions: the targets take their
+# types (`rcgen`'s key usages, `jsonwebtoken`'s algorithms, `ipnet`'s networks).
+base64 = "0.23"
+bytes = "1"
+chrono = "0.4"
+form_urlencoded = "1"
+ipnet = "2"
+jsonwebtoken = { version = "12", features = ["use_pem", "rust_crypto"] }
+percent-encoding = "2"
+prost = { version = "0.14", default-features = false, features = ["std"] }
+rcgen = "0.14"
+serde_json = "1"
+uuid = "1"
+
+[[bin]]
+name = "core_criteria_from_query"
+path = "fuzz_targets/core_criteria_from_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_criteria_from_params"
+path = "fuzz_targets/core_criteria_from_params.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_queryable_select"
+path = "fuzz_targets/core_queryable_select.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_queryable_select_from_query"
+path = "fuzz_targets/core_queryable_select_from_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_codec_decode"
+path = "fuzz_targets/core_codec_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_codec_round_trip"
+path = "fuzz_targets/core_codec_round_trip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_credentials_lift_credentials"
+path = "fuzz_targets/core_credentials_lift_credentials.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_credentials_forwarded_certificate"
+path = "fuzz_targets/core_credentials_forwarded_certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_caller_event_caller"
+path = "fuzz_targets/core_caller_event_caller.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_member_member_key"
+path = "fuzz_targets/core_member_member_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_member_member_keys"
+path = "fuzz_targets/core_member_member_keys.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messaging_envelope"
+path = "fuzz_targets/messaging_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "persistence_build"
+path = "fuzz_targets/persistence_build.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "persistence_build_from_query"
+path = "fuzz_targets/persistence_build_from_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rest_body_body"
+path = "fuzz_targets/rest_body_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rest_resumption_changes"
+path = "fuzz_targets/rest_resumption_changes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rest_resumption_events"
+path = "fuzz_targets/rest_resumption_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rest_patch_patch"
+path = "fuzz_targets/rest_patch_patch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grpc_length_prefix"
+path = "fuzz_targets/grpc_length_prefix.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_signed_key_signed_key"
+path = "fuzz_targets/security_signed_key_signed_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_signed_key_is_signed"
+path = "fuzz_targets/security_signed_key_is_signed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_jwt_verify_token"
+path = "fuzz_targets/security_jwt_verify_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_jwt_signed_key_as_token"
+path = "fuzz_targets/security_jwt_signed_key_as_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_certificate_certificate"
+path = "fuzz_targets/security_certificate_certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_cedar_authorize"
+path = "fuzz_targets/security_cedar_authorize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_cedar_scoped"
+path = "fuzz_targets/security_cedar_scoped.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_identity_claim_path"
+path = "fuzz_targets/security_identity_claim_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_identity_conform"
+path = "fuzz_targets/security_identity_conform.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "security_identity_resolve"
+path = "fuzz_targets/security_identity_resolve.rs"
+test = false
+doc = false
+bench = false

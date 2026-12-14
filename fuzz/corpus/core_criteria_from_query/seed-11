@@ -1,0 +1,1 @@
+filter=author.name:begins:a&filter=done:eq:true&sort=score
