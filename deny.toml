@@ -1,0 +1,171 @@
+# Policy for `cargo deny` (`just deny`, and the `deny` and `advisories` CI jobs).
+#
+# jenny depends on several hundred crates it did not write. This file says which of them
+# may enter the tree: no known vulnerability, no unmaintained or yanked crate, only
+# licences compatible with jenny's `MIT OR Apache-2.0`, only crates.io as a source, and
+# no OpenSSL. Every exception below carries its reason; an exception without one is not
+# accepted in review.
+#
+# The fuzz harness (`fuzz/`) is its own workspace and is not checked here.
+
+# ---------------------------------------------------------------------------------------
+[graph]
+# All features, so the feature-gated dependencies (`grpc`, `security`, `objects`,
+# `persistence`, `messaging`, …) are checked too: a user who enables one gets them.
+all-features = true
+# The platforms jenny is built and deployed on. Platform-specific dependencies (the
+# Windows and macOS system crates) only count for these.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+# ---------------------------------------------------------------------------------------
+[advisories]
+# The RustSec advisory database, the same one `cargo audit` reads. Vulnerabilities are
+# always denied. Unmaintained crates are denied too, wherever they sit in the tree
+# (`all`), because an unmaintained crate gets no fix when its next vulnerability is found.
+# Yanked versions are denied: their authors withdrew them, usually for a reason.
+unmaintained = "all"
+yanked = "deny"
+# Each ignore names the advisory and why it does not apply to jenny, or what it waits
+# for. Revisit an ignore whenever the crate it concerns (or the crate that pulls it in)
+# is updated, and delete it as soon as the fix is in the lock file: `cargo deny` warns
+# about an ignore that no longer matches anything.
+ignore = [
+    # curve25519-dalek 4.1.3: scalar multiplication on an attacker-chosen point can be
+    # wrong on the AVX-512 backend. 4.x selects that backend only when compiled with a
+    # nightly compiler (its build script emits `cfg(nightly)`) and run on a CPU with
+    # avx512ifma, so a service built on stable is unaffected; one built on nightly (as
+    # jenny's own fuzz harness is) could select it. Even then it comes in only through
+    # nkeys 0.4 (NATS nkey authentication in async-nats 0.53, the latest), which signs
+    # the server's nonce with the fixed base point and multiplies no attacker-chosen
+    # point. Fixed in 5.1, which jenny already uses through jsonwebtoken; waits for
+    # async-nats to move to a newer nkeys (ed25519-dalek 3).
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only on nightly in 4.x, and nkeys 0.4 (via async-nats) only signs with the fixed base point. Waits for async-nats to depend on a newer nkeys" },
+    # chrono is unmaintained, with no patched version. It is in jenny-core's public API
+    # (timestamps on events and records) and comes in through cedar-policy-core, sqlx,
+    # object_store and cron as well. Moving to `jiff` or `time` is a breaking change of
+    # its own, and the upstream crates must move too.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no replacement yet; in jenny-core's public API and used by cedar, sqlx, object_store and cron. Migration is a separate breaking change" },
+    # humantime is unmaintained because it wraps chrono. jenny does not use it directly;
+    # it comes in through object_store only. Goes when object_store drops it.
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained (wraps chrono); only through object_store, not used by jenny directly. Waits for object_store" },
+]
+
+# ---------------------------------------------------------------------------------------
+[licenses]
+# jenny is `MIT OR Apache-2.0`, and so must be usable under either. Allowed are the
+# permissive licences today's tree actually needs; a licence that appears only as one
+# choice of an `OR` (BSD-2-Clause, MIT-0, BSL-1.0, Unlicense, LGPL-2.1-or-later in r-efi)
+# is not listed, because cargo-deny picks an allowed alternative. Copyleft licences (GPL,
+# AGPL, LGPL) are not allowed. A new dependency whose licence is not here needs the pull
+# request to say why the licence is acceptable.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause", # the dalek crates, subtle, sha1_smol, matchit, encoding_rs, aws-lc-sys
+    "ISC",          # rustls, rustls-webpki, ring, untrusted, aws-lc-rs, simple_asn1
+    "Unicode-3.0",  # the ICU4X crates behind `url`/`idna`, unicode-ident
+    "Zlib",         # foldhash, zlib-rs
+]
+# Below 0.9, cargo-deny does not trust its reading of a licence text that has no SPDX
+# expression in Cargo.toml, and the crate fails until it is clarified.
+confidence-threshold = 0.9
+# Dev-dependencies too (cargo-deny skips them by default): the examples and a generated
+# project's tests are copied by users, and a GPL test helper would come along.
+include-dev = true
+# A licence only one crate needs is granted to that crate, not to the whole tree.
+exceptions = [
+    # Apache-2.0 with the LLVM exception, which only widens Apache-2.0. Build-time only:
+    # psm's build script (stacker, through cedar-policy-core).
+    { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    # Public-domain dedication. Keccak, in const-random's proc macro (dlv-list, through
+    # rust-ini in `config`).
+    { crate = "tiny-keccak", allow = ["CC0-1.0"] },
+    # The Mozilla root certificates as data, under the permissive Community Data
+    # Licence Agreement. sqlx-core's built-in trust anchors for Postgres TLS.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
+
+# ---------------------------------------------------------------------------------------
+[bans]
+# Duplicate versions warn rather than deny: most come from upstream crates moving
+# between majors at different speeds, which jenny cannot fix, and a denial would block
+# every dependency update. The warning keeps new ones visible. The `skip` list names
+# today's known duplicates (the older version of each), so a *new* duplicate stands out.
+# A skip names an exact version: when an update moves it, cargo-deny warns about an
+# unmatched skip and the duplicate shows again. Refresh the entry then, or delete it if
+# the duplicate is gone.
+multiple-versions = "warn"
+# A `*` version requirement can resolve to anything; the workspace's own path
+# dependencies are exempt (they are versioned by the workspace).
+wildcards = "deny"
+allow-wildcard-paths = true
+# jenny is rustls-only (ADR-023, ADR-031): OpenSSL must not come in through any
+# feature or transitive update.
+deny = [
+    { crate = "openssl-sys", reason = "jenny is rustls-only (ADR-023, ADR-031)" },
+    { crate = "native-tls", reason = "jenny is rustls-only (ADR-023, ADR-031)" },
+]
+skip = [
+    # nkeys 0.4 (async-nats's NATS nkey authentication) is still on the previous
+    # ed25519/RustCrypto line, and rand 0.8. Goes when async-nats moves to a newer nkeys.
+    { crate = "curve25519-dalek@4.1.3", reason = "nkeys 0.4 via async-nats" },
+    { crate = "ed25519-dalek@2.2.0", reason = "nkeys 0.4 via async-nats" },
+    { crate = "ed25519@2.2.3", reason = "nkeys 0.4 via async-nats" },
+    { crate = "signature@2.2.0", reason = "ed25519 2 via nkeys 0.4, and signatory" },
+    { crate = "sha2@0.10.9", reason = "ed25519-dalek 2 via nkeys 0.4" },
+    { crate = "rand@0.8.8", reason = "nkeys 0.4, nuid and phf_generator are on rand 0.8" },
+    { crate = "rand_chacha@0.3.1", reason = "rand 0.8" },
+    { crate = "rand_core@0.6.4", reason = "rand 0.8 and signatory" },
+    { crate = "getrandom@0.2.17", reason = "nkeys 0.4, rand_core 0.6 and ring 0.17" },
+    # The RustCrypto crates are halfway between digest 0.10 / der 0.7 and digest 0.11 /
+    # der 0.8 (sha1, sha3, crc-fast and signatory still on the old line).
+    { crate = "digest@0.10.7", reason = "RustCrypto 0.10 line: sha1, sha3, crc-fast, curve25519-dalek 4" },
+    { crate = "block-buffer@0.10.4", reason = "digest 0.10" },
+    { crate = "crypto-common@0.1.7", reason = "digest 0.10" },
+    { crate = "cpufeatures@0.2.17", reason = "RustCrypto 0.10 line (sha1, sha2 0.10, keccak)" },
+    { crate = "der@0.7.10", reason = "pkcs8 0.10 via signatory (nkeys 0.4)" },
+    { crate = "const-oid@0.9.6", reason = "der 0.7" },
+    { crate = "pem-rfc7468@0.7.0", reason = "der 0.7" },
+    { crate = "pkcs8@0.10.2", reason = "signatory 0.27 via nkeys 0.4" },
+    { crate = "spki@0.7.3", reason = "pkcs8 0.10" },
+    # rand 0.9 (opentelemetry_sdk, tungstenite) next to rand 0.10 (everything else).
+    { crate = "rand@0.9.5", reason = "opentelemetry_sdk and tungstenite are on rand 0.9" },
+    { crate = "rand_chacha@0.9.0", reason = "rand 0.9" },
+    { crate = "rand_core@0.9.5", reason = "rand 0.9" },
+    { crate = "getrandom@0.3.4", reason = "rand_core 0.9 and tempfile" },
+    # Proc-macro and error crates in the middle of a major move.
+    { crate = "syn@2.0.119", reason = "many proc-macro crates are still on syn 2" },
+    { crate = "thiserror@1.0.69", reason = "protobuf 3 (rust-protobuf) is on thiserror 1" },
+    { crate = "thiserror-impl@1.0.69", reason = "thiserror 1" },
+    # One upstream crate behind the rest of the tree each.
+    { crate = "base64@0.22.1", reason = "async-nats, axum, sqlx and tokio-websockets are on base64 0.22" },
+    { crate = "itertools@0.14.0", reason = "lalrpop (cedar's build) is on itertools 0.14" },
+    { crate = "tower-http@0.6.11", reason = "reqwest is on tower-http 0.6" },
+    { crate = "unicode-width@0.1.14", reason = "miette (cedar's diagnostics) is on unicode-width 0.1" },
+    { crate = "winnow@0.7.15", reason = "cron is on winnow 0.7" },
+    { crate = "hashbrown@0.14.5", reason = "dashmap and ordered-multimap (config) are on hashbrown 0.14" },
+    { crate = "hashbrown@0.16.1", reason = "hashlink and sqlx-core are on hashbrown 0.16" },
+    # Platform crates (Windows, macOS) on different majors across the ecosystem.
+    { crate = "core-foundation@0.9.4", reason = "system-configuration (macOS) is on core-foundation 0.9" },
+    { crate = "windows-sys@0.61.2", reason = "most of the ecosystem is on windows-sys 0.61; anstyle on 0.101" },
+    { crate = "windows-link@0.2.1", reason = "chrono, parking_lot_core, windows-core and windows-registry are on windows-link 0.2; windows-sys 0.101 on 0.101" },
+]
+
+# ---------------------------------------------------------------------------------------
+[sources]
+# Only crates.io. A git dependency, a crate from another registry, or a committed
+# `[patch.crates-io]` that points at git fails here. cargo-deny skips crates without a
+# source, so a path patch (such as the local `topmesys = { path = "../topmesys" }`, which
+# must never be committed) passes this check: `just deny` runs
+# scripts/check-registry-sources.sh after it, which refuses any path crate outside the
+# workspace.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

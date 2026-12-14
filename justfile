@@ -1109,6 +1109,16 @@ package *args:
 msrv:
   cargo +1.94 check --workspace --all-features --all-targets --locked
 
+# The dependency tree against the policy in deny.toml: RustSec advisories (vulnerable,
+# unmaintained, yanked), licences, banned and duplicate crates, and sources (crates.io
+# only, so a committed git `[patch]` fails). Fetches the advisory database. cargo-deny
+# skips crates without a source, so a committed path `[patch]` would pass it:
+# scripts/check-registry-sources.sh refuses any path crate outside the workspace.
+[doc('check the dependency tree with cargo-deny (needs `cargo install cargo-deny --locked`) and refuse path crates outside the workspace')]
+deny:
+  cargo deny --all-features check
+  scripts/check-registry-sources.sh
+
 # Coverage-guided fuzzing (ADR-036): `fuzz/` is a cargo-fuzz crate outside the workspace,
 # one libFuzzer target per function in ADR-036's table (`cargo +nightly fuzz list`). The
 # corpus grows in fuzz/corpus-work/<target> (ignored); the committed seeds in
