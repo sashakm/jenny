@@ -263,3 +263,24 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: helm lint, helm template, kubeconform
         run: just test-chart
+
+  deny:
+    name: Dependency policy (cargo-deny)
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: ""
+      SCCACHE_GHA_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Advisories, licences, bans and sources against deny.toml (#151).
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.5
+        with:
+          command: check
+          arguments: --all-features
+          rust-version: "1.94"
+      # cargo-deny skips crates without a source, so a committed path [patch] passes it.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: No path crate outside the workspace
+        run: scripts/check-registry-sources.sh
