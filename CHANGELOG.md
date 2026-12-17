@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.1](https://github.com/sashakm/jenny/compare/v0.3.0...v0.3.1) - 2026-12-17
+
+### ⚙️ Miscellaneous Tasks
+
+- Update Cargo.lock dependencies
+- *(deny)* Check the dependency tree with cargo-deny ([#258](https://github.com/sashakm/jenny/pull/258))
+
 ## [0.3.0](https://github.com/sashakm/jenny/compare/v0.2.0...v0.3.0) - 2026-12-14
 
 ### 🚀 Features
