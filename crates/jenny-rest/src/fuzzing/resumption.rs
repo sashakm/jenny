@@ -79,7 +79,9 @@ pub fn changes(last_event_id: Option<&[u8]>, query: &str) {
             None => Read::NoVersion,
         }
     });
-    let since = form_urlencoded::parse(query.as_bytes())
+    // The query the route sees: the URI's, which ends at a `#` (a fragment, never sent).
+    let sent = request.uri().query().unwrap_or_default();
+    let since = form_urlencoded::parse(sent.as_bytes())
         .filter(|(key, _)| key == "since")
         .last()
         .map(|(_, value)| version(&value));
@@ -358,6 +360,8 @@ mod tests {
         changes(None, "since=7");
         changes(None, "since=%227%22");
         changes(None, "since=seven");
+        // `#` starts a fragment: the route sees `since`, an empty version (nightly fuzz).
+        changes(None, "since#");
         changes(Some(b"7"), "since=seven");
         changes(Some(b"W/\"7\""), "");
         changes(Some(b"seven"), "");
