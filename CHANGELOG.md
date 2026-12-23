@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.2](https://github.com/sashakm/jenny/compare/v0.3.1...v0.3.2) - 2026-12-23
+
+### 🧪 Testing
+
+- *(fuzz)* Read `since` from the URI the resumption target sends ([#262](https://github.com/sashakm/jenny/pull/262))
+
+### ⚙️ Miscellaneous Tasks
+
+- Update Cargo.lock dependencies
+- Update Cargo.toml dependencies
+
 ## [0.3.1](https://github.com/sashakm/jenny/compare/v0.3.0...v0.3.1) - 2026-12-17
 
 ### ⚙️ Miscellaneous Tasks
