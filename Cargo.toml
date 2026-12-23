@@ -55,7 +55,7 @@ ctrlc = "3"
 form_urlencoded = "1"
 futures = "0.3"
 ipnet = "2"
-json-patch = { version = "5", default-features = false, features = ["diff"] }
+json-patch = { version = "6", default-features = false, features = ["diff"] }
 jsonwebtoken = { version = "12", features = ["use_pem", "rust_crypto"] }
 # Held on 0.4: async-nats 0.53 depends on nkeys 0.4, so this keeps a single copy (and
 # one set of its ed25519 crates) in the graph. Bump it when async-nats does.
